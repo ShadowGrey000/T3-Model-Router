@@ -1,0 +1,52 @@
+{
+  "ProjectId": "00000000-0000-0000-0000-000000000000",
+  "Workspace": "C:\\Path\\To\\Your\\T3\\Project",
+  "AccountOrder": [
+    "personal"
+  ],
+  "Fallback": "Off",
+  "AllowProviderChange": false,
+  "AutoRoute": false,
+  "AutoExecute": "ConfirmFirst",
+  "Accounts": [
+    {
+      "Alias": "personal",
+      "Label": "Primary Codex Account",
+      "Instance": "codex",
+      "Driver": "codex",
+      "SoftTokenBudget": null,
+      "Models": {
+        "gpt-6.3-astra": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+        "gpt-6.2-sol": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "gpt-6.1-terra": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "gpt-6-luna": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "Alias": "backup_codex",
+      "Label": "Backup Codex Account (opt-in)",
+      "Instance": "codex_instance_id_from_t3",
+      "Driver": "codex",
+      "SoftTokenBudget": null,
+      "Models": {
+        "gpt-6.3-astra": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+        "gpt-6.2-sol": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "gpt-6.1-terra": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "gpt-6-luna": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "Alias": "backup_antigravity",
+      "Label": "Backup Antigravity Account (opt-in)",
+      "Instance": "antigravity",
+      "Driver": "antigravity",
+      "SoftTokenBudget": null,
+      "Models": {
+        "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+        "gemini-4-carbon": ["low", "medium", "high"],
+        "gemini-helium": ["low", "medium", "high", "xhigh"],
+        "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"]
+      }
+    }
+  ]
+}

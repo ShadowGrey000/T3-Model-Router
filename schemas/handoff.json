@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "outcome": { "type": "string", "enum": ["done", "blocked"] },
+    "handoff": { "type": "string", "minLength": 1, "maxLength": 1200 }
+  },
+  "required": ["outcome", "handoff"]
+}

@@ -1,0 +1,368 @@
+[
+  {
+    "name": "router_mode",
+    "description": "Inspect or toggle global smart auto-routing defaults across all T3 Code projects (autoRoute ON/OFF, autoExecute ConfirmFirst/Automatic, fallback order/mode, cross-provider switch, and optional local per-account SoftTokenBudgets).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "autoRoute": {
+          "type": "boolean",
+          "description": "Master switch: true to automatically split & route coding/multi-step tasks by default; false to stay manual."
+        },
+        "autoExecute": {
+          "type": "string",
+          "description": "Whether to wait for user confirmation or run planned tasks automatically.",
+          "enum": [
+            "ConfirmFirst",
+            "Automatic"
+          ]
+        },
+        "fallback": {
+          "type": "string",
+          "description": "Fallback behavior on confirmed limits or local soft-budget overflow.",
+          "enum": [
+            "Off",
+            "Ask",
+            "Automatic"
+          ]
+        },
+        "allowProviderChange": {
+          "type": "boolean",
+          "description": "Allow switching across providers (e.g. Codex to Antigravity)."
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Default ordered list of authorized account aliases."
+        },
+        "profileOverrides": {
+          "type": "object",
+          "description": "Patch individual account profiles by alias, then profile name. Example: {\"gemini1\":{\"Build\":{\"model\":\"gemini-4-hydrogen\",\"effort\":\"medium\"}}}. Set a profile to null to restore its default. Use router_accounts to inspect available combinations.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {"type": "null"},
+                {"type": "object", "properties": {"model":{"type":"string"}, "effort":{"type":"string"}}, "required":["model","effort"], "additionalProperties":false}
+              ]
+            }
+          }
+        },
+        "softTokenBudgets": {
+          "type": "object",
+          "description": "Optional map of account alias -> integer local soft token budget (or null/0 for unlimited) for proactive heavy-task routing."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "router_accounts",
+    "description": "List configured authorized accounts (never assuming Claude), models, effort levels, local SoftTokenBudgets, default policy, and routing profiles.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "router_plan",
+    "description": "Split a mission into ordered smaller tasks, choose each task's model, reasoning effort, and local token estimate, save isolated project state, and return the plan table.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mission": {
+          "type": "string",
+          "description": "The user's mission prompt to decompose and route."
+        },
+        "workspace": {
+          "type": "string",
+          "description": "Optional absolute project workspace path to isolate mission state per T3 project."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional shared context notes/constraints attached to every task."
+        },
+        "preservePolicy": {
+          "type": "boolean",
+          "description": "Keep existing account order, fallback mode, and limited accounts from the project's prior mission (default true)."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mission"
+      ]
+    }
+  },
+  {
+    "name": "router_show",
+    "description": "Show the project's current mission plan, task states, manual overrides, resolved models/efforts, local token budgets, limited accounts, and handoffs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "Optional absolute project workspace path to isolate mission state per T3 project."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "router_override",
+    "description": "Override a task's goal, kind, profile, pinned account, model, effort, or state. Pass 'auto' for pin/model/effort to clear an override.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "integer",
+          "description": "1-based task step number."
+        },
+        "workspace": {
+          "type": "string",
+          "description": "Optional absolute project workspace path to isolate mission state per T3 project."
+        },
+        "goal": {
+          "type": "string",
+          "description": "Replacement task goal."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Task kind.",
+          "enum": [
+            "Inspect",
+            "Diagnose",
+            "Design",
+            "Change",
+            "Verify",
+            "Review",
+            "Write",
+            "Explain"
+          ]
+        },
+        "profile": {
+          "type": "string",
+          "description": "Routing profile name (Quick, Survey, Build, Check, Reason, Critical)."
+        },
+        "pin": {
+          "type": "string",
+          "description": "Account alias to pin this task to, or 'auto' to clear."
+        },
+        "model": {
+          "type": "string",
+          "description": "Model slug override, or 'auto' to clear."
+        },
+        "effort": {
+          "type": "string",
+          "description": "Reasoning effort override, or 'auto' to clear."
+        },
+        "state": {
+          "type": "string",
+          "description": "Task state.",
+          "enum": [
+            "Ready",
+            "Review",
+            "Done",
+            "Skipped"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "step"
+      ]
+    }
+  },
+  {
+    "name": "router_task_edit",
+    "description": "Add, remove, or move a task in the current project's mission plan.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Edit action.",
+          "enum": [
+            "add",
+            "remove",
+            "move"
+          ]
+        },
+        "workspace": {
+          "type": "string",
+          "description": "Optional absolute project workspace path to isolate mission state per T3 project."
+        },
+        "goal": {
+          "type": "string",
+          "description": "Task goal (required for action='add')."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Optional task kind for action='add'.",
+          "enum": [
+            "Inspect",
+            "Diagnose",
+            "Design",
+            "Change",
+            "Verify",
+            "Review",
+            "Write",
+            "Explain"
+          ]
+        },
+        "step": {
+          "type": "integer",
+          "description": "1-based step index (target index for add/remove, source index for move)."
+        },
+        "toStep": {
+          "type": "integer",
+          "description": "1-based destination step index (required for action='move')."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "router_policy",
+    "description": "Update account fallback order, fallback mode, cross-provider opt-in, autoRoute/autoExecute, local SoftTokenBudgets, limited accounts, or shared notes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "Optional absolute project workspace path to isolate mission state per T3 project."
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ordered list of authorized account aliases."
+        },
+        "fallback": {
+          "type": "string",
+          "description": "Fallback behavior.",
+          "enum": [
+            "Off",
+            "Ask",
+            "Automatic"
+          ]
+        },
+        "allowProviderChange": {
+          "type": "boolean",
+          "description": "Allow fallback across provider drivers (e.g. Codex to Antigravity)."
+        },
+        "autoRoute": {
+          "type": "boolean",
+          "description": "Enable or disable automatic mission routing."
+        },
+        "autoExecute": {
+          "type": "string",
+          "description": "ConfirmFirst or Automatic execution.",
+          "enum": [
+            "ConfirmFirst",
+            "Automatic"
+          ]
+        },
+        "softTokenBudgets": {
+          "type": "object",
+          "description": "Optional map of account alias -> integer local soft token budget (or null/0 for unlimited)."
+        },
+        "resetTokens": {
+          "type": "boolean",
+          "description": "Reset local estimated session token counters for this mission."
+        },
+        "markLimited": {
+          "type": "string",
+          "description": "Mark a specific account alias as usage-limited."
+        },
+        "clearLimited": {
+          "type": "boolean",
+          "description": "Clear all usage-limited accounts."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Shared context notes sent with every task."
+        },
+        "saveAsDefault": {
+          "type": "boolean",
+          "description": "Also persist policy settings as global defaults in bindings.local.json."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "router_next_dispatch",
+    "description": "Get the next Ready task's resolved delegateTarget (for T3 delegate_task), local token estimate, proactive budget note, fallback list, CLI commands, and full context-preserving prompt.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "Optional absolute project workspace path to isolate mission state per T3 project."
+        },
+        "step": {
+          "type": "integer",
+          "description": "Optional 1-based step number (defaults to next unfinished task)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "router_record_result",
+    "description": "Record a completed, blocked, errored, or usage-limited step result, update local token usage and handoff context, and get the next fallback or step action.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "integer",
+          "description": "1-based task step number."
+        },
+        "workspace": {
+          "type": "string",
+          "description": "Optional absolute project workspace path to isolate mission state per T3 project."
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Result outcome.",
+          "enum": [
+            "done",
+            "blocked",
+            "limit",
+            "error"
+          ]
+        },
+        "account": {
+          "type": "string",
+          "description": "Account alias that executed this step."
+        },
+        "handoff": {
+          "type": "string",
+          "description": "Factual handoff summary (for done/blocked) or provider error text (for limit/error)."
+        },
+        "runId": {
+          "type": "string",
+          "description": "Optional run/task identifier for the receipt."
+        },
+        "tokensUsed": {
+          "type": "integer",
+          "description": "Optional observed/estimated tokens consumed by this step (defaults to the step's local estimate)."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "step",
+        "outcome",
+        "account",
+        "handoff"
+      ]
+    }
+  }
+]

@@ -1,0 +1,274 @@
+{
+  "AddInspection": true,
+  "AddRiskReview": true,
+  "AddVerification": true,
+  "HighRisk": [
+    "concurrency",
+    "concurrent",
+    "race condition",
+    "deadlock",
+    "data loss",
+    "production",
+    "security",
+    "privacy",
+    "credentials",
+    "authentication",
+    "authorization",
+    "permissions",
+    "payments",
+    "billing",
+    "migration",
+    "migrate",
+    "encryption",
+    "rollback",
+    "distributed",
+    "cross-platform",
+    "backward compatibility",
+    "thread safety",
+    "backwards compatible",
+    "corruption",
+    "atomic",
+    "untrusted",
+    "auth",
+    "oauth",
+    "breaking change"
+  ],
+  "MaxTasks": 18,
+  "Profiles": [
+    {
+      "Antigravity": "gemini-4-hydrogen",
+      "Codex": "gpt-6-luna",
+      "Effort": "low",
+      "Name": "Quick"
+    },
+    {
+      "Antigravity": "gemini-4-hydrogen",
+      "Codex": "gpt-6-luna",
+      "Effort": "medium",
+      "Name": "Survey"
+    },
+    {
+      "Antigravity": "gemini-4-neon",
+      "Codex": "gpt-6.2-sol",
+      "Effort": "medium",
+      "Name": "Build"
+    },
+    {
+      "Antigravity": "gemini-helium",
+      "Codex": "gpt-6.2-sol",
+      "Effort": "high",
+      "Name": "Check"
+    },
+    {
+      "Antigravity": "gemini-helium",
+      "Codex": "gpt-6.1-terra",
+      "Effort": "high",
+      "Name": "Reason"
+    },
+    {
+      "Antigravity": "gemini-helium",
+      "Codex": "gpt-6.3-astra",
+      "Effort": "xhigh",
+      "Name": "Critical"
+    }
+  ],
+  "RulesByKind": [
+    {
+      "Kind": "Explain",
+      "Profile": "Survey",
+      "Triggers": [
+        "explain",
+        "answer",
+        "what",
+        "why",
+        "how",
+        "when",
+        "which",
+        "who",
+        "where",
+        "tell",
+        "describe",
+        "can i",
+        "should i",
+        "is",
+        "does",
+        "are",
+        "could i"
+      ]
+    },
+    {
+      "Kind": "Write",
+      "Profile": "Quick",
+      "Triggers": [
+        "document",
+        "summarize",
+        "summarise",
+        "translate",
+        "rewrite",
+        "proofread",
+        "draft",
+        "outline",
+        "write up",
+        "format",
+        "polish",
+        "produce a report",
+        "update the readme",
+        "write a readme",
+        "write documentation",
+        "write docs",
+        "write a guide",
+        "write a summary",
+        "write a report",
+        "write an email"
+      ]
+    },
+    {
+      "Kind": "Verify",
+      "Profile": "Check",
+      "Triggers": [
+        "test",
+        "check",
+        "verify",
+        "validate",
+        "benchmark",
+        "measure",
+        "profile",
+        "run tests",
+        "run the tests",
+        "add tests",
+        "write tests",
+        "cover",
+        "add unit tests",
+        "write unit tests",
+        "add regression tests",
+        "write regression tests"
+      ]
+    },
+    {
+      "Kind": "Review",
+      "Profile": "Reason",
+      "Triggers": [
+        "audit",
+        "review",
+        "critique",
+        "evaluate",
+        "assess",
+        "double-check"
+      ]
+    },
+    {
+      "Kind": "Design",
+      "Profile": "Reason",
+      "Triggers": [
+        "design",
+        "plan",
+        "architect",
+        "compare",
+        "propose",
+        "recommend",
+        "decide",
+        "choose",
+        "model",
+        "derive",
+        "prove",
+        "prioritize",
+        "break down"
+      ]
+    },
+    {
+      "Kind": "Diagnose",
+      "Profile": "Reason",
+      "Triggers": [
+        "diagnose",
+        "debug",
+        "investigate",
+        "trace",
+        "reproduce",
+        "troubleshoot",
+        "analyze",
+        "analyse",
+        "determine",
+        "identify why",
+        "find why",
+        "find the root cause"
+      ]
+    },
+    {
+      "Kind": "Inspect",
+      "Profile": "Survey",
+      "Triggers": [
+        "inspect",
+        "read",
+        "list",
+        "map",
+        "collect",
+        "find",
+        "gather",
+        "explore",
+        "search",
+        "survey",
+        "research",
+        "look at",
+        "examine",
+        "understand",
+        "identify",
+        "locate",
+        "inventory",
+        "scan"
+      ]
+    },
+    {
+      "Kind": "Change",
+      "Profile": "Build",
+      "Triggers": [
+        "build",
+        "create",
+        "implement",
+        "develop",
+        "code",
+        "change",
+        "write",
+        "add",
+        "edit",
+        "fix",
+        "patch",
+        "replace",
+        "repair",
+        "remove",
+        "delete",
+        "extend",
+        "introduce",
+        "improve",
+        "integrate",
+        "update",
+        "make",
+        "move",
+        "migrate",
+        "optimize",
+        "optimise",
+        "refactor",
+        "rework",
+        "redesign",
+        "port",
+        "resolve",
+        "correct",
+        "rename",
+        "convert",
+        "set up",
+        "configure",
+        "wire",
+        "support"
+      ]
+    }
+  ],
+  "SmallChange": [
+    "typo",
+    "typos",
+    "spelling",
+    "punctuation",
+    "whitespace",
+    "rename a variable",
+    "fix the wording",
+    "cosmetic"
+  ]
+}
