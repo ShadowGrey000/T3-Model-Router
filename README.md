@@ -2,9 +2,30 @@
 
 T3 Model Router turns a coding request into a plan for T3 Code. Review the account, model and reasoning effort selected for each task, then preview the handoff before sending work.
 
-- Use the Windows desktop app to manage accounts, routing profiles and missions.
-- Use the command line to plan offline or preview a mission's dispatch steps.
-- Connect the optional MCP server to use the same Rust routing engine from T3 chat.
+[Install on Windows](#install-on-windows-x64) · [Features](#features) · [Screenshots](#screenshots) · [Build from source](#build-from-a-fresh-checkout)
+
+![Mission view showing a completed inspection and planned changes and verification for a keyboard shortcut feature](docs/screenshots/mission.png)
+
+*Example mission with sample accounts. The inspection step passes its findings to the next task.*
+
+## Features
+
+- **Plan offline.** Break a request into ordered tasks, edit their goals, and preview the commands and handoffs with a dry run before sending anything to T3.
+- **Choose models by task.** Set a model and reasoning effort for each routing profile. Customize a profile for one account or override a single task.
+- **Manage multiple accounts.** Discover Codex and Antigravity instances in T3, drag accounts into priority order, and choose whether the router can switch providers.
+- **Control fallback.** When an account hits a confirmed usage limit, stop, ask before switching, or retry automatically with an eligible account.
+- **Track usage and results.** Set a soft token budget per account, compare local estimates with available provider reports, and review the last 500 outcomes across workspaces. History omits prompts and replies.
+- **Work from the desktop, CLI or T3 chat.** Run tasks from the Windows app, preview plans from PowerShell, or connect the optional MCP server. The desktop app can stay open in the system tray.
+
+## Screenshots
+
+These screenshots use sample data. Select an image to view it at full size.
+
+| Accounts | Profiles |
+| --- | --- |
+| [![Accounts showing priority, fallback settings and token budgets](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Build profile showing model and reasoning effort by account](docs/screenshots/profiles.png)](docs/screenshots/profiles.png) |
+| **Usage** | **History** |
+| [![Usage showing estimated tokens against each account's budget](docs/screenshots/usage.png)](docs/screenshots/usage.png) | [![History showing the completed inspection and the next routing action](docs/screenshots/history.png)](docs/screenshots/history.png) |
 
 ## Install on Windows x64
 
