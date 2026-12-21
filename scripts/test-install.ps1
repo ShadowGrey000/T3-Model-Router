@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $box = Join-Path ([IO.Path]::GetTempPath()) ('router install ' + [guid]::NewGuid())
 $local = "$box\Local"; $app = "$local\T3 Model Router"; $userdata = "$box\t3\userdata"
 $keep = @{}
-foreach ($name in 'LOCALAPPDATA', 'APPDATA', 'T3CODE_HOME') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
+foreach ($name in 'LOCALAPPDATA', 'APPDATA', 'T3CODE_HOME', 'PSModulePath', 'T3_ROUTER_NO_PAUSE') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
 function Assert($ok, $what) { if (!$ok) { throw "Install test failed: $what" } }
 function Read-Json($path) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json }
 function Invoke-Setup([string[]]$options) {
@@ -18,9 +18,16 @@ function Invoke-Setup([string[]]$options) {
     & $shell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\install.ps1" @options | Out-Host
     Assert ($LASTEXITCODE -eq 0) "setup $options"
 }
+# The double-click file, as started from PowerShell 7. It must survive replacing and removing itself.
+function Invoke-Installed([string[]]$options) {
+    $modules = $env:PSModulePath
+    $env:PSModulePath = "$env:ProgramFiles\PowerShell\7\Modules"
+    try { & "$app\Install-T3-Model-Router.cmd" @options | Out-Host } finally { $env:PSModulePath = $modules }
+    Assert ($LASTEXITCODE -eq 0) "double-click setup $options"
+}
 New-Item -ItemType Directory -Path "$local\Programs", "$box\Roaming", $userdata -Force | Out-Null
 try {
-    $env:LOCALAPPDATA = $local; $env:APPDATA = "$box\Roaming"; $env:T3CODE_HOME = "$box\t3"
+    $env:LOCALAPPDATA = $local; $env:APPDATA = "$box\Roaming"; $env:T3CODE_HOME = "$box\t3"; $env:T3_ROUTER_NO_PAUSE = '1'
     Set-Content "$userdata\settings.json" -Encoding ascii -Value '{"providerInstances":{"work":{"driver":"codex","displayName":"Work"},"spare":{"driver":"codex","displayName":"Spare"}},"mcpServers":{"other":{"enabled":true}}}'
     $options = @('-Package', $Package, '-Yes')
     if ($T3App) { New-Item -ItemType Junction -Path "$local\Programs\t3code" -Target $T3App | Out-Null } else { $options += '-SkipExtension' }
@@ -41,11 +48,11 @@ try {
 
     # An update keeps the settings.
     & "$app\RouterCli.exe" --root $app mode --auto-route true --json | Out-Null
-    Invoke-Setup $options
+    Invoke-Installed $options
     Assert ((Read-Json "$app\bindings.local.json").AutoRoute -eq $true) 'settings survive an update'
     if ($T3App) { Assert (@(Get-ChildItem "$app\Control Center" -Directory).Count -eq 1) 'old extension removed' }
 
-    Invoke-Setup '-Uninstall', '-Yes'
+    Invoke-Installed '-Uninstall', '-Yes'
     $settings = Read-Json "$userdata\settings.json"
     Assert ($settings.mcpServers.other -and !$settings.mcpServers.'t3-model-router') 'MCP entry removed'
     Assert (!(Test-Path "$app\Router.exe") -and !(Test-Path "$app\Control Center")) 'programs removed'

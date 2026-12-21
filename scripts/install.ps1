@@ -10,7 +10,7 @@
 .PARAMETER Directory
   Where to install. Defaults to %LOCALAPPDATA%\T3 Model Router.
 .PARAMETER Version
-  A release tag such as v1.4.0. Defaults to the latest release.
+  A release tag such as v1.4.1. Defaults to the latest release.
 .PARAMETER Package
   Use a downloaded T3-Model-Router-Windows-x64.zip instead of downloading one.
 .PARAMETER SkipExtension
@@ -134,8 +134,14 @@ param(
     $work = Join-Path ([IO.Path]::GetTempPath()) ('t3-model-router-' + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
+        # Missing or sample accounts mean a first install.
+        $bindings = Join-Path $Directory 'bindings.local.json'
+        $first = !(Test-Path -LiteralPath $bindings) -or (Get-Content -LiteralPath $bindings -Raw) -match 'codex_instance_id_from_t3'
+
         # 1. Find the files: beside this script, in a given ZIP, or in the release.
-        if (!$Package -and $here -and (Test-Path -LiteralPath (Join-Path $here 'RouterCli.exe'))) {
+        #    An installed copy of this script fetches the release, so running it updates the router.
+        $beside = $here -and (Test-Path -LiteralPath (Join-Path $here 'RouterCli.exe')) -and ($first -or $here -ne $Directory)
+        if (!$Package -and $beside) {
             $source = $here
         } else {
             if (!$Package) {
@@ -156,7 +162,6 @@ param(
         }
 
         # 2. Install the app. Settings, routes and history stay as they are.
-        $first = !(Test-Path -LiteralPath (Join-Path $Directory 'bindings.local.json'))
         New-Item -ItemType Directory -Path $Directory -Force | Out-Null
         if ($source -ne $Directory) {
             foreach ($name in $programs + 'install.ps1', 'Install-T3-Model-Router.cmd') {
@@ -172,9 +177,6 @@ param(
                     Copy-Item -LiteralPath (Join-Path $source $name) -Destination $Directory
                 }
             }
-        } else {
-            # Running from the extracted folder itself. Sample bindings mean a first install.
-            $first = (Get-Content -LiteralPath (Join-Path $Directory 'bindings.local.json') -Raw) -match 'codex_instance_id_from_t3'
         }
         New-Item -ItemType Directory -Path $startMenu -Force | Out-Null
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut($appLink)

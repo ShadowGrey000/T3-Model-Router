@@ -2,21 +2,29 @@
 rem T3 Model Router setup. Double-click to install or update. Add -Uninstall to remove.
 setlocal
 set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
-if exist "%~dp0RouterCli.exe" if exist "%~dp0install.ps1" goto local
+rem Started from PowerShell 7, this would load the wrong modules. Windows PowerShell sets its own.
+set "PSModulePath="
+set "SETUP=%~dp0install.ps1"
+if exist "%~dp0RouterCli.exe" if exist "%SETUP%" goto run
 
 set "SETUP=%TEMP%\t3-model-router-setup-%RANDOM%%RANDOM%.ps1"
 "%PS%" -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest -UseBasicParsing https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1 -OutFile $env:SETUP"
-if errorlevel 1 goto end
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%SETUP%" %*
-set "CODE=%ERRORLEVEL%"
-del "%SETUP%" >nul 2>nul
-goto done
+if errorlevel 1 (
+    if not defined T3_ROUTER_NO_PAUSE pause
+    exit /b 1
+)
 
-:local
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" %*
-:end
-set "CODE=%ERRORLEVEL%"
-:done
-echo.
-if not defined T3_ROUTER_NO_PAUSE pause
-exit /b %CODE%
+:run
+rem Setup can replace or remove this file. Windows reads a whole block before running it,
+rem and (goto) leaves the script without reading it again.
+(
+    "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%SETUP%" %* && (
+        if not "%SETUP%"=="%~dp0install.ps1" del "%SETUP%" >nul 2>nul
+        if not defined T3_ROUTER_NO_PAUSE pause
+        (goto) 2>nul & "%SystemRoot%\System32\cmd.exe" /d /c exit 0
+    ) || (
+        if not "%SETUP%"=="%~dp0install.ps1" del "%SETUP%" >nul 2>nul
+        if not defined T3_ROUTER_NO_PAUSE pause
+        (goto) 2>nul & "%SystemRoot%\System32\cmd.exe" /d /c exit 1
+    )
+)

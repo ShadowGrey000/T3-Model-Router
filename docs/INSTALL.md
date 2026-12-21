@@ -29,7 +29,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | --- | --- |
 | `-SkipExtension` | Install the app and MCP server only |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.4.0` | Install a specific release |
+| `-Version v1.4.1` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
@@ -44,7 +44,7 @@ Chats started before the install do not see the MCP server. If a chat does not c
 
 ## Update
 
-Run the same command again. It keeps your settings, routing rules and history, and replaces the programs and the extension.
+Run the same command again, or `Install-T3-Model-Router.cmd` in the install folder. It keeps your settings, routing rules and history, and replaces the programs and the extension.
 
 ## Remove
 

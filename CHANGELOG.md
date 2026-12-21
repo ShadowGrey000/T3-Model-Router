@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1
+
+Installer fixes. See [1.4.0](https://github.com/ShadowGrey000/T3-Model-Router/releases/tag/v1.4.0) for the new features.
+
+- `Install-T3-Model-Router.cmd` stopped at the checksum when it was started from PowerShell 7.
+- Uninstalling with it ended with an error after the router had been removed.
+- Running the installed copy now downloads the latest release. Before, it reinstalled the same version.
+
 ## 1.4.0
 
 ### New
