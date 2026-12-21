@@ -76,13 +76,42 @@ fn stale_desktop_edits_do_not_overwrite_mcp_changes() {
 }
 #[test]
 fn simulated_thread_receipts_and_fallback() {
-    for mode in ["success", "limit", "auth", "waiting", "mismatch", "busy"] {
+    for (mode, action) in [
+        ("success", "run"),
+        ("raw", "run"),
+        ("limit", "run"),
+        ("auth", "run"),
+        ("waiting", "run"),
+        ("mismatch", "run"),
+        ("busy", "run"),
+        ("limit", "suggest-plan"),
+        ("auth", "suggest-plan"),
+        ("ai", "suggest-plan"),
+    ] {
         let (temp, st) = demo();
-        st.call("router_plan", json!({"mission":"Explain the workflow"}))
+        if action == "suggest-plan" {
+            let old = st.config().unwrap();
+            let mut bindings = old.0.clone();
+            bindings["Fallback"] = json!("Ask");
+            bindings["ToolThinking"] = json!({"Account":"backup_codex","Model":"gpt-6-luna"});
+            st.settings(&old, &bindings, &old.1).unwrap();
+        }
+        st.call("router_plan", json!({"mission":"Explain the workflow","routingMode":if mode=="raw" {"Prompt"} else {"Mission"}}))
             .unwrap();
         let mut m = st.mission().unwrap();
         m["ThreadId"] = json!("th");
         st.save(&m).unwrap();
+        let mut revision = String::new();
+        if mode == "ai" {
+            st.call("router_mode", json!({"aiRouting":true})).unwrap();
+            let req = st
+                .call(
+                    "router_plan",
+                    json!({"mission":"Explain the workflow","routingMode":"Mission"}),
+                )
+                .unwrap();
+            revision = req["revision"].as_str().unwrap().to_string();
+        }
         let cli = temp.path().join("mock.cmd");
         let mock = r#"@echo off
 setlocal
@@ -112,10 +141,13 @@ exit /b 0
 :configure
 if "%~5"=="codex_instance_id_from_t3" type nul >second
 if exist second set "provider=codex_instance_id_from_t3"
-echo {"instanceId":"%provider%","model":"gpt-6-luna","options":[{"id":"reasoningEffort","value":"medium"}]}
+set "effort=medium"
+if "%~9"=="reasoningEffort=high" set "effort=high"
+echo {"instanceId":"%provider%","model":"gpt-6-luna","options":[{"id":"reasoningEffort","value":"%effort%"}]}
 exit /b 0
 :send
 more >received.txt
+if "%CASE%"=="raw" goto raw
 if exist first goto retry
 type nul >first
 if "%CASE%"=="limit" goto limit
@@ -128,7 +160,21 @@ goto ok
 type nul >secondrun
 set "receipt=r2"
 :ok
+if "%ACTION%"=="suggest-plan" goto plan
 echo {"threadId":"th","runId":"%receipt%","status":"completed","output":{"outcome":"done","handoff":"verified"}}
+exit /b 0
+:raw
+if not "%~7"=="" exit /b 2
+type nul >first
+echo {"threadId":"th","runId":"r1","status":"completed","reply":"Plain answer"}
+exit /b 0
+:plan
+if "%CASE%"=="ai" goto ai
+echo {"threadId":"th","runId":"%receipt%","status":"completed","output":{"tasks":[{"kind":"Explain","complexity":"normal","goal":"Explain the fallback"}]}}
+exit /b 0
+:ai
+if not "%~8"=="schemas/ai-route.json" exit /b 3
+echo {"threadId":"th","runId":"%receipt%","status":"completed","output":{"revision":"%ROUTE_REV%","tasks":[{"kind":"Explain","profile":"Survey","goal":"Explain the workflow","account":"backup_codex","model":"gpt-6.1-terra","effort":"high","reason":"Explain the full control flow."}]}}
 exit /b 0
 :limit
 echo {"threadId":"th","runId":"r1","status":"failed","error":"usage_limit_reached"}
@@ -144,20 +190,59 @@ exit /b 2
         let out = Command::new(env!("CARGO_BIN_EXE_RouterCli"))
             .env("T3_ROUTER_CLI", cli)
             .env("CASE", mode)
-            .args(["--root", temp.path().to_str().unwrap(), "run", "--json"])
+            .env("ROUTE_REV", revision)
+            .env("ACTION", action)
+            .args(["--root", temp.path().to_str().unwrap(), action, "--json"])
             .output()
             .unwrap();
         let saved = st.mission().unwrap();
+        let retry = mode == "limit" || (action == "suggest-plan" && mode == "auth");
         assert_eq!(
             out.status.success(),
-            matches!(mode, "success" | "limit"),
+            matches!(mode, "success" | "raw" | "ai") || retry,
             "{mode} {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(temp.path().join("secondrun").exists(), mode == "limit");
+        if mode == "raw" {
+            assert_eq!(
+                fs::read_to_string(temp.path().join("received.txt"))
+                    .unwrap()
+                    .trim(),
+                "Explain the workflow"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()["reply"],
+                "Plain answer"
+            );
+        }
+        assert_eq!(temp.path().join("secondrun").exists(), retry);
+        if action == "suggest-plan" {
+            assert_eq!(saved["Tasks"][0]["State"], "Ready");
+            assert_eq!(saved["PlanningSender"]["providerInstanceId"], "codex");
+            if mode == "ai" {
+                assert_eq!(saved["AiRouting"], true);
+                assert_eq!(saved["Tasks"][0]["AiRoute"]["account"], "backup_codex");
+                assert_eq!(saved["Tasks"][0]["AiRoute"]["model"], "gpt-6.1-terra");
+                assert!(
+                    fs::read_to_string(temp.path().join("received.txt"))
+                        .unwrap()
+                        .contains("choose_routes")
+                );
+            }
+            if mode == "auth" {
+                assert_eq!(saved["LastRun"], "r2");
+                assert_eq!(saved["Limited"], json!([]));
+            }
+            if mode == "limit" {
+                assert_eq!(saved["LastRun"], "r2");
+                assert_eq!(saved["Limited"], json!(["personal"]));
+                assert_eq!(saved["Tasks"][0]["Goal"], "Explain the fallback");
+            }
+            continue;
+        }
         let state = match mode {
             "busy" => "Ready",
-            "success" | "limit" => "Done",
+            "success" | "raw" | "limit" => "Done",
             _ => "Review",
         };
         assert_eq!(saved["Tasks"][0]["State"], state, "{mode}");
@@ -166,5 +251,65 @@ exit /b 2
             assert_eq!(history[0]["next"], "backup_codex");
             assert_eq!(history[1]["outcome"], "done");
         }
+    }
+}
+#[test]
+fn live_runs_set_claude_effort_and_clear_it_for_default() {
+    for (effort, option) in [("high", "effort=high"), ("default", "")] {
+        let (temp, st) = demo();
+        let old = st.config().unwrap();
+        let mut b = old.0.clone();
+        let pair = json!({"Model":"claude-opus-5-5","Effort":effort});
+        b["Accounts"].as_array_mut().unwrap().push(json!({
+            "Alias":"claude","Instance":"claudeAgent","Driver":"claudeAgent","Label":"Claude",
+            "Models":{"claude-opus-5-5":["default","high"]},
+            "ProfileOverrides":{"Build":pair,"Reason":pair,"Survey":pair,"Quick":pair}}));
+        b["AccountOrder"] = json!(["claude"]);
+        st.settings(&old, &b, &old.1).unwrap();
+        st.call("router_plan", json!({"mission":"Explain the cache","routingMode":"Prompt"}))
+            .unwrap();
+        let mut m = st.mission().unwrap();
+        m["ThreadId"] = json!("th");
+        st.save(&m).unwrap();
+        // T3 reports its resolved defaults, so an unset effort still reads as a value.
+        let mock = r#"@echo off
+setlocal
+set "run=null"
+set "state=idle"
+if exist sent set "run="r1""
+if exist sent set "state=completed"
+set t={"projectId":"00000000-0000-0000-0000-000000000000","threadId":"th","providerInstanceId":"claudeAgent","status":"%state%","worktreePath":null,"activeRunId":null,"latestRunId":%run%,"pendingRequestCount":0,"archived":false,"model":"claude-opus-5-5","runtimeMode":"default","interactionMode":"default"}
+goto %~2
+:list
+echo [%t%]
+exit /b 0
+:show
+echo {"thread":%t%,"error":null}
+exit /b 0
+:configure
+set "effort=low"
+if "%~4"=="--provider" set "effort=medium"
+if "%~4"=="--provider" echo %~9>configured.txt
+if "%~9"=="effort=high" set "effort=high"
+echo {"instanceId":"claudeAgent","model":"claude-opus-5-5","options":[{"id":"effort","value":"%effort%"},{"id":"fastMode","value":false}]}
+exit /b 0
+:send
+more >nul
+type nul >sent
+echo {"threadId":"th","runId":"r1","status":"completed","reply":"Answer"}
+exit /b 0
+"#;
+        let cli = temp.path().join("mock.cmd");
+        fs::write(&cli, mock.replace('\n', "\r\n")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_RouterCli"))
+            .env("T3_ROUTER_CLI", cli)
+            .args(["--root", temp.path().to_str().unwrap(), "run", "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{effort}: {}", String::from_utf8_lossy(&out.stderr));
+        let sent = fs::read_to_string(temp.path().join("configured.txt")).unwrap();
+        assert_eq!(sent.contains("effort="), !option.is_empty(), "{effort}: {sent}");
+        assert!(sent.contains(option));
+        assert_eq!(st.mission().unwrap()["Tasks"][0]["State"], "Done");
     }
 }

@@ -1,6 +1,7 @@
+use crate::claude;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) const KINDS: [&str; 8] = [
@@ -8,17 +9,93 @@ pub(super) const KINDS: [&str; 8] = [
 ];
 pub(super) const STATES: [&str; 4] = ["Ready", "Review", "Done", "Skipped"];
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum RoutingMode {
+    Prompt,
+    Auto,
+    #[default]
+    Mission,
+}
+
+impl RoutingMode {
+    pub fn parse(value: &str) -> Result<Self> {
+        serde_json::from_value(Value::String(value.into()))
+            .context("Choose Prompt, Auto or Mission for routingMode.")
+    }
+}
+
+/// Who picks the account for a task. Settings saved before this existed have no
+/// value. They keep the older rules: account order with preferred accounts, and
+/// saved class choices under every preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum AccountRouting {
+    /// Every task starts at the first account in the order.
+    Off,
+    /// The chat's AI picks between accounts with the same priority.
+    Ai,
+    /// Each task class follows its own account order.
+    Custom,
+}
+
+impl AccountRouting {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Ai, Self::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Ai => "Ai",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
 type Extra = Map<String, Value>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(super) struct Bindings {
+    #[serde(default)]
+    pub routing_mode: RoutingMode,
+    #[serde(default)]
+    pub model_preset: super::ModelPreset,
+    #[serde(default)]
+    pub effort_preset: Option<super::EffortPreset>,
+    #[serde(default)]
+    pub ai_routing: bool,
+    #[serde(default = "on")]
+    pub model_routing: bool,
+    #[serde(default)]
+    pub preferred_accounts: BTreeMap<String, String>,
+    #[serde(default)]
+    pub account_routing: Option<AccountRouting>,
+    /// Account order by task class, used by `AccountRouting::Custom`. The first
+    /// has the most priority. Accounts missing here follow in the usual order.
+    #[serde(default)]
+    pub class_order: BTreeMap<String, Vec<String>>,
     pub project_id: String,
     pub workspace: String,
     pub account_order: Vec<String>,
     #[serde(flatten)]
     pub policy: Policy,
     pub accounts: Vec<Account>,
+}
+
+impl Bindings {
+    /// Whether the chat's AI takes part in planning a request.
+    pub fn uses_ai(&self) -> bool {
+        if self.account_routing.is_none() {
+            return self.ai_routing || self.model_preset == super::ModelPreset::Auto;
+        }
+        self.ai_routing
+            || self.account_routing == Some(AccountRouting::Ai)
+            || self.model_routing
+                && (self.model_preset == super::ModelPreset::Auto
+                    || self.effort_preset == Some(super::EffortPreset::Auto))
+    }
+}
+
+fn on() -> bool {
+    true
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -33,9 +110,19 @@ pub(super) struct Policy {
     pub auto_execute: String,
 }
 
+#[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Deserialize, Serialize)]
+pub(super) enum Priority {
+    High,
+    #[default]
+    Medium,
+    Low,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(super) struct Account {
+    #[serde(default)]
+    pub priority: Priority,
     pub alias: String,
     pub label: String,
     pub driver: String,
@@ -55,17 +142,57 @@ pub(super) struct ProfileOverride {
 
 impl Account {
     pub fn option(&self) -> &'static str {
-        if self.driver == "codex" {
-            "reasoningEffort"
-        } else {
-            "thought_level"
+        match self.driver.as_str() {
+            "codex" => "reasoningEffort",
+            "antigravity" => "thought_level",
+            // Gateways share T3's Claude driver and reject this option.
+            "claudeAgent" if !claude::gateway(self.models.keys().map(String::as_str)) => "effort",
+            _ => "",
         }
+    }
+
+    /// T3 option id and value. `default` sends nothing, so T3 applies its own level.
+    pub fn choice<'a>(&self, effort: &'a str) -> Option<(&'static str, &'a str)> {
+        let option = self.option();
+        (!option.is_empty() && effort != "default").then_some((option, effort))
+    }
+
+    pub fn target(&self, model: &str, effort: &str) -> Value {
+        json!({
+            "providerInstanceId": self.instance,
+            "model": model,
+            "options": self.choice(effort).map_or_else(|| json!({}), |(id, value)| json!({ (id): value }))
+        })
+    }
+
+    /// Only these providers have columns in the shared profile table.
+    fn shared_defaults(&self) -> bool {
+        matches!(self.driver.as_str(), "codex" | "antigravity")
     }
 
     pub fn supports(&self, model: &str, effort: &str) -> bool {
         self.models
             .get(model)
             .is_some_and(|levels| levels.iter().any(|level| level == effort))
+    }
+
+    /// The closest effort level the model supports.
+    pub fn fit<'a>(&'a self, model: &str, effort: &'a str) -> &'a str {
+        let Some(levels) = self.models.get(model) else {
+            return effort;
+        };
+        if levels.iter().any(|level| level == effort) {
+            return effort;
+        }
+        let rank = |level: &str| super::preset::LEVELS.iter().position(|l| *l == level);
+        rank(effort)
+            .and_then(|wanted| {
+                levels
+                    .iter()
+                    .filter_map(|level| Some((rank(level)?.abs_diff(wanted), level)))
+                    .min_by_key(|(distance, _)| *distance)
+            })
+            .map_or(&levels[0], |(_, level)| level)
     }
 }
 
@@ -83,6 +210,10 @@ pub(super) struct Routes {
     pub add_verification: bool,
     #[serde(default)]
     pub add_risk_review: bool,
+    /// Custom goals for planner-added steps, by workflow style, then slot.
+    /// An empty or missing entry keeps the built-in goal.
+    #[serde(default)]
+    pub step_prompts: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -92,12 +223,67 @@ pub(super) struct Profile {
     pub codex: String,
     pub antigravity: String,
     pub effort: String,
+    /// Shared defaults for the other providers, by `provider_family`. Accounts
+    /// without the saved model keep the automatic choice.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, ProfileOverride>,
+}
+
+/// Groups accounts that share a column of model defaults. Gateways run on T3's
+/// Claude agent but serve other vendors' models.
+pub fn provider_family<'a>(driver: &'a str, models: impl Iterator<Item = &'a str>) -> &'a str {
+    match driver {
+        "claudeAgent" if claude::gateway(models) => "gateway",
+        "claudeAgent" => "claude",
+        other => other,
+    }
+}
+
+/// Pick the starting model for providers without shared profile defaults.
+/// Claude accounts follow the task class. Gateways prefer their free router.
+pub fn default_model<'a>(
+    profile: &str,
+    models: impl Iterator<Item = &'a str> + Clone,
+) -> Option<&'a str> {
+    let family = |name: &str| {
+        models
+            .clone()
+            .filter(|id| id.starts_with("claude-") && id.contains(name))
+            .max()
+    };
+    let preferred = match profile {
+        "Quick" | "Survey" => ["haiku", "sonnet", "opus"],
+        "Reason" | "Critical" => ["opus", "sonnet", "haiku"],
+        _ => ["sonnet", "opus", "haiku"],
+    };
+    models
+        .clone()
+        .find(|id| *id == "openrouter/free")
+        .or_else(|| preferred.into_iter().find_map(family))
+        .or_else(|| models.clone().next())
 }
 
 impl Profile {
+    /// The saved choice for this account, or the built-in one.
     pub fn selection<'a>(&'a self, account: &'a Account) -> (&'a str, &'a str) {
-        if let Some(custom) = account.profile_overrides.get(&self.name) {
-            return (&custom.model, &custom.effort);
+        account
+            .profile_overrides
+            .get(&self.name)
+            .map_or_else(|| self.builtin(account), |c| (&c.model, &c.effort))
+    }
+
+    pub fn builtin<'a>(&'a self, account: &'a Account) -> (&'a str, &'a str) {
+        if !account.shared_defaults() {
+            let family = provider_family(&account.driver, account.models.keys().map(String::as_str));
+            if let Some(saved) = self.providers.get(family)
+                && let Some(levels) = account.models.get(&saved.model)
+            {
+                let effort = if levels.contains(&saved.effort) { &saved.effort } else { &levels[0] };
+                return (&saved.model, effort);
+            }
+            let model = default_model(&self.name, account.models.keys().map(String::as_str))
+                .expect("validated catalog");
+            return (model, &account.models[model][0]);
         }
         let model = if account.driver == "codex" {
             &self.codex
@@ -119,13 +305,19 @@ pub(super) struct Rule {
 pub(super) struct Settings {
     pub local: Bindings,
     pub routes: Routes,
+    pub workflow: String,
 }
 
 impl Settings {
     pub fn parse(bindings: &Value, routes: &Value) -> Result<Self> {
         let local = serde_json::from_value(bindings.clone()).context("Invalid bindings")?;
+        let workflow = crate::mission_profiles::style(bindings, routes).to_owned();
         let routes = serde_json::from_value(routes.clone()).context("Invalid routes")?;
-        let mut settings = Self { local, routes };
+        let mut settings = Self {
+            local,
+            routes,
+            workflow,
+        };
         if settings.local.policy.auto_execute.is_empty() {
             settings.local.policy.auto_execute = "ConfirmFirst".into();
         }
@@ -147,6 +339,15 @@ impl Settings {
             .iter()
             .find(|profile| profile.name == name)
             .with_context(|| format!("Unknown routing profile '{name}'. Check routes.json."))
+    }
+
+    /// The task's own class, or one class for every task when model routing is off.
+    pub fn routed_profile(&self, name: &str, fixed: bool) -> Result<&Profile> {
+        if fixed {
+            self.profile("Build").or_else(|_| self.profile("Reason"))
+        } else {
+            self.profile(name)
+        }
     }
 
     pub fn validate_policy(&self, policy: &Policy, order: &[String]) -> Result<()> {
@@ -191,7 +392,7 @@ impl Settings {
         )?;
         for account in &local.accounts {
             ensure!(
-                ["codex", "antigravity"].contains(&account.driver.as_str())
+                identifier(&account.driver).is_ok()
                     && valid_text(&account.label, 100)
                     && !account.models.is_empty(),
                 "Invalid driver, label or model list for {}.",
@@ -204,11 +405,22 @@ impl Settings {
                 "SoftTokenBudget for {} must be between 1,000 and 50,000,000 tokens (or null).",
                 account.alias
             );
-            unique(account.models.keys().map(String::as_str), "model")?;
+            let mut ids = HashSet::new();
+            for id in account.models.keys() {
+                model_id(id)?;
+                ensure!(
+                    ids.insert(id.to_ascii_lowercase()),
+                    "Duplicate model in configuration."
+                );
+            }
             for levels in account.models.values() {
                 ensure!(
                     !levels.is_empty(),
                     "No effort levels for a configured model."
+                );
+                ensure!(
+                    !account.option().is_empty() || levels == &["default"],
+                    "Use default effort for model-only providers"
                 );
                 unique(levels.iter().map(String::as_str), "reasoning level")?;
             }
@@ -230,6 +442,18 @@ impl Settings {
             (1..=18).contains(&routes.max_tasks),
             "MaxTasks must be between 1 and 18."
         );
+        for (style, prompts) in &routes.step_prompts {
+            for (slot, text) in prompts {
+                ensure!(
+                    super::planner::STEP_SLOTS.contains(&slot.as_str()),
+                    "Unknown step prompt '{slot}' in workflow {style}."
+                );
+                ensure!(
+                    utf16_len(text) <= 2300 && !text.contains('\0'),
+                    "The {slot} step prompt for {style} must be at most 2,300 characters."
+                );
+            }
+        }
         unique(
             routes.profiles.iter().map(|profile| profile.name.as_str()),
             "profile",
@@ -272,9 +496,24 @@ impl Settings {
     }
 }
 
+/// Saved mission key listing the settings that were changed for its project only.
+pub(super) const OWN_POLICY: &str = "OwnPolicy";
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub(super) struct Mission {
+    pub routing_mode: RoutingMode,
+    #[serde(default)]
+    pub model_preset: super::ModelPreset,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_preset: Option<super::EffortPreset>,
+    /// Absent in plans made before account routing existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_routing: Option<AccountRouting>,
+    pub scripted: bool,
+    /// Planned with model routing off. Absent in older plans.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fixed_model: bool,
     pub objective: String,
     pub notes: String,
     #[serde(deserialize_with = "null_default")]
@@ -284,8 +523,12 @@ pub(super) struct Mission {
     #[serde(flatten)]
     pub policy: Policy,
     pub limited: Vec<String>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub quota_limited: Vec<String>,
     #[serde(deserialize_with = "null_default")]
     pub session_tokens: BTreeMap<String, i32>,
+    pub project: crate::project::Project,
+    pub calibration: BTreeMap<String, Vec<f64>>,
     pub thread_id: String,
     pub last_run: String,
     #[serde(flatten)]
@@ -312,6 +555,10 @@ impl Mission {
         Ok(Self {
             objective,
             workspace_key,
+            model_preset: settings.local.model_preset,
+            effort_preset: settings.local.effort_preset,
+            account_routing: settings.local.account_routing,
+            fixed_model: !settings.local.model_routing,
             order: settings.local.account_order.clone(),
             policy: settings.local.policy.clone(),
             ..Self::default()
@@ -347,13 +594,53 @@ impl Mission {
     }
 
     pub fn preserve_policy(&mut self, previous: Self) {
-        self.order = previous.order;
-        self.policy = previous.policy;
+        // New requests follow the current defaults. Only settings changed for this
+        // project with router_policy carry over.
+        let own: Vec<String> = previous
+            .extra
+            .get(OWN_POLICY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        for key in &own {
+            match key.as_str() {
+                "order" => self.order.clone_from(&previous.order),
+                "fallback" => self.policy.fallback.clone_from(&previous.policy.fallback),
+                "allowProviderChange" => {
+                    self.policy.allow_provider_change = previous.policy.allow_provider_change;
+                }
+                "autoRoute" => self.policy.auto_route = previous.policy.auto_route,
+                "autoExecute" => {
+                    self.policy.auto_execute.clone_from(&previous.policy.auto_execute);
+                }
+                _ => {}
+            }
+        }
+        if !own.is_empty() {
+            self.extra.insert(OWN_POLICY.into(), json!(own));
+        }
         self.limited = previous.limited;
+        self.quota_limited = previous.quota_limited;
         self.session_tokens = previous.session_tokens;
         self.thread_id = previous.thread_id;
         self.last_run = previous.last_run;
-        self.notes = previous.notes;
+        if self.routing_mode == previous.routing_mode && self.routing_mode != RoutingMode::Prompt {
+            self.notes = previous.notes;
+        }
+        if let Some(sender) = previous.extra.get("PlanningSender") {
+            self.extra.insert("PlanningSender".into(), sender.clone());
+        }
+    }
+
+    // Refresh only automatic limits. A manual exclusion is never cleared by a poll.
+    pub fn sync_quota(&mut self, blocked: &[String]) {
+        self.limited.retain(|a| !self.quota_limited.contains(a));
+        self.quota_limited.clear();
+        for alias in &self.order {
+            if blocked.contains(alias) && !self.limited.contains(alias) {
+                self.limited.push(alias.clone());
+                self.quota_limited.push(alias.clone());
+            }
+        }
     }
 
     pub fn next(&self) -> Option<usize> {
@@ -374,7 +661,12 @@ impl Mission {
             valid_text(&self.objective, 24_000)
                 && utf16_len(&self.notes) <= 4000
                 && valid_workspace_key(&self.workspace_key)
-                && (1..=settings.routes.max_tasks).contains(&self.tasks.len()),
+                && (1..=18).contains(&self.tasks.len())
+                && (!self.scripted || self.routing_mode == RoutingMode::Mission)
+                && (self.routing_mode != RoutingMode::Prompt
+                    || (self.tasks.len() == 1
+                        && self.tasks[0].goal == self.objective
+                        && self.notes.is_empty())),
             "Invalid mission or task count."
         );
         if !self.thread_id.is_empty() {
@@ -397,24 +689,44 @@ impl Mission {
             ensure!(
                 KINDS.contains(&task.kind.as_str())
                     && STATES.contains(&task.state.as_str())
-                    && valid_text(&task.goal, 2400)
+                    && valid_text(
+                        &task.goal,
+                        if self.routing_mode == RoutingMode::Prompt {
+                            24_000
+                        } else {
+                            2400
+                        }
+                    )
                     && valid_text(&task.reason, 600)
                     && utf16_len(&task.handoff) <= 1200
                     && utf16_len(&task.receipt) <= 500,
                 "Invalid task or task state."
             );
             settings.profile(&task.profile)?;
+            if let Some(route) = &task.ai_route {
+                identifier(&route.account)?;
+                model_id(&route.model)?;
+                identifier(&route.effort)?;
+            }
             if !task.pin.is_empty() {
                 settings.account(&task.pin)?;
             }
-            for value in [&task.model, &task.effort] {
-                if !value.is_empty() {
-                    identifier(value)?;
-                }
+            if !task.model.is_empty() {
+                model_id(&task.model)?;
+            }
+            if !task.effort.is_empty() {
+                identifier(&task.effort)?;
             }
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct AiRoute {
+    pub account: String,
+    pub model: String,
+    pub effort: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -424,6 +736,8 @@ pub(super) struct Task {
     pub kind: String,
     pub profile: String,
     pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_route: Option<AiRoute>,
     #[serde(deserialize_with = "null_default")]
     pub pin: String,
     #[serde(deserialize_with = "null_default")]
@@ -445,6 +759,7 @@ impl Default for Task {
             kind: String::new(),
             profile: String::new(),
             reason: String::new(),
+            ai_route: None,
             pin: String::new(),
             model: String::new(),
             effort: String::new(),
@@ -496,6 +811,11 @@ fn identifier(value: &str) -> Result<()> {
         "Invalid or missing identifier. Use the exact ID from T3."
     );
     Ok(())
+}
+
+fn model_id(value: &str) -> Result<()> {
+    ensure!(value.len() <= 180, "Model ID too long");
+    value.split('/').try_for_each(identifier)
 }
 
 fn unique<'a>(values: impl IntoIterator<Item = &'a str>, description: &str) -> Result<()> {

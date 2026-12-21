@@ -1,13 +1,31 @@
-use super::domain::{KINDS, Mission, Rule, Settings, Task, truncate_utf16, utf16_len, valid_text};
-use anyhow::{Result, ensure};
+use super::domain::{
+    KINDS, Mission, RoutingMode, Rule, Settings, Task, truncate_utf16, utf16_len, valid_text,
+};
+use anyhow::{Context, Result, ensure};
 use regex::RegexSet;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const GUARD: &str = r"(?i)^(?:never|no\b|don't|do not|avoid|without|must not|cannot|should not|only use|use only|keep\b|preserve\b|constraints?\b|limits?\b|requirements?\s*:|important\b|make sure|ensure\b|unless\b|if\b|do nothing|skip\b|except\b)";
 const READ_ONLY: &str = r"(?i)\b(?:read[- ]only|review only|analysis only|plan only|planning only|no (?:code |file )?(?:edits?|changes?|implementation)|(?:do not|don't|never|without) (?:edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|implement(?:ing)?|writ(?:e|ing) (?:code|files)|touch(?:ing)? files))\b";
 const NO_TESTS: &str = r"(?i)\b(?:skip (?:the )?tests?|no tests?|no testing|(?:don't|do not|never|without) (?:run(?:ning)? (?:any |the )?(?:commands?|tests?)|test(?:ing)?))\b";
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct ScriptStep {
+    goal: String,
+    kind: String,
+    profile: String,
+    #[serde(default)]
+    pin: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    effort: String,
+}
+
 pub(super) struct Planner<'a> {
+    mode: RoutingMode,
     settings: &'a Settings,
     classifications: RegexSet,
     high_risk: RegexSet,
@@ -29,6 +47,7 @@ impl<'a> Planner<'a> {
         let high_risk = phrase_set(&routes.high_risk)?;
         let small_change = phrase_set(&routes.small_change)?;
         Ok(Self {
+            mode: RoutingMode::Mission,
             settings,
             classifications,
             high_risk,
@@ -59,7 +78,14 @@ impl<'a> Planner<'a> {
 
     fn item(&self, goal: String, kind: &str, critical: bool, source: &str) -> Result<Task> {
         ensure!(
-            valid_text(&goal, 2400) && KINDS.contains(&kind),
+            valid_text(
+                &goal,
+                if self.mode == RoutingMode::Prompt {
+                    24_000
+                } else {
+                    2400
+                }
+            ) && KINDS.contains(&kind),
             "Check the task kind and goal (1-2,400 characters)."
         );
         let rule = self
@@ -77,6 +103,14 @@ impl<'a> Planner<'a> {
             .next()
             .map(|idx| &self.settings.routes.small_change[idx]);
 
+        // Prompt and Auto share model classes, independent of the selected workflow's mappings.
+        let standard = match kind {
+            "Inspect" | "Explain" => "Survey",
+            "Write" => "Quick",
+            "Change" => "Build",
+            "Verify" => "Check",
+            _ => "Reason",
+        };
         let (profile, reason) =
             if critical || (risk.is_some() && !matches!(kind, "Write" | "Inspect")) {
                 (
@@ -93,7 +127,14 @@ impl<'a> Planner<'a> {
             } else if utf16_len(&goal) > 360 && matches!(kind, "Change" | "Explain") {
                 ("Reason", "Long, multi-part request".into())
             } else {
-                (rule.profile.as_str(), format!("{kind} rule"))
+                (
+                    if self.mode != RoutingMode::Mission {
+                        standard
+                    } else {
+                        rule.profile.as_str()
+                    },
+                    format!("{kind} rule"),
+                )
             };
 
         Ok(Task {
@@ -105,7 +146,8 @@ impl<'a> Planner<'a> {
         })
     }
 
-    pub fn manual(&self, goal: String, kind: Option<&str>) -> Result<Task> {
+    pub fn manual(mut self, goal: String, kind: Option<&str>, mode: RoutingMode) -> Result<Task> {
+        self.mode = mode;
         let kind = kind.filter(|kind| !kind.is_empty()).unwrap_or_else(|| {
             self.classify(clean(&goal))
                 .map_or("Explain", |rule| rule.kind.as_str())
@@ -113,8 +155,83 @@ impl<'a> Planner<'a> {
         self.item(goal, kind, false, "User task")
     }
 
+    pub fn plan(
+        mut self,
+        mode: RoutingMode,
+        bindings: &Value,
+        objective: &str,
+        workspace: &str,
+    ) -> Result<Mission> {
+        self.mode = mode;
+        let script = if mode == RoutingMode::Mission {
+            crate::mission_profiles::steps(bindings)
+        } else {
+            None
+        };
+        let mut mission = match (mode, script) {
+            (RoutingMode::Prompt, _) => {
+                let mut m = Mission::create(self.settings, objective.into(), workspace.into())?;
+                let text = prose(objective);
+                let kind = self
+                    .classify(clean(&text))
+                    .map_or("Explain", |r| r.kind.as_str());
+                m.tasks.push(self.item(
+                    objective.into(),
+                    kind,
+                    self.risk(&text).is_some(),
+                    "Whole prompt",
+                )?);
+                m
+            }
+            (RoutingMode::Mission, Some(script)) => {
+                let mut m = Mission::create(self.settings, objective.into(), workspace.into())?;
+                let steps: Vec<ScriptStep> =
+                    serde_json::from_value(script.clone()).context("Invalid mission script")?;
+                ensure!((1..=18).contains(&steps.len()), "Use 1–18 script steps.");
+                let text = prose(objective);
+                let read_only = pattern!(READ_ONLY).is_match(&text);
+                let no_tests = pattern!(NO_TESTS).is_match(&text);
+                m.scripted = true;
+                for (i, step) in steps.into_iter().enumerate() {
+                    ensure!(
+                        valid_text(&step.goal, 2400),
+                        "Enter a goal for step {} (1–2,400 characters).",
+                        i + 1
+                    );
+                    ensure!(
+                        !(read_only && step.kind == "Change" || no_tests && step.kind == "Verify"),
+                        "Script step {} conflicts with the prompt's restrictions. Choose a compatible script or Auto.",
+                        i + 1
+                    );
+                    m.tasks.push(Task {
+                        goal: step.goal,
+                        kind: step.kind,
+                        profile: step.profile,
+                        pin: step.pin,
+                        model: step.model,
+                        effort: step.effort,
+                        reason: format!("Script step {}", i + 1),
+                        ..Task::default()
+                    });
+                }
+                m
+            }
+            _ => self.split(objective.into(), workspace.into())?,
+        };
+        mission.routing_mode = mode;
+        if mode == RoutingMode::Mission {
+            mission.extra.insert(
+                "MissionProfile".into(),
+                json!(crate::mission_profiles::Kind::Mission.active(bindings)),
+            );
+        }
+        mission.validate(self.settings)?;
+        Ok(mission)
+    }
+
     pub fn split(&self, objective: String, workspace: String) -> Result<Mission> {
         let mut mission = Mission::create(self.settings, objective, workspace)?;
+        let automatic = self.mode == RoutingMode::Auto;
         let prose = prose(&mission.objective);
         let read_only = pattern!(READ_ONLY).is_match(&prose);
         let no_tests = pattern!(NO_TESTS).is_match(&prose);
@@ -176,9 +293,18 @@ impl<'a> Planner<'a> {
                     goal
                 };
                 if seen.insert(goal.to_lowercase()) {
-                    mission.tasks.push(self.item(goal, kind, false, "Mission")?);
+                    mission.tasks.push(self.item(
+                        goal,
+                        kind,
+                        false,
+                        if automatic {
+                            "Requested task"
+                        } else {
+                            "Mission"
+                        },
+                    )?);
                     ensure!(
-                        mission.tasks.len() <= routes.max_tasks,
+                        mission.tasks.len() <= if automatic { 18 } else { routes.max_tasks },
                         "Too many tasks. Split this mission into smaller requests."
                     );
                 }
@@ -188,13 +314,22 @@ impl<'a> Planner<'a> {
             }
         }
 
-        if mission.tasks.is_empty() {
+        if mission.tasks.is_empty() && automatic {
+            mission.tasks.push(self.item(
+                "Handle the full request within its constraints.".into(),
+                "Explain",
+                self.risk(&prose).is_some(),
+                "Whole request",
+            )?);
+        } else if mission.tasks.is_empty() {
             mission.tasks.push(self.item(
                 "Interpret the mission, answer it within its constraints and identify any missing decisions. Do not edit files.".into(),
                 "Explain", self.risk(&prose).is_some(), "Unrecognized request",
             )?);
         }
-        self.add_companion_tasks(&mut mission.tasks, self.risk(&prose), no_tests)?;
+        if !automatic {
+            self.add_companion_tasks(&mut mission.tasks, self.risk(&prose), no_tests)?;
+        }
         mission.validate(self.settings)?;
         Ok(mission)
     }
@@ -228,7 +363,10 @@ impl<'a> Planner<'a> {
             return Ok(());
         };
         let routes = &self.settings.routes;
-        let minor = risk.is_none()
+        let workflow = self.settings.workflow.as_str();
+        let explicit_checks = matches!(workflow, "Advanced" | "Debugging" | "Design" | "Fast");
+        let minor = !explicit_checks
+            && risk.is_none()
             && tasks
                 .iter()
                 .filter(|task| task.kind == "Change")
@@ -245,21 +383,22 @@ impl<'a> Planner<'a> {
         {
             let bug = pattern!(r"(?i)^(?:fix|repair|resolve|patch|correct)\b")
                 .is_match(&tasks[first_change].goal);
-            let (goal, kind) = if bug {
-                (
-                    "Locate the root cause and identify a minimal fix. Inspect only.",
-                    "Diagnose",
-                )
-            } else {
-                (
-                    "Inspect the relevant project files and identify constraints and integration points. Make no changes.",
-                    "Inspect",
-                )
+            let (slot, kind) = match workflow {
+                "Debugging" => ("Inspect", "Diagnose"),
+                "Design" => ("Inspect", "Design"),
+                _ if bug => ("Fix", "Diagnose"),
+                _ => ("Inspect", "Inspect"),
             };
             tasks.insert(
                 first_change,
-                self.item(goal.into(), kind, false, "Before changes")?,
+                self.item(step_goal(self.settings, slot), kind, false, "Before changes")?,
             );
+        }
+        if workflow == "Advanced" && routes.add_inspection && tasks.len() < routes.max_tasks {
+            let at = tasks.iter().position(|t| t.kind == "Change").unwrap();
+            if !tasks[..at].iter().any(|t| t.kind == "Design") {
+                tasks.insert(at, self.item(step_goal(self.settings, "Plan"), "Design", false, "Before changes")?);
+            }
         }
         let after = tasks
             .iter()
@@ -273,7 +412,7 @@ impl<'a> Planner<'a> {
             && !tasks[after..].iter().any(|task| task.kind == "Verify")
         {
             tasks.insert(after, self.item(
-                "Verify the requested changes against the mission using only permitted local checks. Report gaps and evidence.".into(),
+                step_goal(self.settings, "Verify"),
                 "Verify", false, "After changes",
             )?);
         }
@@ -287,7 +426,7 @@ impl<'a> Planner<'a> {
                 .rposition(|task| matches!(task.kind.as_str(), "Change" | "Verify"))
                 .expect("change task exists");
             tasks.insert(last + 1, self.item(
-                format!("Review the result for {risk} risks, regressions and unverified assumptions. Report findings without further edits."),
+                step_goal(self.settings, "Review").replace("{risk}", risk),
                 "Review", true, "Risk review",
             )?);
         }
@@ -295,11 +434,103 @@ impl<'a> Planner<'a> {
     }
 }
 
+/// Slots for steps the planner adds around changes. Each workflow uses a subset.
+pub(crate) const STEP_SLOTS: [&str; 5] = ["Inspect", "Fix", "Plan", "Verify", "Review"];
+
+/// A planner-added step whose goal the user can replace for one workflow.
+pub struct StepPrompt {
+    pub slot: &'static str,
+    /// The task kind the planner gives this step.
+    pub kind: &'static str,
+    pub label: &'static str,
+    /// The routes switch that adds this step.
+    pub switch: &'static str,
+    pub help: &'static str,
+    pub default: &'static str,
+}
+
+/// The steps a workflow style can add, in plan order, with their built-in goals.
+/// Unknown styles plan like Default.
+pub fn step_prompts(workflow: &str) -> Vec<StepPrompt> {
+    let step = |slot, label, switch, help, default| StepPrompt {
+        slot,
+        kind: match (slot, workflow) {
+            ("Inspect", "Debugging") | ("Fix", _) => "Diagnose",
+            ("Inspect", "Design") | ("Plan", _) => "Design",
+            ("Inspect", _) => "Inspect",
+            ("Verify", _) => "Verify",
+            _ => "Review",
+        },
+        label,
+        switch,
+        help,
+        default,
+    };
+    let inspect = match workflow {
+        "Debugging" => step("Inspect", "Diagnose", "AddInspection",
+            "Runs before the first change.",
+            "Trace the failing path, compare expected and actual behavior and isolate the root cause. Inspect only."),
+        "Design" => step("Inspect", "Design", "AddInspection",
+            "Runs before the first change.",
+            "Map the relevant user flows, layout, interaction states and accessibility requirements before editing."),
+        _ => step("Inspect", "Inspect", "AddInspection",
+            "Runs before the first change.",
+            "Inspect the relevant project files and identify constraints and integration points. Make no changes."),
+    };
+    let mut list = vec![inspect];
+    if !matches!(workflow, "Debugging" | "Design") {
+        list.push(step("Fix", "Diagnose a fix", "AddInspection",
+            "Replaces Inspect when the first change starts with fix, repair, resolve, patch or correct.",
+            "Locate the root cause and identify a minimal fix. Inspect only."));
+    }
+    if workflow == "Advanced" {
+        list.push(step("Plan", "Plan", "AddInspection",
+            "Runs after inspection, before the first change.",
+            "Plan the implementation, affected interfaces, edge cases and acceptance criteria. Make no changes."));
+    }
+    list.push(match workflow {
+        "Debugging" => step("Verify", "Regression check", "AddVerification", "Runs after the last change.",
+            "Check the original failure case and nearby regression cases using permitted local checks. Report evidence."),
+        "Design" => step("Verify", "Design check", "AddVerification", "Runs after the last change.",
+            "Check the result against the intended design, including layout, interaction states and accessibility where applicable. Use permitted local checks."),
+        "Advanced" => step("Verify", "Integration checks", "AddVerification", "Runs after the last change.",
+            "Check acceptance criteria, edge cases and integrations using permitted local checks. Report evidence and gaps."),
+        _ => step("Verify", "Verify", "AddVerification", "Runs after the last change.",
+            "Verify the requested changes against the mission using only permitted local checks. Report gaps and evidence."),
+    });
+    list.push(step("Review", "Review if high risk", "AddRiskReview",
+        "Runs when the request contains a high-risk term. {risk} becomes that term.",
+        "Review the result for {risk} risks, regressions and unverified assumptions. Report findings without further edits."));
+    list
+}
+
+/// The goal for a planner-added step: the workflow's custom text, else the built-in one.
+pub(super) fn step_goal(settings: &Settings, slot: &str) -> String {
+    let workflow = settings.workflow.as_str();
+    settings
+        .routes
+        .step_prompts
+        .get(workflow)
+        .and_then(|prompts| prompts.get(slot))
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+        .map_or_else(
+            || {
+                step_prompts(workflow)
+                    .into_iter()
+                    .find(|p| p.slot == slot)
+                    .map_or("", |p| p.default)
+                    .to_owned()
+            },
+            str::to_owned,
+        )
+}
+
 fn clean(raw: &str) -> &str {
     let list = pattern!(r"^(?:[-*+]\s+|\d+[.)]\s+|\[\s?\]\s*)+");
     let join = pattern!(r"(?i)^(?:and|then)\s+");
     let prefix = pattern!(
-        r"(?i)^(?:(?:first|next|also|finally|then|after that|please|can you|could you|would you|i want you to|i need you to|help me|let's)[,\s]+)+"
+        r"(?i)^(?:(?:first|next|also|finally|then|after that|please|can you|could you|would you|i want you to|i need you to|i want to|i need to|i would like to|i'd like to|help me|let's)[,\s]+)+"
     );
     let mut phrase = raw.trim();
     for re in [list, join, prefix] {
@@ -308,6 +539,12 @@ fn clean(raw: &str) -> &str {
         }
     }
     phrase.trim().trim_end_matches([',', ';']).trim()
+}
+
+// These guards only reject conflicting steps. They never assign an AI route.
+pub(super) fn restrictions(text: &str) -> (bool, bool) {
+    let source = prose(text);
+    (pattern!(READ_ONLY).is_match(&source), pattern!(NO_TESTS).is_match(&source))
 }
 
 fn prose(text: &str) -> String {

@@ -1,0 +1,123 @@
+/* Colors follow the active T3 theme. The accent is the only fixed hue. */
+.t3-router-running, .t3-router-chat, .t3-router-tools {
+  --router-accent: color-mix(in srgb, #30b594 72%, currentColor);
+  --router-line: color-mix(in srgb, currentColor 14%, transparent);
+  --router-soft: color-mix(in srgb, currentColor 6%, transparent);
+  --router-hover: color-mix(in srgb, currentColor 11%, transparent);
+  --router-dim: var(--muted-foreground, color-mix(in srgb, currentColor 65%, transparent));
+}
+
+/* Stays in view while the rest of Thread Details scrolls. */
+.t3-router-running {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  margin: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--router-line);
+  border-radius: 10px;
+  background: var(--popover, var(--background, Canvas));
+  color: var(--foreground, inherit);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.t3-router-running header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.t3-router-running strong { font-size: 13px; font-weight: 600; }
+.t3-router-running header span { display: inline-flex; align-items: center; gap: 6px; color: var(--router-dim); }
+.t3-router-running header span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .5; }
+.t3-router-running header span[data-running="true"] { color: var(--router-accent); }
+.t3-router-running header span[data-running="true"]::before { opacity: 1; animation: t3-router-pulse 1.6s ease-in-out infinite; }
+.t3-router-running p { margin: 4px 0 0; color: var(--router-dim); }
+.t3-router-running dl { display: grid; gap: 4px; margin: 8px 0 0; }
+.t3-router-running dl div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+.t3-router-running dt { color: var(--router-dim); }
+.t3-router-running dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+@keyframes t3-router-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .t3-router-running header span::before, .t3-router-chat b::before { animation: none !important; }
+}
+
+/* First line of the message box */
+.t3-router-chat { padding: 9px 17px 0; color: var(--foreground, inherit); font-size: 12px; line-height: 1.5; }
+.t3-router-chat > div { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.t3-router-chat span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.t3-router-chat i { margin-right: 6px; color: var(--router-dim); font-style: normal; font-weight: 400; }
+.t3-router-chat b { display: inline-flex; flex: none; align-items: center; gap: 6px; color: var(--router-dim); font-weight: 500; }
+.t3-router-chat b::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .5; }
+.t3-router-chat b[data-running="true"] { color: var(--router-accent); }
+.t3-router-chat b[data-running="true"]::before { opacity: 1; animation: t3-router-pulse 1.6s ease-in-out infinite; }
+@media (max-width: 720px) { .t3-router-chat i { display: none; } }
+
+/* Composer controls */
+/* T3 can recreate the paperclip after the controls. Keep it first either way. */
+:has(> .t3-router-tools) { display: flex; flex: none; align-items: center; }
+.t3-router-tools { order: 1; }
+.t3-router-tools {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  border-radius: 8px;
+  background: var(--router-soft);
+  font-size: 12px;
+}
+.t3-router-tools > :not(:first-child) { border-inline-start: 1px solid var(--router-line); }
+.t3-router-switch {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 7px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px 0 0 8px;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.t3-router-switch:hover, .t3-router-launch:hover, .t3-router-profile:hover { background: var(--router-hover); }
+.t3-router-switch:disabled { opacity: .55; cursor: wait; }
+.t3-router-track { position: relative; width: 26px; height: 15px; border-radius: 8px; background: color-mix(in srgb, currentColor 32%, transparent); transition: background .15s; }
+.t3-router-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: white; transition: transform .15s; }
+.t3-router-switch[aria-checked="true"] .t3-router-track { background: #22866e; }
+.t3-router-switch[aria-checked="true"] .t3-router-track::after { transform: translateX(11px); }
+.t3-router-profile {
+  height: 26px;
+  max-width: clamp(84px, 11vw, 150px);
+  padding-inline: 7px 3px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  field-sizing: content;
+  cursor: pointer;
+}
+.t3-router-profile:disabled { opacity: .55; }
+.t3-router-profile[hidden] { display: none; }
+.t3-router-preset { display: inline-flex; align-items: center; padding-inline-start: 8px; white-space: nowrap; }
+.t3-router-preset span { color: var(--router-dim); }
+.t3-router-launch { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 26px; padding: 0; border-radius: 0 8px 8px 0; background: transparent; color: inherit; cursor: pointer; }
+.t3-router-launch:disabled { opacity: .45; }
+.t3-router-launch[data-error="true"] { color: #ef6666; }
+/* Leave room for the model picker. The hidden choices are in the desktop app. */
+[data-chat-composer-footer]:has(.t3-router-tools) { container: router-footer / inline-size; }
+@container router-footer (max-width: 860px) { .t3-router-tools > [data-names] { display: none; } }
+@container router-footer (max-width: 680px) { .t3-router-tools > .t3-router-preset { display: none; } }
+@container router-footer (max-width: 420px) { .t3-router-tools > select { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .t3-router-track, .t3-router-track::after { transition: none; }
+}
+
+.t3-router-tools :is(button, select):focus-visible { outline: 2px solid var(--router-accent); outline-offset: 1px; }
+.t3-router-profile option { background: var(--background, Canvas); color: var(--foreground, CanvasText); }
+
+/* Active account, model and effort beside the working timer */
+.t3-working-target { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; overflow: hidden; white-space: nowrap; font-size: .92em; opacity: .9; }
+.t3-working-target > .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.t3-working-target::before { content: "·"; }
+
+/* Lowest remaining limit in the model picker */
+[data-model-picker-provider] .t3-account-button { flex-direction: column; gap: 5px; height: 46px; min-height: 46px; padding: 2px 0; aspect-ratio: auto; }
+.t3-account-limit { display: block; font: 600 10px/12px var(--font-mono, monospace); font-variant-numeric: tabular-nums; letter-spacing: -.3px; white-space: nowrap; pointer-events: none; }

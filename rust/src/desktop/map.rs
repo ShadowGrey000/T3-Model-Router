@@ -1,0 +1,807 @@
+//! The General page. It draws what happens to a prompt as a map, with the
+//! settings of each step beside it. The map follows edits before they are saved.
+use super::*;
+use router::engine::{Flow, FlowTask};
+use std::rc::Rc;
+
+const WIRE: Color32 = Color32::from_rgb(84, 95, 112);
+/// More tasks than this share the last lane.
+const LANES: usize = 4;
+const SAMPLE: &str = "Find out why the app freezes, fix it, then update the README.";
+
+type Key = (V, V, String, Vec<String>);
+pub type Cache = Option<(Key, Rc<Result<Flow, String>>)>;
+
+struct Node {
+    lines: Vec<(String, f32, Color32)>,
+    border: Color32,
+    /// Chat AI fills this in for each prompt.
+    open: bool,
+    number: Option<usize>,
+    hover: String,
+    /// The page, and task class, a click opens.
+    link: Option<(usize, String)>,
+}
+
+impl Node {
+    fn new(border: Color32) -> Self {
+        Self { lines: vec![], border, open: false, number: None, hover: String::new(), link: None }
+    }
+    fn line(mut self, text: impl Into<String>, size: f32, color: Color32) -> Self {
+        self.lines.push((text.into(), size, color));
+        self
+    }
+    fn hover(mut self, text: impl Into<String>) -> Self {
+        self.hover = text.into();
+        self
+    }
+    fn link(mut self, page: usize, class: &str) -> Self {
+        self.link = Some((page, class.to_owned()));
+        self
+    }
+    fn ai(mut self, ai: bool) -> Self {
+        self.open = ai;
+        if ai {
+            self.border = VIOLET;
+        }
+        self
+    }
+    fn height(&self) -> f32 {
+        20. + self.lines.iter().map(|(_, size, _)| size + 6.).sum::<f32>()
+    }
+}
+
+/// Where wires enter and leave a node that spans the whole map.
+#[derive(Clone, Copy)]
+enum Ports {
+    Center,
+    Lanes(usize),
+}
+
+struct Drawing {
+    width: f32,
+    dim: bool,
+    /// Bottom ends of the previous step's nodes.
+    ends: Vec<Pos2>,
+    /// Color of the wires into the next step.
+    wire: Color32,
+    clicked: Option<(usize, String)>,
+}
+
+impl Drawing {
+    fn shade(&self, color: Color32) -> Color32 {
+        if self.dim { color.gamma_multiply(0.38) } else { color }
+    }
+
+    fn node(&mut self, ui: &Ui, rect: Rect, node: &Node, id: Id) {
+        let paint = ui.painter();
+        let border = Stroke::new(1.2_f32, self.shade(node.border));
+        paint.rect_filled(rect, 9, self.shade(PANEL));
+        paint.rect_filled(rect, 9, self.shade(node.border).gamma_multiply(0.07));
+        if node.open {
+            let r = rect.shrink(0.6);
+            let corners =
+                [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            paint.extend(Shape::dashed_line(&corners, border, 5., 3.5));
+        } else {
+            paint.rect_stroke(rect, 9, border, StrokeKind::Inside);
+        }
+        let mut y = rect.top() + 10.;
+        for (i, (text, size, color)) in node.lines.iter().enumerate() {
+            let mut left = rect.left() + 10.;
+            if let Some(n) = node.number.filter(|_| i == 0) {
+                let center = pos2(left + 8., y + size / 2. + 2.);
+                paint.circle_filled(center, 8.5, self.shade(node.border).gamma_multiply(0.22));
+                paint.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    n,
+                    FontId::proportional(11.),
+                    self.shade(node.border),
+                );
+                left += 23.;
+            }
+            let mut job = text::LayoutJob::simple_singleline(
+                text.clone(),
+                FontId::proportional(*size),
+                self.shade(*color),
+            );
+            job.wrap =
+                text::TextWrapping::truncate_at_width((rect.right() - left - 8.).max(10.));
+            paint.galley(pos2(left, y), ui.fonts(|f| f.layout_job(job)), *color);
+            y += size + 6.;
+        }
+        let linked = node.link.is_some();
+        let response = ui.interact(rect, id, if linked { Sense::click() } else { Sense::hover() });
+        let summary = node.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", ");
+        response.widget_info(|| {
+            WidgetInfo::labeled(
+                if linked { WidgetType::Button } else { WidgetType::Label },
+                true,
+                &summary,
+            )
+        });
+        if linked && (response.hovered() || response.has_focus()) {
+            paint.rect_stroke(rect, 9, Stroke::new(1.6_f32, MINT), StrokeKind::Inside);
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            self.clicked.clone_from(&node.link);
+        }
+        if !node.hover.is_empty() {
+            response.on_hover_text(&node.hover);
+        }
+    }
+
+    fn connect(&self, ui: &Ui, to: &[Pos2]) {
+        let paint = ui.painter();
+        let color = self.shade(self.wire);
+        let pairs: Vec<(Pos2, Pos2)> = if self.ends.len() == to.len() {
+            self.ends.iter().copied().zip(to.iter().copied()).collect()
+        } else {
+            self.ends.iter().flat_map(|from| to.iter().map(|to| (*from, *to))).collect()
+        };
+        for (from, to) in pairs {
+            let tip = to - vec2(0., 5.);
+            let bend = ((tip.y - from.y) * 0.5).max(6.);
+            paint.add(epaint::CubicBezierShape::from_points_stroke(
+                [from, from + vec2(0., bend), tip - vec2(0., bend), tip],
+                false,
+                Color32::TRANSPARENT,
+                Stroke::new(1.6_f32, color),
+            ));
+            paint.add(Shape::convex_polygon(
+                vec![to, to + vec2(-4., -7.), to + vec2(4., -7.)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    /// One step: its nodes on the left, its settings card on the right.
+    fn step<R>(
+        &mut self,
+        ui: &mut Ui,
+        number: usize,
+        title: &str,
+        nodes: &[Node],
+        ports: Option<Ports>,
+        settings: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        const GAP: f32 = 30.;
+        let left = ui.cursor().left();
+        let tall = nodes.iter().map(Node::height).fold(0., f32::max);
+        let width = ui.available_width() - self.width - GAP;
+        let row = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.add_space(self.width + GAP);
+            card()
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 9.;
+                    ui.set_width(width - 30.);
+                    ui.set_min_height(tall - 30.);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                10.,
+                                MINT.gamma_multiply(0.18),
+                            );
+                            ui.painter().text(
+                                dot.center(),
+                                Align2::CENTER_CENTER,
+                                number,
+                                FontId::proportional(12.),
+                                MINT,
+                            );
+                            small(ui, title);
+                        });
+                        settings(ui)
+                    })
+                    .inner
+                })
+                .inner
+        });
+        let middle = row.response.rect.center().y;
+        let slot = self.width / nodes.len() as f32;
+        let pad = if nodes.len() > 1 { 4. } else { 0. };
+        let rects: Vec<Rect> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                Rect::from_center_size(
+                    pos2(left + slot * (i as f32 + 0.5), middle),
+                    vec2(slot - pad * 2., node.height()),
+                )
+            })
+            .collect();
+        let xs: Vec<f32> = match ports {
+            None => rects.iter().map(|r| r.center().x).collect(),
+            Some(Ports::Center) => vec![left + self.width / 2.],
+            Some(Ports::Lanes(n)) => {
+                (0..n).map(|i| left + self.width * (i as f32 + 0.5) / n as f32).collect()
+            }
+        };
+        let edge = |i: usize| rects[i.min(rects.len() - 1)];
+        let tops: Vec<_> =
+            xs.iter().enumerate().map(|(i, x)| pos2(*x, edge(i).top())).collect();
+        self.connect(ui, &tops);
+        ui.painter().extend(Shape::dashed_line(
+            &[
+                pos2(left + self.width + 3., middle),
+                pos2(left + self.width + GAP - 3., middle),
+            ],
+            Stroke::new(1_f32, self.shade(WIRE).gamma_multiply(0.7)),
+            3.,
+            3.,
+        ));
+        for (i, node) in nodes.iter().enumerate() {
+            self.node(ui, rects[i], node, Id::new(("map", number, i)));
+        }
+        self.ends = xs.iter().enumerate().map(|(i, x)| pos2(*x, edge(i).bottom())).collect();
+        self.wire = WIRE;
+        ui.add_space(10.);
+        row.inner
+    }
+}
+
+/// A setting with its switch on the right.
+fn switch(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - 52.;
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 2.;
+            ui.strong(title);
+            note(ui, effect, DIM);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, on, title))
+            .inner
+    })
+    .inner
+}
+
+/// A setting with a group of choices beside its name.
+fn choice<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    title: &str,
+    effect: &str,
+    value: &mut T,
+    options: &[(T, &str, &str)],
+    enabled: bool,
+) -> bool {
+    let changed = ui
+        .horizontal(|ui| {
+            ui.strong(title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(enabled, |ui| segmented(ui, value, options)).inner
+            })
+            .inner
+        })
+        .inner;
+    note(ui, effect, DIM);
+    changed
+}
+
+/// An effort level as a label.
+fn effort_name(effort: &str) -> String {
+    let mut letters = effort.chars();
+    letters.next().map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
+}
+
+fn note(ui: &mut Ui, text: impl Into<String>, color: Color32) {
+    ui.add(Label::new(RichText::new(text).color(color).size(12.5)).wrap());
+}
+
+fn preset_menu<T: Copy + PartialEq + serde::Serialize>(
+    ui: &mut Ui,
+    title: &str,
+    saved: &mut V,
+    current: T,
+    options: Vec<(T, &str, &str)>,
+) {
+    let mut value = current;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.;
+        small(ui, title);
+        let shown = options.iter().find(|o| o.0 == current).map_or("Default", |o| o.1);
+        combo(title).width(130.).selected_text(shown).show_ui(ui, |ui| {
+            for (option, label, hint) in &options {
+                ui.selectable_value(&mut value, *option, *label).on_hover_text(*hint);
+            }
+        });
+    });
+    if value != current {
+        *saved = json!(value);
+    }
+}
+
+impl App {
+    /// The plan for the example prompt under the settings on screen.
+    fn flow(&mut self) -> Rc<Result<Flow, String>> {
+        let limited = if router::availability::rerouting(&self.b) {
+            self.limited.clone()
+        } else {
+            vec![]
+        };
+        if let Some((key, flow)) = &self.map
+            && key.0 == self.b
+            && key.1 == self.r
+            && key.2 == self.sample
+            && key.3 == limited
+        {
+            return flow.clone();
+        }
+        let prompt = if self.sample.trim().is_empty() { SAMPLE } else { &self.sample };
+        let flow = Rc::new(
+            engine::flow(&self.b, &self.r, prompt, &limited).map_err(|e| format!("{e:#}")),
+        );
+        let key = (self.b.clone(), self.r.clone(), self.sample.clone(), limited);
+        self.map = Some((key, flow.clone()));
+        flow
+    }
+
+    /// Open the Custom table in Models, on a task class if one is given.
+    fn open_custom(&mut self, class: &str) {
+        self.page = MODELS;
+        self.model_view = ModelView::Custom;
+        if !class.is_empty() {
+            self.selected_profile = class.to_owned();
+        }
+    }
+
+    pub(super) fn general(&mut self, ui: &mut Ui) {
+        let flow = self.flow();
+        let names: BTreeMap<String, String> = rows(&self.b["Accounts"])
+            .iter()
+            .map(|a| (s(&a["Alias"]).to_owned(), self.label(s(&a["Alias"]))))
+            .collect();
+        let label = |alias: &str| names.get(alias).map_or(alias, String::as_str).to_owned();
+        let on = self.b["AutoRoute"] == true;
+        ui.horizontal_wrapped(|ui| {
+            for (text, color) in [
+                ("Chat AI decides", VIOLET),
+                ("Your settings decide", MINT),
+                ("Needs you, or hits a limit", GOLD),
+            ] {
+                let (dot, _) = ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4., color);
+                small(ui, text);
+                ui.add_space(6.);
+            }
+        });
+        ui.add_space(4.);
+        let mut map = Drawing {
+            width: (ui.available_width() * 0.46).clamp(330., 460.),
+            dim: false,
+            ends: vec![],
+            wire: WIRE,
+            clicked: None,
+        };
+        let plan = (*flow).as_ref().ok();
+        let ai = plan.map(|f| f.ai).unwrap_or_default();
+        let tasks: &[FlowTask] = plan.map(|f| f.tasks.as_slice()).unwrap_or_default();
+        let shown = if tasks.len() > LANES { LANES - 1 } else { tasks.len() };
+        let hidden = tasks.len() - shown;
+        let lanes = (shown + usize::from(hidden > 0)).max(1);
+        // One node per task, plus one for the tasks that do not fit.
+        let per_task = |build: &dyn Fn(usize, &FlowTask) -> Node| -> Vec<Node> {
+            let mut nodes: Vec<_> =
+                tasks[..shown].iter().enumerate().map(|(i, t)| build(i, t)).collect();
+            if hidden > 0 {
+                let goals: Vec<_> = tasks[shown..].iter().map(|t| t.goal.as_str()).collect();
+                nodes.push(
+                    Node::new(WIRE)
+                        .line(format!("+{hidden} more"), 13.5, DIM)
+                        .hover(goals.join("\n")),
+                );
+            }
+            if nodes.is_empty() {
+                nodes.push(Node::new(GOLD).line("No plan for this prompt", 13., GOLD));
+            }
+            nodes
+        };
+
+        // 1. The prompt.
+        let prompt = match self.sample.trim() {
+            "" => SAMPLE.to_owned(),
+            text => text.to_owned(),
+        };
+        let mut node = Node::new(if on { MINT } else { GOLD })
+            .line("Your prompt", 12., DIM)
+            .line(format!("“{prompt}”"), 14., TEXT)
+            .hover(&prompt);
+        if !on {
+            node = node.line("Router is off. Your chat model answers directly.", 12.5, GOLD);
+        }
+        map.step(ui, 1, "YOU SEND A PROMPT", &[node], Some(Ports::Center), |ui| {
+            let effect = if on {
+                "T3 chats send new coding requests through the router."
+            } else {
+                "The router only runs when you ask for it."
+            };
+            if switch(ui, "Automatic routing", effect, on) {
+                self.b["AutoRoute"] = json!(!on);
+            }
+            ui.separator();
+            small(ui, "Example prompt. Type your own to see its path.");
+            ui.add(input(&mut self.sample, SAMPLE).desired_width(ui.available_width() - 4.));
+        });
+        map.dim = !on;
+
+        // 2. Tasks.
+        let whole = self.b["RoutingMode"] == "Prompt";
+        let nodes = per_task(&|i, t| {
+            let mut node = Node::new(MINT)
+                .line(if whole { "Whole prompt" } else { &t.kind }, 13.5, TEXT)
+                .line(format!("{} class", t.class), 12., DIM)
+                .hover(format!("{}\n\nTask class: {}", t.goal, t.class))
+                .ai(ai.tasks);
+            node.number = Some(i + 1);
+            node
+        });
+        if ai.tasks {
+            map.wire = VIOLET;
+        }
+        map.step(ui, 2, "SPLIT IT INTO TASKS", &nodes, None, |ui| self.split_settings(ui, plan));
+
+        // 3. Accounts.
+        let custom = self.b["AccountRouting"] == "Custom";
+        let pickable: Vec<String> =
+            plan.map(|f| f.pickable.iter().map(|a| label(a)).collect()).unwrap_or_default();
+        let nodes = per_task(&|_, t| {
+            if ai.account && !t.pinned {
+                let mut node = Node::new(VIOLET).line("AI picks from", 12., VIOLET);
+                let fits = if pickable.len() > 3 { 2 } else { pickable.len() };
+                for name in &pickable[..fits] {
+                    node = node.line(name, 13., TEXT);
+                }
+                if pickable.len() > fits {
+                    node = node.line(format!("+{} more", pickable.len() - fits), 12., DIM);
+                }
+                return node
+                    .ai(true)
+                    .hover(format!("Chat AI picks one for each task:\n{}", pickable.join("\n")))
+                    .link(ACCOUNTS, "");
+            }
+            let Some(first) = t.runs.first() else {
+                return Node::new(GOLD)
+                    .line("No account", 13.5, GOLD)
+                    .line("Check limits", 12., DIM)
+                    .hover("No account can run this task. Check the order, models and limits.");
+            };
+            let why = if t.pinned {
+                "Set in your script"
+            } else if custom {
+                "Top of your list"
+            } else {
+                "First in order"
+            };
+            Node::new(MINT)
+                .line(label(&first.account), 13.5, TEXT)
+                .line(why, 12., DIM)
+                .hover(format!("{}\n{why} for {}", label(&first.account), t.class))
+                .link(if custom { MODELS } else { ACCOUNTS }, &t.class)
+        });
+        if ai.account {
+            map.wire = VIOLET;
+        }
+        map.step(ui, 3, "PICK AN ACCOUNT", &nodes, None, |ui| {
+            self.account_settings(ui, &pickable)
+        });
+
+        // 4. Models.
+        let fixed = self.b["ModelRouting"] == false;
+        let preset = |key: &str| self.b[key].as_str().unwrap_or("Default").to_owned();
+        let (model_preset, effort_preset) = (preset("ModelPreset"), preset("EffortPreset"));
+        let nodes = per_task(&|_, t| {
+            let first = t.runs.first();
+            let ai_model = ai.model && !t.pinned;
+            let ai_effort = ai.effort && !t.pinned;
+            let ai_account = ai.account && !t.pinned;
+            let mut node = Node::new(MINT);
+            node = if ai_model {
+                node.line("AI picks model", 13., VIOLET)
+            } else if ai_account {
+                // The model depends on which account the AI picks.
+                let text = if fixed {
+                    "Its one model".to_owned()
+                } else {
+                    format!("{model_preset} model")
+                };
+                node.line(text, 13.5, TEXT)
+            } else {
+                node.line(first.map_or("No model", |r| short_model(&r.model)), 13.5, TEXT)
+            };
+            node = if ai_effort {
+                node.line("AI picks effort", 12., VIOLET)
+            } else if ai_account || ai_model {
+                let text = if fixed {
+                    "and effort".to_owned()
+                } else {
+                    format!("{effort_preset} effort")
+                };
+                node.line(text, 12., DIM)
+            } else {
+                node.line(
+                    first.map_or(String::new(), |r| format!("{} effort", effort_name(&r.effort))),
+                    12.,
+                    DIM,
+                )
+            };
+            let each: Vec<_> = t
+                .runs
+                .iter()
+                .map(|r| format!("{}: {} · {}", label(&r.account), r.model, caption(&r.effort)))
+                .collect();
+            node.ai(ai_model || ai_effort)
+                .hover(if ai_model || ai_effort {
+                    format!("Chat AI picks for each task. It starts from:\n{}", each.join("\n"))
+                } else {
+                    format!("{} on each account:\n{}", t.class, each.join("\n"))
+                })
+                .link(MODELS, if fixed { "Build" } else { &t.class })
+        });
+        if ai.model || ai.effort {
+            map.wire = VIOLET;
+        }
+        map.step(ui, 4, "PICK A MODEL AND EFFORT", &nodes, None, |ui| self.model_settings(ui));
+
+        // 5. Approval.
+        let start = self.b["AutoExecute"] == "Automatic";
+        let node = if start {
+            Node::new(MINT)
+                .line("Starts right away", 13.5, TEXT)
+                .line("No approval needed", 12., DIM)
+        } else {
+            Node::new(GOLD)
+                .line("Waits for you", 13.5, GOLD)
+                .line("You approve the plan in the chat", 12., DIM)
+        };
+        map.step(ui, 5, "APPROVE THE PLAN", &[node], Some(Ports::Lanes(lanes)), |ui| {
+            let effect = if start {
+                "New plans start right away."
+            } else {
+                "You approve each new plan before it runs."
+            };
+            if switch(ui, "Run without asking", effect, start) {
+                self.b["AutoExecute"] = json!(if start { "ConfirmFirst" } else { "Automatic" });
+            }
+        });
+
+        // 6. Runs and limits.
+        let ask = self.b["Fallback"] == "Ask";
+        let nodes = per_task(&|i, t| {
+            let next: Vec<_> = t.runs.iter().skip(1).map(|r| label(&r.account)).collect();
+            let run = |border, limit: &str| {
+                Node::new(border)
+                    .line(format!("Runs task {}", i + 1), 13.5, TEXT)
+                    .line(limit, 12., DIM)
+            };
+            if next.is_empty() {
+                return run(RED, "On a limit").line("it stops", 12.5, RED).hover(if t.pinned {
+                    "This step is set to one account."
+                } else {
+                    "No other account can take this task."
+                });
+            }
+            let more = if next.len() > 1 { format!(" +{}", next.len() - 1) } else { String::new() };
+            let order: Vec<_> = t.runs.iter().map(|r| label(&r.account)).collect();
+            run(GOLD, if ask { "On a limit, asks" } else { "On a limit, uses" })
+                .line(
+                    if ai.account { "the next account".into() } else { format!("{}{more}", next[0]) },
+                    12.5,
+                    GOLD,
+                )
+                .hover(format!("Accounts, in order:\n{}", order.join("\n")))
+        });
+        map.step(ui, 6, "RUN THE TASKS, ONE AT A TIME", &nodes, None, |ui| {
+            self.limit_settings(ui)
+        });
+
+        // 7. Results.
+        let node = Node::new(MINT)
+            .line("Results in your chat", 14., TEXT)
+            .line("Each task passes its notes to the next", 12., DIM);
+        map.step(ui, 7, "GET THE RESULTS", &[node], Some(Ports::Center), |ui| {
+            note(
+                ui,
+                "History lists every prompt with its tasks. Usage shows what each account has left.",
+                DIM,
+            );
+            note(ui, "Changes here apply from your next prompt, once you save them.", DIM);
+        });
+        if let Err(e) = &*flow {
+            ui.colored_label(GOLD, e);
+        }
+        match map.clicked {
+            Some((MODELS, class)) => self.open_custom(&class),
+            Some((page, _)) => self.page = page,
+            None => {}
+        }
+    }
+
+    fn split_settings(&mut self, ui: &mut Ui, plan: Option<&Flow>) {
+        let mode = self.b["RoutingMode"].as_str().unwrap_or("Mission").to_owned();
+        let mut selected = mode.as_str();
+        let effect = match selected {
+            "Prompt" => "Your original text goes to one account and model.",
+            "Auto" => "Each separate action becomes its own task.",
+            _ => "Tasks follow the script or workflow from the Mission tab.",
+        };
+        let options = [
+            ("Prompt", "Prompt", "One task with your original text."),
+            ("Auto", "Auto", "One task per action you ask for."),
+            ("Mission", "Mission", "The steps from the Mission tab."),
+        ];
+        if choice(ui, "How requests run", effect, &mut selected, &options, true) {
+            self.b["RoutingMode"] = json!(selected);
+        }
+        if mode == "Prompt" {
+            return;
+        }
+        ui.separator();
+        if plan.is_some_and(|p| p.scripted) {
+            ui.horizontal(|ui| {
+                note(ui, "Your script sets the tasks.", DIM);
+                if ui.button("Edit script").clicked() {
+                    self.page = MISSION;
+                }
+            });
+            return;
+        }
+        let forced = {
+            let mut other = self.b.clone();
+            other["AiRouting"] = json!(false);
+            engine::uses_ai(&other)
+        };
+        let mut ai = forced || self.b["AiRouting"] == true;
+        let effect = if forced {
+            "Chat AI splits it too, because it picks the account, model or effort below."
+        } else if ai {
+            "Your T3 chat model reads the prompt and splits it."
+        } else {
+            "Keywords and risk terms split it, on this PC."
+        };
+        let options = [(true, "AI decides", ""), (false, "Local rules", "")];
+        if choice(ui, "Who splits the prompt", effect, &mut ai, &options, !forced) {
+            self.b["AiRouting"] = json!(ai);
+        }
+    }
+
+    fn account_settings(&mut self, ui: &mut Ui, pickable: &[String]) {
+        let routing = self.b["AccountRouting"].as_str().unwrap_or("Off").to_owned();
+        let on = routing != "Off";
+        let effect = if on {
+            "Each task gets the account that suits it."
+        } else {
+            "Every task starts on the first free account from the Accounts tab."
+        };
+        if switch(ui, "Route between accounts", effect, on) {
+            let last = s(&self.original.0["AccountRouting"]);
+            self.b["AccountRouting"] = json!(match last {
+                _ if on => "Off",
+                "Custom" => "Custom",
+                _ => "Ai",
+            });
+        }
+        if on {
+            let mut custom = routing == "Custom";
+            ui.horizontal_wrapped(|ui| {
+                if segmented(ui, &mut custom, &[
+                    (false, "AI decides", "Your T3 chat model picks the account for each task."),
+                    (true, "Adjustable", "You order the accounts for each kind of task."),
+                ]) {
+                    self.b["AccountRouting"] = json!(if custom { "Custom" } else { "Ai" });
+                }
+                if custom {
+                    if ui.button("Edit order").on_hover_text("Open Models, Custom.").clicked() {
+                        self.open_custom("");
+                    }
+                } else if ui.button("Priorities").on_hover_text("Open Accounts.").clicked() {
+                    self.page = ACCOUNTS;
+                }
+            });
+            if custom {
+                note(
+                    ui,
+                    "Each kind of task follows your own list. The top account has the most priority.",
+                    DIM,
+                );
+            } else {
+                note(
+                    ui,
+                    format!(
+                        "AI picks between accounts with the same priority. Now: {}.",
+                        pickable.join(", ")
+                    ),
+                    DIM,
+                );
+            }
+        }
+        let skipped: Vec<_> = self
+            .limited
+            .iter()
+            .filter(|a| rows(&self.b["AccountOrder"]).iter().any(|o| s(o) == a.as_str()))
+            .map(|a| self.label(a))
+            .collect();
+        if !skipped.is_empty() && router::availability::rerouting(&self.b) {
+            note(ui, format!("Out of quota, skipped for now: {}.", skipped.join(", ")), GOLD);
+        }
+    }
+
+    fn model_settings(&mut self, ui: &mut Ui) {
+        let on = self.b["ModelRouting"] != false;
+        let effect = if on {
+            "Each task gets a model and effort that suit it."
+        } else {
+            "Every task uses the one model set for its account."
+        };
+        if switch(ui, "Route between models", effect, on) {
+            self.b["ModelRouting"] = json!(!on);
+        }
+        if !on {
+            if ui.button("Choose each account's model").clicked() {
+                self.open_custom("Build");
+            }
+            return;
+        }
+        let was = self.b["ModelPreset"] == "Auto" || self.b["EffortPreset"] == "Auto";
+        let mut ai = was;
+        ui.horizontal_wrapped(|ui| {
+            if segmented(ui, &mut ai, &[
+                (true, "AI decides", "Your T3 chat model picks the model and effort."),
+                (false, "Adjustable", "You choose with presets, or set every model yourself."),
+            ]) {
+                for key in ["ModelPreset", "EffortPreset"] {
+                    let saved = &self.original.0[key];
+                    if ai {
+                        self.b[key] = json!("Auto");
+                    } else if self.b[key] == "Auto" {
+                        self.b[key] = if saved.is_string() && *saved != "Auto" {
+                            saved.clone()
+                        } else {
+                            json!("Custom")
+                        };
+                    }
+                }
+            }
+            if !was && ui.button("Edit models").on_hover_text("Open Models, Custom.").clicked() {
+                self.open_custom("");
+            }
+        });
+        ui.horizontal(|ui| {
+            let model = serde_json::from_value(self.b["ModelPreset"].clone()).unwrap_or_default();
+            preset_menu(
+                ui,
+                "Model preset",
+                &mut self.b["ModelPreset"],
+                model,
+                model_choices(model),
+            );
+            let effort = serde_json::from_value(self.b["EffortPreset"].clone()).unwrap_or_default();
+            preset_menu(
+                ui,
+                "Effort preset",
+                &mut self.b["EffortPreset"],
+                effort,
+                effort_choices(),
+            );
+        });
+    }
+
+    fn limit_settings(&mut self, ui: &mut Ui) {
+        let fallback = !matches!(s(&self.b["Fallback"]), "" | "Off");
+        let effect = if fallback {
+            "When an account hits its limit, its task can move to the next one."
+        } else {
+            "When an account hits its limit, the task stops."
+        };
+        if switch(ui, "Account switching", effect, fallback) {
+            self.toggle_fallback();
+        }
+        ui.separator();
+        self.switching_rows(ui, switch);
+    }
+}

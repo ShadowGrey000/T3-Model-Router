@@ -4,32 +4,38 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value as V, json};
+use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
 const HELP: &str = "T3 Model Router   |   RouterCli [--root DIR] [--workspace DIR] COMMAND [--json]
-  mode [--auto-route true|false] [--auto-execute ConfirmFirst|Automatic]
-       [--fallback Off|Ask|Automatic] [--order a,b] [--budget alias=tokens|null]
+  mode [--model-preset Default|Auto|Custom|Light|Medium|High|Ultra|Max] [--effort-preset Default|Auto|Custom|Lower|Higher|Extra|Ultra|Max]
+       [--account-routing Off|Ai|Custom] [--class-order Class=a,b | Class=auto] [--ai-routing true|false] [--routing-mode Prompt|Auto|Mission] [--auto-route true|false] [--auto-execute ConfirmFirst|Automatic]
+       [--priority alias=High|Medium|Low] [--fallback Off|Ask|Automatic] [--order a,b] [--budget alias=tokens|null]
        [--account-profile alias/Profile=model,effort | alias/Profile=auto]
-  accounts | show | plan TEXT (or - for stdin) | dry-run [--step N | --all]
+       [--model-routing true|false] [--quota-rerouting true|false] [--allow-provider-change true|false]
+  accounts | show | plan TEXT (or - for stdin) [--routing-mode Prompt|Auto|Mission] | dry-run [--step N | --all]
+  plan TEXT [--ai-routing true|false] [--ai-decision FILE]
   override N [--goal TEXT] [--kind KIND] [--profile NAME] [--pin ALIAS]
        [--model MODEL] [--effort LEVEL] [--state Ready|Review|Done|Skipped]
   task-add TEXT [--kind KIND] [--at N] | task-remove N | task-move FROM TO
   policy [--order a,b] [--allow-provider-change true|false] [--notes TEXT]
        [--mark-limited ALIAS] [--clear-limited] [--reset-tokens] [--save-as-default]
-  threads | attach THREAD_ID | suggest-plan | step | run";
+  threads | attach THREAD_ID | suggest-plan | step | run
+  connect-t3 [--import-accounts] [--frontend DIR] | disconnect-t3 [--extension DIR]   (close T3 Code first)";
 fn stdin() -> Result<String> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
-    Ok(text)
+    // Windows PowerShell 5.1 starts piped text with a byte-order mark.
+    Ok(text.trim_start_matches('\u{feff}').to_owned())
 }
 fn choice(v: &V) -> V {
     let t = &v["delegateTarget"];
-    let opt = if t["options"].get("thought_level").is_some() {
-        "thought_level"
-    } else {
-        "reasoningEffort"
-    };
-    json!({"account":v["account"],"instance":t["providerInstanceId"],"model":t["model"],"driver":if opt=="thought_level"{"antigravity"}else{"codex"},"option":opt,"effort":t["options"][opt]})
+    let opt = t["options"]
+        .as_object()
+        .and_then(|o| o.keys().next())
+        .map(String::as_str)
+        .unwrap_or("");
+    json!({"account":v["account"],"priority":v["priority"],"instance":t["providerInstanceId"],"model":t["model"],"driver":v["driver"],"option":opt,"effort":t["options"][opt].as_str().unwrap_or("default")})
 }
 fn view(mut v: V, m: &V) -> V {
     if let Some(ts) = v["tasks"].as_array_mut() {
@@ -50,7 +56,7 @@ fn view(mut v: V, m: &V) -> V {
 }
 pub fn dry(st: &Store, all: bool, step: Option<usize>) -> Result<V> {
     let _l = st.acquire()?;
-    let (mut b, r) = st.config()?;
+    let (b, r) = st.config()?;
     let m = st.mission()?;
     let mut steps = vec![];
     ensure!(m.is_object(), "Plan a mission first");
@@ -66,21 +72,9 @@ pub fn dry(st: &Store, all: bool, step: Option<usize>) -> Result<V> {
     };
     for idx in indices {
         ensure!(idx > 0 && idx <= rows(&m["Tasks"]).len(), "Invalid step");
-        // Preview any saved step without clearing the real Review guard.
-        let mut preview = m.clone();
-        preview["Tasks"][idx - 1]["State"] = json!("Ready");
-        let d = engine::call(
-            "router_next_dispatch",
-            &json!({"step":idx,"workspace":st.key}),
-            &mut b,
-            &r,
-            &mut preview,
-        )?;
-        if d["finished"] == true {
-            break;
-        }
+        let d = engine::preview_step(&b, &r, &m, &st.key, idx-1)?;
         let mut row = choice(&d);
-        for k in ["step", "kind", "goal", "prompt", "estimatedTokens"] {
+        for k in ["routingMode", "modelPreset", "scripted", "step", "kind", "goal", "prompt", "estimatedTokens"] {
             row[k] = d[k].clone();
         }
         row["configureCommand"] = d["cliCommands"]["configure"].clone();
@@ -110,11 +104,126 @@ fn boolean(t: &str) -> Result<bool> {
         _ => bail!("Expected true or false"),
     }
 }
+
+fn control_panel(st: &Store, request: V) -> Result<V> {
+    fn revision(mission: &V) -> String {
+        format!("{:x}", Sha256::digest(mission.to_string().as_bytes()))
+    }
+
+    // Resolve only Router-owned mission files, never a path supplied by the panel.
+    let mut projects = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(st.root.join("missions")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("json")
+                || !entry.file_type().is_ok_and(|t| t.is_file())
+                || path.ends_with("history.local.json")
+            {
+                continue;
+            }
+            let Ok(saved) = store::read(&path) else { continue };
+            let key = s(&saved["WorkspaceKey"]);
+            if !key.is_empty() && Store::new(&st.root, key).is_ok_and(|candidate| candidate.file == path) {
+                projects.push(key.to_owned());
+            }
+        }
+    }
+    projects.sort();
+    let selected;
+    let st = if let Some(key) = request["panelProject"].as_str() {
+        ensure!(key.is_empty() || projects.iter().any(|k| k == key), "Saved mission unavailable");
+        selected = Store::new(&st.root, key)?;
+        &selected
+    } else {
+        st
+    };
+    let m = st.mission()?;
+    let version = revision(&m);
+    let action = s(&request["action"]);
+    if action == "selectProfile" {
+        let current = st.config()?;
+        let profiles = crate::mission_profiles::summary(&current.0, &current.1);
+        ensure!(
+            request["profileRevision"] == profiles["revision"],
+            "Profiles changed. Refresh and retry."
+        );
+        crate::mission_profiles::Kind::Mission.select(st, &current, s(&request["name"]))?;
+    } else if action != "status" {
+        ensure!(
+            request["revision"] == version,
+            "Mission changed. Reload and retry."
+        );
+        let name = match action {
+            "enabled" => "router_policy",
+            "override" => "router_override",
+            "recover" => "router_policy",
+            _ => bail!("Unknown panel operation"),
+        };
+        let args = match action {
+            "enabled" => {
+                json!({"autoRoute": request["enabled"].as_bool().context("Expected enabled switch")?})
+            }
+            "override" => {
+                let step = request["step"].as_u64().context("Expected step")?;
+                let index = usize::try_from(step.checked_sub(1).context("Expected step")?)?;
+                ensure!(
+                    m["Tasks"][index]["State"] == "Ready",
+                    "Only ready steps can be reassigned"
+                );
+                json!({"step": step, "pin": request["pin"], "model": request["model"], "effort": request["effort"]})
+            }
+            "recover" => json!({"clearLimited": true}),
+            _ => unreachable!(),
+        };
+        st.edit(&m, name, args)?;
+    }
+
+    // The live runner holds a writer lock across a send. Atomic snapshots let
+    // the panel continue to show the Review receipt while the runner waits.
+    let m = st.mission()?;
+    let (mut bindings, routes) = st.config()?;
+    let args = json!({"workspace": st.key});
+    let mode = engine::call("router_mode", &args, &mut bindings, &routes, &mut V::Null)?;
+    let accounts = engine::call(
+        "router_accounts",
+        &args,
+        &mut bindings,
+        &routes,
+        &mut V::Null,
+    )?;
+    let mission = if m.is_null() {
+        V::Null
+    } else {
+        view(
+            engine::call("router_show", &args, &mut bindings, &routes, &mut m.clone())?,
+            &m,
+        )
+    };
+    let path = st.root.join("missions").join("history.local.json");
+    let history = if path.try_exists()? {
+        store::read(&path)?
+    } else {
+        json!([])
+    };
+    let recent: Vec<_> = rows(&history)
+        .iter()
+        .rev()
+        .filter(|event| event["workspace"] == st.key)
+        .take(30)
+        .collect();
+    Ok(
+        json!({"panelProject":st.key,"projects":projects,"revision": revision(&m), "mission": mission, "mode": mode, "accounts": accounts, "history": recent,
+            "profiles": crate::mission_profiles::summary(&bindings, &routes),
+            "toolThinking": bindings["ToolThinking"]}),
+    )
+}
 pub fn main(preview: bool) -> Result<()> {
     let mut words = vec![];
     let mut a = json!({});
     let mut as_json = false;
     let mut all = false;
+    let mut import = false;
+    let mut folder = None;
     let mut root = None;
     let mut ws = String::new();
     let mut iter = std::env::args().skip(1);
@@ -126,6 +235,7 @@ pub fn main(preview: bool) -> Result<()> {
             }
             "--json" => as_json = true,
             "--all" => all = true,
+            "--import-accounts" => import = true,
             "--clear-limited" => a["clearLimited"] = true.into(),
             "--reset-tokens" => a["resetTokens"] = true.into(),
             "--save-as-default" => a["saveAsDefault"] = true.into(),
@@ -133,10 +243,33 @@ pub fn main(preview: bool) -> Result<()> {
                 let value = iter.next().context("Missing flag value")?;
                 match key {
                     "--root" => root = Some(value),
+                    "--frontend" | "--extension" => folder = Some(std::path::absolute(value)?),
                     "--workspace" => ws = value,
                     "--order" => {
                         a["order"] = json!(value.split(',').map(str::trim).collect::<Vec<_>>())
                     }
+                    "--priority" => {
+                        let (alias,tier) = value.split_once('=').context("Expected --priority alias=High|Medium|Low")?;
+                        a["priorities"][alias] = json!(tier);
+                    }
+                    "--model-preset" => a["modelPreset"] = value.into(),
+                    "--effort-preset" => a["effortPreset"] = value.into(),
+                    "--account-routing" => a["accountRouting"] = value.into(),
+                    "--class-order" => {
+                        let (class, order) = value
+                            .split_once('=')
+                            .context("Expected Class=alias,alias or Class=auto")?;
+                        a["classOrder"][class] = if order == "auto" {
+                            V::Null
+                        } else {
+                            json!(order.split(',').map(str::trim).collect::<Vec<_>>())
+                        };
+                    }
+                    "--ai-routing" => a["aiRouting"] = boolean(&value)?.into(),
+                    "--model-routing" => a["modelRouting"] = boolean(&value)?.into(),
+                    "--quota-rerouting" => a["quotaRerouting"] = boolean(&value)?.into(),
+                    "--ai-decision" => a["aiDecision"] = store::read(std::path::Path::new(&value))?,
+                    "--routing-mode" => a["routingMode"] = value.into(),
                     "--auto-route" => a["autoRoute"] = boolean(&value)?.into(),
                     "--allow-provider-change" => a["allowProviderChange"] = boolean(&value)?.into(),
                     "--auto-execute" => a["autoExecute"] = value.into(),
@@ -189,13 +322,31 @@ pub fn main(preview: bool) -> Result<()> {
     } else {
         words.remove(0)
     };
+    ensure!(matches!(cmd.as_str(), "mode" | "plan" | "preview") || a.get("routingMode").is_none(),
+        "--routing-mode requires mode, plan or preview");
     ensure!(
         cmd == "mode" || a.get("profileOverrides").is_none(),
         "--account-profile requires mode"
     );
+    ensure!(cmd == "mode" || a.get("priorities").is_none(),"--priority requires mode");
+    ensure!(cmd == "mode" || a.get("modelPreset").is_none(),"--model-preset requires mode");
+    for (key, flag) in [("effortPreset", "--effort-preset"), ("accountRouting", "--account-routing"), ("classOrder", "--class-order"), ("modelRouting", "--model-routing"), ("quotaRerouting", "--quota-rerouting")] {
+        ensure!(cmd == "mode" || a.get(key).is_none(), "{flag} requires mode");
+    }
+    ensure!(matches!(cmd.as_str(),"mode"|"plan") || a.get("aiRouting").is_none(),"--ai-routing requires mode or plan");
+    ensure!(cmd=="plan" || a.get("aiDecision").is_none(),"--ai-decision requires plan");
+    ensure!(matches!(cmd.as_str(), "connect-t3" | "disconnect-t3") || !import && folder.is_none(), "That option requires connect-t3 or disconnect-t3");
     let st = Store::new(&store::root(root.as_deref())?, &ws)?;
     let arg = |i: usize| words.get(i).context("Missing command argument");
     let mut result = match cmd.as_str() {
+        "connect-t3" if !preview => crate::setup::connect(&st, &crate::setup::data()?, import, folder.as_deref())?,
+        "disconnect-t3" if !preview => crate::setup::disconnect(&st.root, &crate::setup::data()?, folder.as_deref())?,
+        "recover-chat" if !preview => live::recover_chat(&st,&serde_json::from_str(&stdin()?)?)?,
+        "open-router" if !preview => {
+            crate::tray::open_router(&st.root)?;
+            json!({"opened": true})
+        }
+        "control-panel" if !preview => control_panel(&st, serde_json::from_str(&stdin()?)?)?,
         "plan" | "preview" => {
             let text = if arg(0)? == "-" {
                 stdin()?
@@ -205,8 +356,22 @@ pub fn main(preview: bool) -> Result<()> {
             a["mission"] = text.into();
             if preview {
                 let (mut b, r) = st.config()?;
-                let mut m = V::Null;
-                let mut v = engine::call("router_plan", &a, &mut b, &r, &mut m)?;
+                let mut m = st
+                    .mission()
+                    .ok()
+                    .filter(|m| m["Calibration"].is_object())
+                    .map(|m| json!({"Calibration":m["Calibration"]}))
+                    .unwrap_or_default();
+                a["preservePolicy"] = json!(false);
+                a["aiRouting"] = json!(false);
+                let mut v = engine::call_with_project(
+                    "router_plan",
+                    &a,
+                    &mut b,
+                    &r,
+                    &mut m,
+                    Some(st.project()),
+                )?;
                 v["offline"] = true.into();
                 view(v, &m)
             } else {

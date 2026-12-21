@@ -1,0 +1,60 @@
+<#
+.SYNOPSIS
+  Installs, updates and removes a packaged router inside a temporary Windows profile.
+.DESCRIPTION
+  Nothing outside the temporary folder changes. With -T3App, the T3 Code extension is
+  installed too. It reads that T3 Code folder and never writes to it.
+#>
+param([Parameter(Mandatory)][string]$Package, [string]$T3App)
+$ErrorActionPreference = 'Stop'
+$box = Join-Path ([IO.Path]::GetTempPath()) ('router install ' + [guid]::NewGuid())
+$local = "$box\Local"; $app = "$local\T3 Model Router"; $userdata = "$box\t3\userdata"
+$keep = @{}
+foreach ($name in 'LOCALAPPDATA', 'APPDATA', 'T3CODE_HOME') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
+function Assert($ok, $what) { if (!$ok) { throw "Install test failed: $what" } }
+function Read-Json($path) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json }
+function Invoke-Setup([string[]]$options) {
+    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    & $shell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\install.ps1" @options | Out-Host
+    Assert ($LASTEXITCODE -eq 0) "setup $options"
+}
+New-Item -ItemType Directory -Path "$local\Programs", "$box\Roaming", $userdata -Force | Out-Null
+try {
+    $env:LOCALAPPDATA = $local; $env:APPDATA = "$box\Roaming"; $env:T3CODE_HOME = "$box\t3"
+    Set-Content "$userdata\settings.json" -Encoding ascii -Value '{"providerInstances":{"work":{"driver":"codex","displayName":"Work"},"spare":{"driver":"codex","displayName":"Spare"}},"mcpServers":{"other":{"enabled":true}}}'
+    $options = @('-Package', $Package, '-Yes')
+    if ($T3App) { New-Item -ItemType Junction -Path "$local\Programs\t3code" -Target $T3App | Out-Null } else { $options += '-SkipExtension' }
+
+    Invoke-Setup $options
+    $settings = Read-Json "$userdata\settings.json"
+    Assert ($settings.mcpServers.other.enabled) 'other MCP servers stay'
+    Assert ($settings.mcpServers.'t3-model-router'.transport.command -eq "$app\RouterMcp.exe") 'MCP entry'
+    Assert ("$((Read-Json "$app\bindings.local.json").AccountOrder)" -eq 'spare work') 'accounts from T3'
+    Assert (Test-Path "$box\Roaming\Microsoft\Windows\Start Menu\Programs\T3 Model Router.lnk") 'Start menu entry'
+    if ($T3App) {
+        $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
+        Assert (Test-Path "$folder\router-composer.js") 'patched frontend'
+        $bridge = Read-Json "$(Split-Path $folder)\bridge.json"
+        $answer = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/panel" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"status"}'
+        Assert ($answer.mode.autoRoute -eq $false) 'bridge answers'
+    }
+
+    # An update keeps the settings.
+    & "$app\RouterCli.exe" --root $app mode --auto-route true --json | Out-Null
+    Invoke-Setup $options
+    Assert ((Read-Json "$app\bindings.local.json").AutoRoute -eq $true) 'settings survive an update'
+    if ($T3App) { Assert (@(Get-ChildItem "$app\Control Center" -Directory).Count -eq 1) 'old extension removed' }
+
+    Invoke-Setup '-Uninstall', '-Yes'
+    $settings = Read-Json "$userdata\settings.json"
+    Assert ($settings.mcpServers.other -and !$settings.mcpServers.'t3-model-router') 'MCP entry removed'
+    Assert (!(Test-Path "$app\Router.exe") -and !(Test-Path "$app\Control Center")) 'programs removed'
+    Assert (Test-Path "$app\bindings.local.json") 'settings kept'
+    if ($T3App) { Assert (!(Read-Json "$userdata\desktop-settings.json").customFrontend) 'bundled frontend restored' }
+    Write-Host 'Install, update and removal work'
+} finally {
+    foreach ($name in $keep.Keys) { [Environment]::SetEnvironmentVariable($name, $keep[$name]) }
+    # Remove the link first, so clearing the folder cannot reach the real T3 Code.
+    if (Test-Path -LiteralPath "$local\Programs\t3code") { [IO.Directory]::Delete("$local\Programs\t3code") }
+    Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction SilentlyContinue
+}

@@ -26,6 +26,19 @@ pub fn s(v: &V) -> &str {
 pub fn rows(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
+const REQUESTS: &str = "requests.local.json";
+/// The prompt, its steps and what each run reported.
+fn summary(m: &V) -> V {
+    let tasks: Vec<_> = rows(&m["Tasks"])
+        .iter()
+        .map(|t| {
+            json!({"kind":t["Kind"],"goal":t["Goal"],"state":t["State"],"ranOn":t["RanOn"],
+                "tokens":t["ReportedTokens"],"handoff":t["Handoff"],"receipt":t["Receipt"]})
+        })
+        .collect();
+    json!({"at":m["PlannedAt"],"workspace":s(&m["WorkspaceKey"]),"objective":m["Objective"],
+        "mode":m["RoutingMode"].as_str().unwrap_or("Mission"),"profile":m["MissionProfile"],"tasks":tasks})
+}
 fn plain(p: &Path) -> Result<()> {
     match fs::symlink_metadata(p) {
         Ok(m) => {
@@ -152,11 +165,19 @@ impl Store {
             lock: dir.join(format!("{tag}.lock")),
         })
     }
+    pub(crate) fn project(&self) -> crate::project::Project {
+        crate::project::Project::scan(if self.key.is_empty() {
+            &self.root
+        } else {
+            Path::new(&self.key)
+        })
+    }
     pub fn acquire(&self) -> Result<File> {
         lock(&self.lock)
     }
     pub fn config(&self) -> Result<(V, V)> {
-        let b = read(&self.root.join("bindings.local.json"))?;
+        let mut b = read(&self.root.join("bindings.local.json"))?;
+        crate::claude::upgrade_all(&mut b);
         let r = read(&self.root.join("routes.json"))?;
         engine::validate(&b, &r)?;
         Ok((b, r))
@@ -172,12 +193,52 @@ impl Store {
         atomic(&self.file, m)
     }
     pub fn settings(&self, old: &(V, V), b: &V, r: &V) -> Result<()> {
+        self.settings_for_mission(old, b, r, None)
+    }
+    pub fn settings_for_mission(
+        &self,
+        old: &(V, V),
+        b: &V,
+        r: &V,
+        expected: Option<&V>,
+    ) -> Result<()> {
+        let _workspace = if expected.is_some() && !self.key.is_empty() {
+            Some(self.acquire()?)
+        } else {
+            None
+        };
         let _l = lock(&self.root.join(".router.lock"))?;
         ensure!(
             &self.config()? == old,
             "Settings changed elsewhere. Reload before editing."
         );
         engine::validate(b, r)?;
+        // Validate edited script assignments before saving. Switching to an existing
+        // script must remain possible so stale account assignments can be repaired.
+        let name = crate::mission_profiles::Kind::Mission.active(b);
+        if let Some(steps) = crate::mission_profiles::steps(b)
+            && name == crate::mission_profiles::Kind::Mission.active(&old.0)
+            && Some(steps) != crate::mission_profiles::steps(&old.0)
+        {
+            engine::call(
+                "router_plan",
+                &json!({"routingMode":"Mission", "mission":"Check script assignments", "aiRouting":false}),
+                &mut b.clone(),
+                r,
+                &mut V::Null,
+            )?;
+        }
+        let mut next = None;
+        if let Some(expected) = expected.filter(|m| !m.is_null()) {
+            let mut m = self.mission()?;
+            ensure!(
+                m == *expected,
+                "Mission changed. Reload before switching workflows."
+            );
+            if engine::update_workflow(old, b, r, &mut m, &self.key)? {
+                next = Some(m);
+            }
+        }
         let bp = self.root.join("bindings.local.json");
         if b != &old.0 {
             atomic(&bp, b)?;
@@ -190,8 +251,43 @@ impl Store {
             }
             return Err(e);
         }
+        if let Some(m) = next
+            && let Err(e) = self.save(&m)
+        {
+            if r != &old.1 {
+                atomic(&self.root.join("routes.json"), &old.1)?;
+            }
+            if b != &old.0 {
+                atomic(&bp, &old.0)?;
+            }
+            return Err(e);
+        }
         Ok(())
     }
+    /// Read T3's limits now, and drop limits that have reset from the saved request.
+    pub fn sync_limits(&self) -> Result<()> {
+        let _guard = self.acquire()?;
+        let _global = if self.key.is_empty() {
+            None
+        } else {
+            Some(lock(&self.root.join(".router.lock"))?)
+        };
+        let (b, _) = self.config()?;
+        let Some(blocked) = crate::availability::snapshot(&self.root, &b)? else {
+            return Ok(());
+        };
+        let mut m = self.mission()?;
+        if m.is_object() && crate::availability::sync(&mut m, &blocked) {
+            self.save(&m)?;
+        }
+        Ok(())
+    }
+    // The live runner already owns the workspace lock during a send.
+    pub(crate) fn planning_limit(&self,b:&V,m:&mut V,alias:&str) -> Result<()> {
+        let _global = if self.key.is_empty() {None} else {Some(lock(&self.root.join(".router.lock"))?)};
+        crate::availability::confirm(&self.root,b,m,alias)
+    }
+
     pub fn call(&self, name: &str, a: V) -> Result<V> {
         let _guard = self.acquire()?;
         self.locked(name, a, None)
@@ -213,23 +309,46 @@ impl Store {
             None
         };
         let (mut b, r) = self.config()?;
+        ensure!(
+            name != "router_mode"
+                || a.get("profileOverrides").is_none()
+                || b.get("MissionProfiles").is_none(),
+            "Edit mission profiles in the T3 Model Router desktop app."
+        );
         let bp = self.root.join("bindings.local.json");
         let orig = b.clone();
         let mut m = if let Some(state) = state {
             state
-        } else if matches!(name, "router_mode" | "router_accounts") {
+        } else if matches!(name, "router_mode" | "router_accounts" | "router_thinking") {
             V::Null
         } else {
             self.mission()?
         };
         let before = m.clone();
-        let result = engine::call(name, &a, &mut b, &r, &mut m)?;
+        let project =
+            matches!(name, "router_plan" | "router_record_result").then(|| self.project());
+        let blocked = if matches!(name, "router_plan" | "router_next_dispatch" | "router_thinking") {
+            crate::availability::snapshot(&self.root, &b)?
+        } else {
+            None
+        };
+        let result = engine::call_available(name, &a, &mut b, &r, &mut m, project, blocked.as_deref())?;
+        if name == "router_record_result" && s(&a["outcome"]).eq_ignore_ascii_case("limit") {
+            crate::availability::confirm(&self.root, &b, &mut m, s(&a["account"]))?;
+        }
+        if name == "router_policy" && a["clearLimited"] == true {
+            crate::availability::clear(&self.root, &b, &before)?;
+        }
         if b != orig {
             engine::validate(&b, &r)?;
             atomic(&bp, &b)?;
         }
         if m != before {
             m["WorkspaceKey"] = json!(self.key);
+            if name == "router_plan" {
+                m["PlannedAt"] = json!(chrono::Local::now().to_rfc3339());
+                self.archive(&before, &m);
+            }
             if let Err(e) = self.save(&m) {
                 if b != orig {
                     atomic(&bp, &orig)?;
@@ -242,6 +361,66 @@ impl Store {
         }
         Ok(result)
     }
+    /// Keep a replaced request for History. A repeated plan of the same prompt
+    /// that never ran is not a separate request.
+    fn archive(&self, old: &V, new: &V) {
+        let ran = rows(&old["Tasks"])
+            .iter()
+            .any(|t| t["Attempted"] == true || matches!(s(&t["State"]), "Done" | "Review"));
+        if old.is_null() || !ran && old["Objective"] == new["Objective"] {
+            return;
+        }
+        let path = self.root.join("missions").join(REQUESTS);
+        let log = || -> Result<()> {
+            fs::create_dir_all(self.root.join("missions"))?;
+            let mut list = if path.exists() { read(&path)? } else { json!([]) };
+            let entries = list.as_array_mut().context("Invalid request history")?;
+            entries.push(summary(old));
+            entries.drain(..entries.len().saturating_sub(50));
+            // Long prompts can reach the shared file size limit before 50 entries.
+            while entries.len() > 1 && serde_json::to_vec_pretty(entries)?.len() > 900_000 {
+                entries.remove(0);
+            }
+            atomic(&path, &list)
+        };
+        if let Err(e) = log() {
+            eprintln!("Request history unavailable: {e}");
+        }
+    }
+    /// Past requests for every project, newest first, plus the latest saved
+    /// request of each project other than this one.
+    pub fn requests(&self) -> Vec<V> {
+        let folder = self.root.join("missions");
+        let mut list = read(&folder.join(REQUESTS))
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let mut files = vec![self.root.join("mission.local.json")];
+        files.extend(
+            fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|f| f.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "json")),
+        );
+        for path in files.iter().filter(|p| **p != self.file) {
+            let Ok(saved) = read(path) else { continue };
+            if !saved["Tasks"].is_array() {
+                continue;
+            }
+            let mut entry = summary(&saved);
+            if entry["at"].is_null()
+                && let Ok(time) = path.metadata().and_then(|m| m.modified())
+            {
+                entry["at"] = json!(chrono::DateTime::<chrono::Local>::from(time).to_rfc3339());
+            }
+            list.push(entry);
+        }
+        let time = |v: &V| chrono::DateTime::parse_from_rfc3339(s(&v["at"])).ok();
+        list.sort_by_key(|v| std::cmp::Reverse(time(v)));
+        list
+    }
     pub(crate) fn log_result(&self, a: &V, result: &V) {
         let path = self.root.join("missions").join("history.local.json");
         let log = || -> Result<()> {
@@ -253,7 +432,7 @@ impl Store {
                 json!([])
             };
             let entries = history.as_array_mut().context("Invalid event history")?;
-            entries.push(json!({"at":chrono::Local::now().to_rfc3339(),"workspace":self.key,"step":a["step"],"account":a["account"],"outcome":a["outcome"],"action":result["action"],"next":result["nextAccount"],"tokens":result["recordedTokens"]}));
+            entries.push(json!({"at":chrono::Local::now().to_rfc3339(),"workspace":self.key,"step":a["step"],"account":a["account"],"outcome":a["outcome"],"action":result["action"],"next":result["nextAccount"],"tokens":result["recordedTokens"],"estimatedTokens":result["estimatedTokens"],"reportedTokens":result["reportedTokens"]}));
             entries.drain(..entries.len().saturating_sub(500));
             atomic(&path, &history)
         };

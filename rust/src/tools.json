@@ -1,13 +1,77 @@
 [
   {
+    "name": "router_thinking",
+    "description": "Read the active mission profile and ordered thinking targets. For separate planning runs, use priority tiers. Within a tier prefer the prompt sender for initial thinking or the configured account for tool thinking. The caller supplies trusted sender metadata and handles confirmed provider failures.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "purpose": {"type": "string", "enum": ["initial", "tool"]},
+        "sender": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["providerInstanceId", "model"],
+          "properties": {"providerInstanceId": {"type": "string"}, "model": {"type": "string"}}
+        }
+      }
+    }
+  },
+  {
     "name": "router_mode",
-    "description": "Inspect or toggle global smart auto-routing defaults across all T3 Code projects (autoRoute ON/OFF, autoExecute ConfirmFirst/Automatic, fallback order/mode, cross-provider switch, and optional local per-account SoftTokenBudgets).",
+    "description": "Inspect or toggle global smart auto-routing defaults across all T3 Code projects (autoRoute ON/OFF, autoExecute ConfirmFirst/Automatic, fallback order/mode, cross-provider switch, model routing, quota rerouting, and optional local per-account SoftTokenBudgets).",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "priorities": {
+          "type": "object",
+          "description": "Set priority by account alias. Each automatic task tries High, then Medium, then Low.",
+          "additionalProperties": {"type":"string","enum":["High","Medium","Low"]}
+        },
+        "modelPreset": {
+          "type": "string",
+          "enum": ["Default", "Auto", "Custom", "Light", "Medium", "High", "Ultra", "Max"],
+          "description": "Auto lets Chat AI pick each task's model. Custom uses the saved profileOverrides. Other presets move the model tier for new requests across projects. Default uses the built-in model for each task class. When effortPreset is set, this changes only the model."
+        },
+        "effortPreset": {
+          "type": "string",
+          "enum": ["Default", "Auto", "Custom", "Lower", "Higher", "Extra", "Ultra", "Max"],
+          "description": "Auto lets Chat AI pick each task's effort. Custom uses the effort in the saved profileOverrides. The others move reasoning effort for new requests across projects without changing the model. Lower is one level down. Higher, Extra, Ultra and Max raise it by one to four levels within what the model supports."
+        },
+        "accountRouting": {
+          "type": "string",
+          "enum": ["Off", "Ai", "Custom"],
+          "description": "Who picks each task's account. Off starts every task at the first account in the order. Ai lets Chat AI pick between accounts with the same priority. Custom follows classOrder."
+        },
+        "classOrder": {
+          "type": "object",
+          "description": "Account order by task class for accountRouting Custom, highest priority first. Example: {\"Build\":[\"backup_codex\",\"personal\"]}. Set a class to null to use the usual order.",
+          "additionalProperties": {
+            "anyOf": [
+              {"type": "null"},
+              {"type": "array", "items": {"type": "string"}}
+            ]
+          }
+        },
+        "aiRouting": {
+          "type": "boolean",
+          "description": "Use the current T3 chat AI to split requests into tasks. False selects local rules, unless accountRouting is Ai or a preset is Auto."
+        },
+        "modelRouting": {
+          "type": "boolean",
+          "description": "True picks a model and effort per task class. False uses each account's Build model and effort for every task in new requests. Explicit step overrides still apply."
+        },
+        "quotaRerouting": {
+          "type": "boolean",
+          "description": "True skips accounts that T3 reports as out of quota before planning and dispatch. False ignores those readings. Limits that stop a run are always recorded."
+        },
+        "routingMode": {
+          "type": "string",
+          "enum": ["Prompt", "Auto", "Mission"],
+          "description": "Default for new requests. Prompt sends the original text once, Auto routes requested tasks individually, Mission follows the selected script or workflow."
+        },
         "autoRoute": {
           "type": "boolean",
-          "description": "Master switch: true to automatically split & route coding/multi-step tasks by default; false to stay manual."
+          "description": "Master switch: true to route new requests in the selected mode; false to stay manual."
         },
         "autoExecute": {
           "type": "string",
@@ -69,13 +133,90 @@
   },
   {
     "name": "router_plan",
-    "description": "Split a mission into ordered smaller tasks, choose each task's model, reasoning effort, and local token estimate, save isolated project state, and return the plan table.",
+    "description": "Route the complete original request. If action is choose_routes, use your own AI judgment and repeat this call with the same arguments plus aiDecision. Only a response with tasks is a saved plan.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "routingMode": {
+          "type": "string",
+          "enum": ["Prompt", "Auto", "Mission"],
+          "description": "Optional override for this request only. Omit to use the saved mode."
+        },
+        "aiDecision": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "type": "string"
+            },
+            "tasks": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 18,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "enum": [
+                      "Inspect",
+                      "Diagnose",
+                      "Design",
+                      "Change",
+                      "Verify",
+                      "Review",
+                      "Write",
+                      "Explain"
+                    ]
+                  },
+                  "profile": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "account": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "effort": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "goal": {
+                    "type": "string",
+                    "maxLength": 2400
+                  }
+                },
+                "required": [
+                  "kind",
+                  "profile",
+                  "account",
+                  "model",
+                  "effort",
+                  "reason"
+                ]
+              }
+            }
+          },
+          "required": [
+            "revision",
+            "tasks"
+          ],
+          "description": "Only after choose_routes. Supply your semantic selections using the returned revision and eligible models. Omit goal for Prompt and fixed script steps."
+        },
         "mission": {
           "type": "string",
-          "description": "The user's mission prompt to decompose and route."
+          "description": "The complete, unmodified user prompt."
         },
         "workspace": {
           "type": "string",
@@ -87,7 +228,7 @@
         },
         "preservePolicy": {
           "type": "boolean",
-          "description": "Keep existing account order, fallback mode, and limited accounts from the project's prior mission (default true)."
+          "description": "Keep limited accounts and any settings changed for this project with router_policy (default true). Other settings follow the current defaults."
         }
       },
       "additionalProperties": false,
@@ -283,7 +424,7 @@
         },
         "clearLimited": {
           "type": "boolean",
-          "description": "Clear all usage-limited accounts."
+          "description": "Clear the mission’s manual limits and its shared automatic limit records. T3 can report exhausted accounts again at the next check."
         },
         "notes": {
           "type": "string",
@@ -299,7 +440,7 @@
   },
   {
     "name": "router_next_dispatch",
-    "description": "Get the next Ready task's resolved delegateTarget (for T3 delegate_task), local token estimate, proactive budget note, fallback list, CLI commands, and full context-preserving prompt.",
+    "description": "Get the next Ready task's resolved delegateTarget (for T3 delegate_task), local token estimate, proactive budget note, fallback list, CLI commands, and prompt. In Prompt mode send it verbatim and accept ordinary text.",
     "inputSchema": {
       "type": "object",
       "properties": {

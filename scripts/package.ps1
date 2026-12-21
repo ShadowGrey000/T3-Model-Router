@@ -1,3 +1,7 @@
+<#
+.SYNOPSIS
+  Builds and checks the release files. rust/build.ps1 calls this after compiling.
+#>
 param([Parameter(Mandatory)][string]$Bin, [Parameter(Mandatory)][string[]]$Names)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -6,15 +10,19 @@ $stage = Join-Path $work 'stage'
 $check = Join-Path $work 'Extracted Router'
 $file = 'T3-Model-Router-Windows-x64.zip'
 $zip = Join-Path $work $file
-New-Item -ItemType Directory -Path "$stage\schemas" -Force | Out-Null
+$installers = "$PSScriptRoot\install.ps1", "$PSScriptRoot\Install-T3-Model-Router.cmd"
+New-Item -ItemType Directory -Path "$stage\schemas", "$stage\docs", "$stage\extension" -Force | Out-Null
 try {
-    foreach ($name in $Names) {
-        Copy-Item -LiteralPath "$Bin\$name" -Destination $stage
-    }
-    Copy-Item -LiteralPath "$root\schemas\plan.json","$root\schemas\handoff.json" -Destination "$stage\schemas"
-    Copy-Item -LiteralPath "$root\routes.json","$root\docs\INSTALL.md","$root\rust\README.md","$root\docs\GLOBAL_RULE_TEMPLATE.md" -Destination $stage
+    foreach ($name in $Names) { Copy-Item -LiteralPath "$Bin\$name" -Destination $stage }
+    Copy-Item -LiteralPath $installers -Destination $stage
+    Copy-Item -LiteralPath "$root\routes.json" -Destination $stage
     Copy-Item -LiteralPath "$root\bindings.example.json" -Destination "$stage\bindings.local.json"
+    Copy-Item -Path "$root\schemas\*.json" -Destination "$stage\schemas"
+    Copy-Item -Path "$root\docs\*.md" -Destination "$stage\docs"
+    Copy-Item -Path "$root\extension\*" -Destination "$stage\extension" -Exclude 'tests' -Recurse
     Compress-Archive -Path "$stage\*" -DestinationPath $zip
+
+    # Every file survives the round trip, and the programs work from the extracted folder.
     Expand-Archive -LiteralPath $zip -DestinationPath $check
     foreach ($item in Get-ChildItem $stage -File -Recurse) {
         $copy = $check + $item.FullName.Substring($stage.Length)
@@ -31,11 +39,14 @@ try {
     if ($LASTEXITCODE -or $reply.result.isError) { throw 'MCP call failed' }
     $mode = $reply.result.content[0].text | ConvertFrom-Json
     if ($mode.autoRoute -ne $false -or $mode.fallback -ne 'Off' -or $mode.autoExecute -ne 'ConfirmFirst') { throw 'Unexpected release defaults' }
+
+    ((Get-FileHash $zip).Hash + '  ' + $file) | Set-Content "$zip.sha256" -Encoding ascii
+    & "$PSScriptRoot\test-install.ps1" -Package $zip
+
     $out = Join-Path $root 'release'
     New-Item -ItemType Directory -Path $out -Force | Out-Null
-    Copy-Item -LiteralPath $zip -Destination $out -Force
-    ((Get-FileHash $zip).Hash + '  ' + $file) | Set-Content "$out\$file.sha256" -Encoding ascii
-    Write-Host "Verified Windows package in $out"
+    Copy-Item -LiteralPath (@($zip, "$zip.sha256") + $installers) -Destination $out -Force
+    Write-Host "Verified release files in $out"
 } finally {
     if ((Resolve-Path -LiteralPath $work).Path -eq $work -and (Split-Path $work -Parent) -eq "$root\rust\target") {
         Remove-Item -LiteralPath $work -Recurse -Force

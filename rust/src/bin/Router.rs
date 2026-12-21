@@ -2,7 +2,7 @@
 use anyhow::Result;
 use eframe::egui::{self as eg, *};
 use router::{
-    engine, live,
+    engine, live, mission_profiles as profiles,
     providers::{self, Usage},
     store::{self, Store, rows, s},
     tray::Tray,
@@ -19,14 +19,46 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: Color32 = Color32::from_rgb(15, 18, 24);
-const PANEL: Color32 = Color32::from_rgb(23, 28, 36);
-const LINE: Color32 = Color32::from_rgb(46, 55, 69);
+#[path = "../desktop/custom.rs"]
+mod custom;
+#[path = "../desktop/map.rs"]
+mod map;
+
+const BG: Color32 = Color32::from_rgb(17, 19, 23);
+const PANEL: Color32 = Color32::from_rgb(27, 30, 36);
+const LINE: Color32 = Color32::from_rgb(49, 54, 63);
 const DIM: Color32 = Color32::from_rgb(157, 171, 190);
+const TEXT: Color32 = Color32::from_rgb(231, 237, 244);
 const MINT: Color32 = Color32::from_rgb(100, 224, 193);
+const VIOLET: Color32 = Color32::from_rgb(171, 162, 251);
+const CORAL: Color32 = Color32::from_rgb(240, 156, 122);
+const RED: Color32 = Color32::from_rgb(240, 112, 112);
 const GOLD: Color32 = Color32::from_rgb(246, 190, 115);
 const INK: Color32 = Color32::from_rgb(11, 38, 35);
-const PAGES: [&str; 5] = ["Accounts", "Profiles", "Mission", "Usage", "History"];
+const GENERAL: usize = 0;
+const ACCOUNTS: usize = 1;
+const MODELS: usize = 2;
+const MISSION: usize = 3;
+const USAGE: usize = 4;
+const HISTORY: usize = 5;
+struct Page {
+    title: &'static str,
+    icon: &'static str,
+    about: &'static str,
+}
+const PAGES: [Page; 6] = [
+    Page { title: "General", icon: "⚙", about: "What happens to each prompt, with the settings for every step" },
+    Page { title: "Accounts", icon: "◎", about: "Which accounts new tasks use, and in what order" },
+    Page { title: "Models", icon: "≡", about: "The model and reasoning effort for each kind of task" },
+    Page { title: "Mission", icon: "▷", about: "The steps each prompt follows in Mission mode" },
+    Page { title: "Usage", icon: "◔", about: "Remaining provider limits, with reset times in local time" },
+    Page { title: "History", icon: "↺", about: "Your prompts, their steps and results" },
+];
+#[derive(Clone, Copy, PartialEq)]
+enum ModelView {
+    All,
+    Custom,
+}
 fn highlight(t: &str) -> Button<'_> {
     Button::new(RichText::new(t).color(INK).strong())
         .fill(MINT)
@@ -39,8 +71,157 @@ fn card() -> Frame {
     Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1_f32, LINE))
-        .corner_radius(10)
-        .inner_margin(15)
+        .corner_radius(12)
+        .inner_margin(14)
+}
+/// egui points the arrow up when the menu would open upwards, which reads as a
+/// different state. Every menu here keeps the same arrow.
+fn combo(id: impl std::hash::Hash) -> ComboBox {
+    ComboBox::from_id_salt(id).icon(|ui, rect, visuals, _, _| {
+        let rect = Rect::from_center_size(rect.center(), rect.size() * vec2(0.7, 0.45));
+        ui.painter().add(Shape::convex_polygon(
+            vec![rect.left_top(), rect.right_top(), rect.center_bottom()],
+            visuals.fg_stroke.color,
+            Stroke::NONE,
+        ));
+    })
+}
+/// Short rounded status label.
+fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(12.), color);
+    let size = vec2(galley.size().x + 16., 20.);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    ui.painter()
+        .rect_filled(rect, 10, color.gamma_multiply(0.14));
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2., galley, color);
+    response
+}
+/// One setting: its name and effect on the left, its control on the right.
+fn row<R>(ui: &mut Ui, title: &str, effect: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 330.).max(260.);
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 2.;
+            ui.strong(title);
+            ui.add(Label::new(RichText::new(effect).color(DIM).size(12.5)).wrap());
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control)
+            .inner
+    })
+    .inner
+}
+/// A group of choices where one is always active.
+fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str, &str)]) -> bool {
+    let before = *value;
+    let mirrored = ui.layout().prefer_right_to_left();
+    Frame::new()
+        .fill(BG)
+        .stroke(Stroke::new(1_f32, LINE))
+        .corner_radius(9)
+        .inner_margin(3)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.horizontal(|ui| {
+                for i in 0..options.len() {
+                    let (choice, label, hint) = options[if mirrored { options.len() - 1 - i } else { i }];
+                    let response = ui.selectable_value(value, choice, label);
+                    if !hint.is_empty() {
+                        response.on_hover_text(hint);
+                    }
+                }
+            });
+        });
+    *value != before
+}
+/// The switch at the top of a page that turns its settings on or off.
+fn master(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
+    let clicked = card()
+        .fill(if on { Color32::from_rgb(23, 37, 39) } else { PANEL })
+        .stroke(Stroke::new(1_f32, if on { Color32::from_rgb(38, 84, 77) } else { LINE }))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            row(ui, title, effect, |ui| {
+                let clicked = toggle(ui, on, title);
+                pill(ui, if on { "On" } else { "Off" }, if on { MINT } else { DIM });
+                clicked
+            })
+        })
+        .inner;
+    ui.add_space(4.);
+    clicked
+}
+fn step_button(symbol: &str) -> Button<'_> {
+    Button::new(symbol).min_size(vec2(28., 30.))
+}
+fn input<'a>(text: &'a mut String, hint: &str) -> TextEdit<'a> {
+    TextEdit::singleline(text)
+        .hint_text(hint.to_owned())
+        .margin(Margin::symmetric(9, 6))
+}
+fn provider(driver: &str) -> (&str, Color32) {
+    match driver {
+        "codex" => ("ChatGPT", MINT),
+        "antigravity" => ("Antigravity", VIOLET),
+        "claudeAgent" => ("Claude", CORAL),
+        other => (other, DIM),
+    }
+}
+/// Gateways such as OpenRouter run on T3's Claude agent but serve other vendors.
+fn badge(ui: &mut Ui, account: &V, label: &str) {
+    let gateway = account["Driver"] == "claudeAgent"
+        && (account["Models"]
+            .as_object()
+            .is_some_and(|m| m.keys().any(|id| id.contains('/')))
+            || rows(&account["CustomModels"])
+                .iter()
+                .any(|id| s(id).contains('/')));
+    if gateway {
+        pill(ui, "Gateway", DIM).on_hover_text("Other vendors' models, run by T3's Claude agent.");
+        return;
+    }
+    let (name, color) = provider(s(&account["Driver"]));
+    if name != label {
+        pill(ui, name, color);
+    }
+}
+/// Reader-friendly names for saved values.
+fn caption(value: &str) -> &str {
+    match value {
+        "ConfirmFirst" => "Ask first",
+        "auto" => "Auto",
+        "default" => "Default",
+        other => other,
+    }
+}
+fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+fn level(left: f32) -> Color32 {
+    if left <= 10. {
+        RED
+    } else if left <= 25. {
+        GOLD
+    } else {
+        Color32::from_rgb(70, 187, 156)
+    }
+}
+fn local_time(value: &str, format: &str) -> Option<String> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Local).format(format).to_string())
 }
 fn section(ui: &mut Ui, t: &str) {
     ui.add_space(11.);
@@ -54,20 +235,40 @@ fn choose(
     values: impl IntoIterator<Item = impl AsRef<str>>,
     w: f32,
 ) {
-    ComboBox::from_id_salt(id)
-        .selected_text(s(v))
+    let help = match id {
+        name if name.starts_with("priority-") => "High accounts are tried first. AI preferences apply within the same tier.",
+        _ => "",
+    };
+    let response = combo(id)
+        .selected_text(caption(s(v)))
         .width(w)
+        .truncate()
         .show_ui(ui, |ui| {
             for item in values {
                 let val = item.as_ref();
-                ui.selectable_value(v, json!(val), val);
+                ui.selectable_value(v, json!(val), caption(val));
             }
-        });
+        })
+        .response;
+    if !help.is_empty() {
+        response.on_hover_text(help);
+    }
 }
 fn selection<'a>(account: &'a V, p: &'a V) -> (&'a str, &'a str) {
     let custom = &account["ProfileOverrides"][s(&p["Name"])];
     if custom.is_object() {
         return (s(&custom["Model"]), s(&custom["Effort"]));
+    }
+    if !matches!(s(&account["Driver"]), "codex" | "antigravity") {
+        let models = account["Models"].as_object().unwrap();
+        let saved = &p["Providers"][family(account)];
+        if let Some(levels) = models.get(s(&saved["Model"])) {
+            let effort = if rows(levels).contains(&saved["Effort"]) { &saved["Effort"] } else { &levels[0] };
+            return (s(&saved["Model"]), s(effort));
+        }
+        let model = engine::default_model(s(&p["Name"]), models.keys().map(String::as_str))
+            .unwrap_or_default();
+        return (model, rows(&models[model]).first().map_or("default", s));
     }
     let driver = if account["Driver"] == "codex" {
         "Codex"
@@ -76,12 +277,180 @@ fn selection<'a>(account: &'a V, p: &'a V) -> (&'a str, &'a str) {
     };
     (s(&p[driver]), s(&p["Effort"]))
 }
-fn toggle(ui: &mut Ui, t: &str, v: &mut V) {
-    let mut on = v.as_bool().unwrap_or(false);
-    if ui.checkbox(&mut on, t).changed() {
-        *v = json!(on)
+fn state_color(state: &str) -> Color32 {
+    match state {
+        "Review" => GOLD,
+        "Done" => MINT,
+        "Ready" => VIOLET,
+        _ => DIM,
     }
 }
+fn project(v: &V) -> &str {
+    match s(&v["workspace"]) {
+        "" => "Default project",
+        path => path,
+    }
+}
+fn result(ui: &mut Ui, id: usize, t: &V) {
+    if s(&t["handoff"]).is_empty() && s(&t["receipt"]).is_empty() {
+        return;
+    }
+    ui.push_id(("result", id), |ui| {
+        ui.collapsing("Result and handoff", |ui| {
+            for key in ["handoff", "receipt"] {
+                if !s(&t[key]).is_empty() {
+                    ui.add(Label::new(RichText::new(s(&t[key])).color(DIM).size(12.)).wrap());
+                }
+            }
+        })
+    });
+}
+/// An ordered script with the steps the selected workflow would add around one
+/// change: enabled checks only, custom step prompts as goals, classes from the workflow.
+fn workflow_script(b: &V, r: &V) -> V {
+    let style = profiles::style(b, r);
+    let class = |kind: &str| {
+        rows(&r["RulesByKind"])
+            .iter()
+            .find(|rule| rule["Kind"] == kind)
+            .map_or("Build", |rule| s(&rule["Profile"]))
+            .to_owned()
+    };
+    let step = |p: &engine::StepPrompt| {
+        let custom = r["StepPrompts"][style][p.slot].as_str().map(str::trim).unwrap_or("");
+        let goal = if custom.is_empty() { p.default } else { custom };
+        // A script step always runs, so there is no matched risk term to insert.
+        let goal = goal.replace("{risk} ", "").replace("{risk}", "");
+        json!({"Kind":p.kind,"Profile":class(p.kind),"Goal":goal})
+    };
+    let prompts = engine::step_prompts(style);
+    let enabled = |p: &&engine::StepPrompt| r[p.switch] == true && p.slot != "Fix";
+    let mut steps: Vec<V> = prompts
+        .iter()
+        .filter(enabled)
+        .filter(|p| matches!(p.slot, "Inspect" | "Plan"))
+        .map(step)
+        .collect();
+    steps.push(json!({"Kind":"Change","Profile":class("Change"),
+        "Goal":"Implement the requested changes within the user's constraints."}));
+    steps.extend(
+        prompts
+            .iter()
+            .filter(enabled)
+            .filter(|p| matches!(p.slot, "Verify" | "Review"))
+            .map(step),
+    );
+    json!(steps)
+}
+/// Returns true when clicked.
+fn toggle(ui: &mut Ui, on: bool, label: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(38., 28.), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, label)
+    });
+    let track = Rect::from_center_size(rect.center(), vec2(36., 20.));
+    let paint = ui.painter();
+    let edge = if response.hovered() || response.has_focus() {
+        MINT
+    } else {
+        LINE
+    };
+    paint.rect(
+        track,
+        10,
+        if on { Color32::from_rgb(34, 134, 110) } else { Color32::from_rgb(58, 64, 75) },
+        Stroke::new(1_f32, edge),
+        StrokeKind::Outside,
+    );
+    let x = if on { track.right() - 10. } else { track.left() + 10. };
+    paint.circle_filled(pos2(x, track.center().y), 7.5, if on { Color32::WHITE } else { DIM });
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+fn model_choices(
+    current: engine::ModelPreset,
+) -> Vec<(engine::ModelPreset, &'static str, &'static str)> {
+    // Medium moves effort only, which the effort preset now covers.
+    engine::ModelPreset::ALL
+        .into_iter()
+        .filter(|p| *p != engine::ModelPreset::Medium || *p == current)
+        .map(|p| (p, p.label(), p.hint(true)))
+        .collect()
+}
+fn effort_choices() -> Vec<(engine::EffortPreset, &'static str, &'static str)> {
+    engine::EffortPreset::ALL.map(|p| (p, p.label(), p.hint())).into()
+}
+/// Model and effort presets. They apply to every task class.
+fn presets(ui: &mut Ui, b: &mut V) {
+    let current: engine::ModelPreset =
+        serde_json::from_value(b["ModelPreset"].clone()).unwrap_or_default();
+    let mut model = current;
+    ui.strong("Model preset");
+    small(ui, current.hint(true));
+    if segmented(ui, &mut model, &model_choices(current)) {
+        b["ModelPreset"] = json!(model);
+    }
+    ui.add_space(4.);
+    ui.separator();
+    let mut effort: engine::EffortPreset =
+        serde_json::from_value(b["EffortPreset"].clone()).unwrap_or_default();
+    ui.strong("Effort preset");
+    small(ui, effort.hint());
+    if segmented(ui, &mut effort, &effort_choices()) {
+        b["EffortPreset"] = json!(effort);
+    }
+}
+/// The handle a row is dragged by.
+fn grip(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(17., 36.), Sense::hover());
+    for x in [-2.5, 2.5] {
+        for y in [-5., 0., 5.] {
+            ui.painter().circle_filled(rect.center() + vec2(x, y), 1.45, DIM);
+        }
+    }
+}
+/// Claude names without their shared prefix, for narrow columns.
+fn short_model(id: &str) -> &str {
+    id.strip_prefix("claude-").unwrap_or(id)
+}
+/// Provider group for a saved account, as the engine names it.
+fn family(account: &V) -> &str {
+    engine::provider_family(
+        s(&account["Driver"]),
+        account["Models"].as_object().into_iter().flat_map(|m| m.keys()).map(String::as_str),
+    )
+}
+
+fn optional_choice(
+    ui: &mut Ui,
+    id: &str,
+    value: &mut V,
+    values: impl Iterator<Item = impl AsRef<str>>,
+    width: f32,
+) -> bool {
+    let mut selection = if s(value).is_empty() {
+        json!("auto")
+    } else {
+        value.clone()
+    };
+    let before = selection.clone();
+    choose(
+        ui,
+        id,
+        &mut selection,
+        std::iter::once("auto".to_owned()).chain(values.map(|v| v.as_ref().to_owned())),
+        width,
+    );
+    if selection == before {
+        return false;
+    }
+    *value = if selection == "auto" {
+        json!("")
+    } else {
+        selection
+    };
+    true
+}
+
 fn reorder(list: &mut V, i: usize, j: usize) {
     if let Some(v) = list.as_array_mut()
         && i < v.len()
@@ -114,19 +483,36 @@ fn theme(ctx: &eg::Context) {
     v.window_fill = PANEL;
     v.extreme_bg_color = BG;
     v.faint_bg_color = BG;
-    v.override_text_color = Some(Color32::from_rgb(231, 237, 244));
+    // Set text per state. A global override also recolors placeholder text,
+    // which makes empty inputs look like labels.
+    v.widgets.noninteractive.fg_stroke.color = TEXT;
+    v.widgets.inactive.fg_stroke.color = TEXT;
+    v.widgets.hovered.fg_stroke.color = Color32::WHITE;
+    v.widgets.active.fg_stroke.color = Color32::WHITE;
+    v.widgets.open.fg_stroke.color = TEXT;
+    v.widgets.inactive.bg_stroke = Stroke::new(1_f32, LINE);
     v.selection.bg_fill = Color32::from_rgb(30, 75, 71);
     v.selection.stroke = Stroke::new(1_f32, MINT);
     v.widgets.noninteractive.bg_stroke.color = LINE;
     v.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 46, 59);
     v.widgets.inactive.bg_fill = LINE;
+    v.widgets.open.weak_bg_fill = Color32::from_rgb(38, 46, 59);
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(53, 66, 79);
     v.widgets.hovered.bg_stroke.color = MINT;
+    for widget in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        widget.corner_radius = CornerRadius::same(7);
+    }
     ctx.set_visuals(v);
     ctx.style_mut(|st| {
         st.spacing.item_spacing = vec2(9., 8.);
         st.spacing.button_padding = vec2(10., 6.);
         st.spacing.interact_size.y = 28.;
+        st.spacing.window_margin = Margin::same(16);
         st.text_styles
             .insert(TextStyle::Body, FontId::proportional(14.));
         st.text_styles
@@ -148,16 +534,24 @@ struct App {
     m: V,
     view: V,
     providers: Vec<V>,
+    usage_accounts: Vec<V>,
+    manual_models: BTreeMap<String, String>,
     history: V,
+    requests: Vec<V>,
     page: usize,
-    profile_tab: bool,
+    /// Accounts with a recorded limit that has not reset.
+    limited: Vec<String>,
+    /// The example prompt on the General map, and the plan drawn for it.
+    sample: String,
+    map: map::Cache,
+    model_view: ModelView,
     selected_profile: String,
+    new_profile: [String; 2],
+    removing_profile: Option<(usize, String)>,
+    /// The tab whose profile is being named, and whether that renames it.
+    naming_profile: Option<(usize, bool)>,
     status: String,
     ok: bool,
-    ws: String,
-    workspaces: Vec<String>,
-    goal: String,
-    notes: String,
     add: String,
     editor: Option<V>,
     preview: Option<String>,
@@ -174,30 +568,51 @@ struct App {
     capture: Option<PathBuf>,
     frame: usize,
     confirm: Option<String>,
+    closing: bool,
 }
 impl App {
     fn new(ctx: &eg::Context, db: Store) -> Result<Self> {
         theme(ctx);
-        let (b, r) = db.config()?;
+        let mut config = db.config()?;
+        let mut initial = config.0.clone();
+        if initial["MissionExamplesVersion"].as_u64().unwrap_or(0) < 2 {
+            profiles::seed_examples(&mut initial, &config.1);
+        }
+        engine::split_routing(&mut initial);
+        if initial != config.0 {
+            db.settings(&config, &initial, &config.1)?;
+            config.0 = initial;
+        }
+        let (b, r) = config;
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             original: (b.clone(), r.clone()),
             b,
             r,
-            ws: db.key.clone(),
             db,
-            page: 0,
-            profile_tab: true,
+            page: GENERAL,
+            limited: vec![],
+            sample: String::new(),
+            map: None,
+            // Screenshots can start on the Custom table.
+            model_view: if std::env::var_os("T3_ROUTER_CAPTURE_CUSTOM").is_some() {
+                ModelView::Custom
+            } else {
+                ModelView::All
+            },
             selected_profile: "Build".into(),
+            new_profile: Default::default(),
+            removing_profile: None,
+            naming_profile: None,
             m: V::Null,
             view: V::Null,
             providers: vec![],
+            usage_accounts: vec![],
+            manual_models: BTreeMap::new(),
             history: V::Null,
-            workspaces: vec![],
+            requests: vec![],
             status: "Ready".into(),
             ok: true,
-            goal: String::new(),
-            notes: String::new(),
             editor: None,
             preview: None,
             add: String::new(),
@@ -214,10 +629,40 @@ impl App {
             capture: std::env::var_os("T3_ROUTER_CAPTURE_DIR").map(PathBuf::from),
             frame: 0,
             confirm: None,
+            closing: false,
         };
         app.refresh(true);
         app.fetch(false);
         Ok(app)
+    }
+    fn dirty(&self) -> bool {
+        self.b != self.original.0 || self.r != self.original.1
+    }
+    fn save(&mut self) {
+        profiles::capture(&mut self.b, &self.r);
+        let mission = (self.page == MISSION && self.r != self.original.1).then_some(&self.m);
+        match self
+            .db
+            .settings_for_mission(&self.original, &self.b, &self.r, mission)
+        {
+            Ok(()) => {
+                self.original = (self.b.clone(), self.r.clone());
+                self.view = V::Null;
+                self.info("Settings saved");
+                self.refresh(false);
+            }
+            Err(e) => self.error(e),
+        }
+    }
+    /// Account label for an alias, falling back to the alias itself.
+    fn label(&self, alias: &str) -> String {
+        rows(&self.b["Accounts"])
+            .iter()
+            .find(|a| a["Alias"] == alias)
+            .map(|a| s(&a["Label"]))
+            .filter(|v| !v.is_empty())
+            .unwrap_or(alias)
+            .to_owned()
     }
     fn info(&mut self, t: impl Into<String>) {
         self.status = t.into();
@@ -229,31 +674,28 @@ impl App {
     }
     fn refresh(&mut self, full: bool) {
         if full {
-            match providers::discover() {
-                Ok(p) => self.providers = p,
+            match providers::inventory() {
+                Ok(accounts) => {
+                    self.providers = accounts
+                        .iter()
+                        .filter(|a| a["Enabled"] == true)
+                        .cloned()
+                        .collect();
+                    self.usage_accounts = accounts;
+                }
                 Err(e) => self.error(e),
             }
-            self.workspaces = vec![String::new()];
-            if let Ok(files) = std::fs::read_dir(self.db.root.join("missions")) {
-                for file in files.flatten() {
-                    if file.path().extension().is_some_and(|e| e == "json")
-                        && let Ok(v) = store::read(&file.path())
-                        && let Some(k) = v["WorkspaceKey"].as_str()
-                    {
-                        self.workspaces.push(k.into());
-                    }
-                }
-            }
         }
-        if let Ok(c) = self.db.config()
-            && c != self.original
-            && self.b == self.original.0
-            && self.r == self.original.1
-        {
-            self.b = c.0.clone();
-            self.r = c.1.clone();
-            self.original = c;
-            self.view = V::Null;
+        match self.db.config() {
+            Ok(c) if c != self.original && !self.dirty() => {
+                self.b = c.0.clone();
+                self.r = c.1.clone();
+                self.original = c;
+                self.removing_profile = None;
+                self.view = V::Null;
+            }
+            Ok(_) => (),
+            Err(e) => self.error(format!("Cannot read saved settings. {e:#}")),
         }
         match self.db.mission() {
             Ok(m) if full || m != self.m || self.view.is_null() => {
@@ -263,12 +705,6 @@ impl App {
                     self.error(
                         "Mission changed. Check the latest steps before editing or running.",
                     );
-                }
-                if full || self.goal == s(&self.m["Objective"]) {
-                    self.goal = s(&m["Objective"]).into();
-                }
-                if full || self.notes == s(&self.m["Notes"]) {
-                    self.notes = s(&m["Notes"]).into();
                 }
                 self.m = m.clone();
                 self.view = V::Null;
@@ -288,15 +724,25 @@ impl App {
             Err(e) => self.error(e),
             _ => (),
         }
+        self.limited = router::availability::limited(&self.db.root, &self.original.0);
         self.history =
             store::read(&self.db.root.join("missions/history.local.json")).unwrap_or_default();
+        if full || self.page == HISTORY {
+            self.requests = self.db.requests();
+        }
         self.refresh = Instant::now();
     }
     fn fetch(&mut self, probe: bool) {
         self.reading = true;
         let tx = self.tx.clone();
+        let db = self.db.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Usage(providers::usage(probe)));
+            let usage = providers::usage(probe);
+            // A run in progress holds the lock and checks limits itself.
+            if probe && let Err(e) = db.sync_limits() {
+                eprintln!("Limits not updated: {e:#}");
+            }
+            let _ = tx.send(Msg::Usage(usage));
         });
     }
     fn apply(&mut self, tool: &str, args: V) {
@@ -309,14 +755,6 @@ impl App {
         }
     }
     fn start(&mut self, job: String) {
-        if job == "plan" {
-            self.apply(
-                "router_plan",
-                json!({"mission":self.goal,"notes":self.notes}),
-            );
-            self.editor = None;
-            return;
-        }
         self.busy = true;
         self.stop.store(false, Ordering::Relaxed);
         self.info("Waiting for T3…");
@@ -369,6 +807,7 @@ impl App {
                         Ok(u) => self.usage = u,
                         Err(e) => self.error(e),
                     }
+                    self.refresh(false);
                 }
                 Msg::Threads(v) => {
                     self.busy = false;
@@ -383,140 +822,211 @@ impl App {
             }
         }
         if self.refresh.elapsed() > Duration::from_secs(2) {
+            if self.page == ACCOUNTS
+                && let Ok(found) = providers::discover()
+            {
+                self.providers = found;
+            }
             self.refresh(false)
         }
     }
     fn accounts(&mut self, ui: &mut Ui) {
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                toggle(ui, "Auto-route", &mut self.b["AutoRoute"]);
-                choose(
-                    ui,
-                    "exec",
-                    &mut self.b["AutoExecute"],
-                    ["Automatic", "ConfirmFirst"],
-                    118.,
-                );
-                ui.separator();
-                ui.label("Fallback");
-                choose(
-                    ui,
-                    "fb",
-                    &mut self.b["Fallback"],
-                    ["Automatic", "Ask", "Off"],
-                    108.,
-                );
-                toggle(
-                    ui,
-                    "Allow provider change",
-                    &mut self.b["AllowProviderChange"],
-                );
-            });
-        });
-        section(ui, "Fallback priority");
+        self.account_switching(ui);
+        section(ui, "Account priority");
         small(
             ui,
-            "Drag a handle to reorder. A budget of 0 disables the local estimate limit.",
+            if self.b["AccountRouting"] == "Custom" {
+                "Your Custom order in Models comes first. This order covers the kinds of task without one."
+            } else {
+                "New tasks try High first, then Medium, then Low. Drag rows to order accounts within a tier."
+            },
         );
         let order = self.b["AccountOrder"].clone();
+        let account = |b: &V, key: &V| {
+            rows(&b["Accounts"])
+                .iter()
+                .find(|a| a["Alias"] == *key)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mixed = rows(&order)
+            .first()
+            .map(|first| account(&self.b, first)["Driver"].clone())
+            .filter(|first| {
+                rows(&order)
+                    .iter()
+                    .any(|key| account(&self.b, key)["Driver"] != *first)
+            });
+        if let Some(first) = mixed.filter(|_| self.b["AllowProviderChange"] != true) {
+            ui.colored_label(
+                GOLD,
+                format!(
+                    "Only {} accounts are used. Turn on Provider change to use the others.",
+                    provider(s(&first)).0
+                ),
+            );
+        }
+        // The number shows when an account is tried, which depends on its tier.
+        let mut ranks = (0..rows(&order).len()).collect::<Vec<_>>();
+        ranks.sort_by_key(|i| {
+            match account(&self.b, &order[*i])["Priority"].as_str() {
+                Some("High") => 0,
+                Some("Low") => 2,
+                _ => 1,
+            }
+        });
         for (i, key) in rows(&order).iter().enumerate() {
-            let found = rows(&self.b["Accounts"])
+            let Some(found) = rows(&self.b["Accounts"])
                 .iter()
                 .position(|a| a["Alias"] == *key)
-                .unwrap();
+            else {
+                continue;
+            };
             let a = &mut self.b["Accounts"][found];
             let known = self
                 .providers
                 .iter()
                 .any(|p| p["Instance"] == a["Instance"]);
+            let quota = self.usage.get(s(&a["Instance"])).and_then(Usage::lowest);
+            let rank = ranks.iter().position(|r| *r == i).unwrap_or(i) + 1;
             let mut mv = None;
             let mut remove = false;
-            let (row, drag) = ui.dnd_drop_zone::<usize, _>(
-                card().inner_margin(Margin::symmetric(12, 10)),
-                |ui| {
+            let row = card()
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.dnd_drag_source(Id::new(("account", key.to_string())), i, |ui| {
-                            let (rect, _) = ui.allocate_exact_size(vec2(17., 25.), Sense::hover());
-                            for x in [-2.5, 2.5] {
-                                for y in [-5., 0., 5.] {
-                                    ui.painter().circle_filled(
-                                        rect.center() + vec2(x, y),
-                                        1.45,
-                                        DIM,
-                                    );
-                                }
-                            }
-                        });
+                        ui.dnd_drag_source(Id::new(("account", key.to_string())), i, grip);
                         ui.label(
-                            RichText::new(format!("{:02}", i + 1))
+                            RichText::new(format!("{rank:02}"))
                                 .monospace()
-                                .color(if i == 0 { MINT } else { DIM }),
-                        );
+                                .color(if rank == 1 { MINT } else { DIM }),
+                        )
+                        .on_hover_text("Position in which new tasks try this account.");
                         ui.allocate_ui_with_layout(
-                            vec2(171., 40.),
+                            vec2(150., 36.),
                             Layout::top_down(Align::Min),
                             |ui| {
+                                ui.set_width(150.);
                                 ui.spacing_mut().item_spacing.y = 2.;
-                                ui.label(RichText::new(s(&a["Label"])).strong());
-                                small(ui, format!("{}   /   {}", s(key), s(&a["Instance"])));
+                                ui.add(Label::new(RichText::new(s(&a["Label"])).strong()).truncate());
+                                let id = if key == &a["Instance"] {
+                                    s(key).to_owned()
+                                } else {
+                                    format!("{} / {}", s(key), s(&a["Instance"]))
+                                };
+                                ui.add(
+                                    Label::new(RichText::new(&id).color(DIM).size(12.)).truncate(),
+                                )
+                                .on_hover_text(format!("Router alias / T3 instance\n{id}"));
                             },
                         );
-                        let color = if a["Driver"] == "codex" {
-                            MINT
-                        } else {
-                            Color32::from_rgb(171, 162, 251)
-                        };
-                        ui.label(
-                            RichText::new(if a["Driver"] == "codex" {
-                                "ChatGPT"
-                            } else {
-                                "Antigravity"
-                            })
-                            .color(color),
+                        ui.allocate_ui_with_layout(
+                            vec2(88., 36.),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_width(88.);
+                                badge(ui, a, "");
+                            },
                         );
                         if !known {
                             ui.colored_label(GOLD, "Offline")
                                 .on_hover_text("No matching enabled T3 instance");
+                        } else if let Some((left, window)) = quota {
+                            ui.label(
+                                RichText::new(if left <= 0. {
+                                    "No quota".to_owned()
+                                } else {
+                                    format!("{left:.0}% left")
+                                })
+                                .size(12.5)
+                                .color(level(left)),
+                            )
+                            .on_hover_text(format!(
+                                "Lowest provider limit: {window}. See Usage for reset times."
+                            ));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             remove = ui
-                                .add_enabled(rows(&order).len() > 1, Button::new("−"))
-                                .on_hover_text("Exclude from routing")
+                                .add_enabled(rows(&order).len() > 1, step_button("−"))
+                                .on_hover_text("Remove from priority. The account stays saved.")
+                                .on_disabled_hover_text("Keep at least one account in priority.")
                                 .clicked();
                             if ui
-                                .add_enabled(i + 1 < rows(&order).len(), Button::new("↓"))
+                                .add_enabled(i + 1 < rows(&order).len(), step_button("↓"))
+                                .on_hover_text("Move down")
                                 .clicked()
                             {
                                 mv = Some(i + 1)
                             }
-                            if ui.add_enabled(i > 0, Button::new("↑")).clicked() {
+                            if ui
+                                .add_enabled(i > 0, step_button("↑"))
+                                .on_hover_text("Move up")
+                                .clicked()
+                            {
                                 mv = Some(i - 1)
                             }
-                            let mut n = a["SoftTokenBudget"].as_u64().unwrap_or(0);
-                            if ui
-                                .add_sized(
-                                    [100., 28.],
-                                    DragValue::new(&mut n).speed(1000.).range(0..=50_000_000),
-                                )
-                                .changed()
-                            {
-                                a["SoftTokenBudget"] = if n == 0 { V::Null } else { json!(n) }
+                            let before = a["SoftTokenBudget"].as_u64().unwrap_or(0);
+                            let mut n = before;
+                            ui.add_sized(
+                                [90., 30.],
+                                DragValue::new(&mut n)
+                                    .speed(1000.)
+                                    .range(0..=50_000_000)
+                                    .custom_formatter(|n, _| {
+                                        if n < 1. {
+                                            "No budget".into()
+                                        } else {
+                                            grouped(n as i64)
+                                        }
+                                    })
+                                    .custom_parser(|text| {
+                                        let digits = text.replace([',', ' ', '_'], "");
+                                        if digits.eq_ignore_ascii_case("nobudget") {
+                                            return Some(0.);
+                                        }
+                                        digits.parse().ok()
+                                    }),
+                            )
+                            .on_hover_text(
+                                "Local token budget per mission. Drag or click to type. 0 means no budget, otherwise at least 1,000.",
+                            );
+                            if n != before {
+                                // The engine accepts null or at least 1,000 tokens.
+                                a["SoftTokenBudget"] = match n {
+                                    0 => V::Null,
+                                    n => json!(n.max(1000)),
+                                };
                             }
-                            small(ui, "Budget");
+                            let mut priority = json!(a["Priority"].as_str().unwrap_or("Medium"));
+                            let before = priority.clone();
+                            choose(
+                                ui,
+                                &format!("priority-{key}"),
+                                &mut priority,
+                                ["High", "Medium", "Low"],
+                                92.,
+                            );
+                            if priority != before {
+                                a["Priority"] = priority;
+                            }
                         });
                     });
-                },
-            );
-            if row.response.dnd_hover_payload::<usize>().is_some() {
-                ui.painter().hline(
-                    row.response.rect.x_range(),
-                    row.response.rect.bottom(),
-                    Stroke::new(2_f32, MINT),
-                );
+                })
+                .response;
+            if let Some(from) = row.dnd_hover_payload::<usize>()
+                && *from != i
+            {
+                // A row lands after the target when moving down and before it when moving up.
+                let y = if *from < i {
+                    row.rect.bottom() + 3.
+                } else {
+                    row.rect.top() - 3.
+                };
+                ui.painter()
+                    .hline(row.rect.x_range(), y, Stroke::new(2_f32, MINT));
             }
-            if let Some(j) = drag {
+            if let Some(j) = row.dnd_release_payload::<usize>() {
                 reorder(&mut self.b["AccountOrder"], *j, i)
             }
             if let Some(j) = mv {
@@ -524,412 +1034,951 @@ impl App {
             }
             if remove {
                 self.b["AccountOrder"].as_array_mut().unwrap().remove(i);
+                if self.b["ToolThinking"]["Account"] == *key {
+                    self.b
+                        .as_object_mut()
+                        .expect("valid bindings")
+                        .remove("ToolThinking");
+                }
             }
         }
-        for a in rows(&self.b["Accounts"].clone()) {
-            if !rows(&order).contains(&a["Alias"])
-                && ui
-                    .button(format!("+ Add {} to priority", s(&a["Label"])))
-                    .clicked()
-            {
-                self.b["AccountOrder"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(a["Alias"].clone());
-            }
+        self.available(ui, &order);
+    }
+
+    /// What happens when an account runs out, and where its tasks may go.
+    fn account_switching(&mut self, ui: &mut Ui) {
+        let fallback = !matches!(s(&self.b["Fallback"]), "" | "Off");
+        let effect = if fallback {
+            "When an account hits its limit, its task can move to the next account."
+        } else {
+            "When an account hits its limit, the task stops."
+        };
+        if master(ui, "Account switching", effect, fallback) {
+            self.toggle_fallback();
         }
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.switching_rows(ui, |ui, title, effect, on| {
+                row(ui, title, effect, |ui| toggle(ui, on, title))
+            });
+        });
+    }
+
+    fn toggle_fallback(&mut self) {
+        let on = !matches!(s(&self.b["Fallback"]), "" | "Off");
+        let last = s(&self.original.0["Fallback"]);
+        self.b["Fallback"] = json!(match last {
+            _ if on => "Off",
+            "" | "Off" => "Ask",
+            previous => previous,
+        });
+    }
+
+    /// The settings behind account switching, shown in Accounts and General.
+    fn switching_rows(&mut self, ui: &mut Ui, switch: impl Fn(&mut Ui, &str, &str, bool) -> bool) {
+        let first = rows(&self.b["Accounts"])
+            .iter()
+            .find(|a| a["Alias"] == self.b["AccountOrder"][0])
+            .map_or("", |a| provider(s(&a["Driver"])).0)
+            .to_owned();
+        let b = &mut self.b;
+        let fallback = !matches!(s(&b["Fallback"]), "" | "Off");
+        if fallback {
+            let ask = b["Fallback"] == "Ask";
+            let effect = if ask {
+                "You confirm before a task uses the next account."
+            } else {
+                "Tasks move to the next account without asking."
+            };
+            if switch(ui, "Ask before switching", effect, ask) {
+                b["Fallback"] = json!(if ask { "Automatic" } else { "Ask" });
+            }
+            ui.separator();
+        }
+        let on = router::availability::rerouting(b);
+        let effect = match (on, fallback) {
+            (true, true) => "Skip accounts that T3 reports as out of quota.",
+            (true, false) => "Stop before a task if its account is out of quota.",
+            _ => "Ignore reported quota. A limit that stops a run still counts.",
+        };
+        if switch(ui, "Quota rerouting", effect, on) {
+            b["QuotaRerouting"] = json!(!on);
+        }
+        ui.separator();
+        let on = b["AllowProviderChange"] == true;
+        let effect = if on {
+            "Tasks can move between ChatGPT, Antigravity, Claude and gateways.".to_owned()
+        } else if b["AccountRouting"] == "Custom" {
+            "A task stays with the provider of the first account in its list.".to_owned()
+        } else {
+            format!("Only {first} accounts are used, matching the first account in Accounts.")
+        };
+        if switch(ui, "Provider change", &effect, on) {
+            b["AllowProviderChange"] = json!(!on);
+        }
+    }
+
+    /// T3 accounts that are not in priority yet, or that have something new to import.
+    fn available(&mut self, ui: &mut Ui, order: &V) {
+        ui.add_space(6.);
         ui.horizontal(|ui| {
-            section(ui, "T3 account discovery");
-            if ui.button("Scan again").clicked() {
+            ui.label(RichText::new("Add accounts from T3").size(16.).strong());
+            if ui
+                .button("Scan again")
+                .on_hover_text("Read the latest T3 provider metadata.")
+                .clicked()
+            {
                 match providers::discover() {
                     Ok(p) => {
+                        self.info(format!("Found {} enabled T3 accounts", p.len()));
                         self.providers = p;
-                        self.info("Refreshed T3 instances")
                     }
                     Err(e) => self.error(e),
                 }
             }
         });
-        small(
-            ui,
-            format!(
-                "{} enabled instances detected. Imported accounts stay inactive until you add them to priority.",
-                self.providers.len()
-            ),
-        );
-        for p in self.providers.clone() {
-            if !rows(&self.b["Accounts"])
+        let mut shown = 0;
+        for mut p in self.providers.clone() {
+            let existing = rows(&self.b["Accounts"])
                 .iter()
-                .any(|a| a["Instance"] == p["Instance"] && a["Label"] == p["Label"])
+                .find(|a| a["Instance"] == p["Instance"]);
+            let active = existing.is_some_and(|a| rows(order).contains(&a["Alias"]));
+            let fresh = existing.map_or(0, |a| {
+                providers::listed_models(&p)
+                    .filter(|id| a["Models"].get(id).is_none())
+                    .count()
+            });
+            let renamed = existing.is_some_and(|a| a["Label"] != p["Label"]);
+            if active && fresh == 0 && !renamed {
+                continue;
+            }
+            shown += 1;
+            let listed = providers::listed_models(&p).count();
+            let template = providers::has_template(&self.b, &p);
+            let manual = existing.is_none() && !template && listed == 0;
+            let detail = if active && fresh > 0 {
+                format!("{fresh} new models listed in T3")
+            } else if active {
+                "Renamed in T3".into()
+            } else if manual {
+                "T3 lists no models for this account yet. Type one model ID from T3's model picker."
+                    .into()
+            } else if existing.is_some() {
+                "Saved earlier. Its models and overrides are kept.".into()
+            } else if template {
+                format!(
+                    "Uses the same models as your other {} accounts",
+                    provider(s(&p["Driver"])).0
+                )
+            } else {
+                format!("{listed} models ready. Adjust them later in Models.")
+            };
+            ui.push_id(s(&p["Instance"]).to_owned(), |ui| {
+                card()
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.strong(s(&p["Label"])).on_hover_text(s(&p["Instance"]));
+                            badge(ui, &p, s(&p["Label"]));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let typed = self
+                                    .manual_models
+                                    .get(s(&p["Instance"]))
+                                    .is_some_and(|v| !v.trim().is_empty());
+                                let add = ui
+                                    .add_enabled(
+                                        !manual || typed,
+                                        highlight(if active {
+                                            "Update"
+                                        } else {
+                                            "Add to priority"
+                                        }),
+                                    )
+                                    .on_disabled_hover_text("Type a model ID first.")
+                                    .clicked();
+                                if manual {
+                                    let text = self
+                                        .manual_models
+                                        .entry(s(&p["Instance"]).to_owned())
+                                        .or_default();
+                                    ui.add(input(text, "Model ID").desired_width(220.));
+                                    if add {
+                                        p["CustomModels"] = json!([text.trim()]);
+                                    }
+                                }
+                                if add {
+                                    match providers::add_priority(&mut self.b, &self.r, &p) {
+                                        Ok(()) => {
+                                            self.manual_models.remove(s(&p["Instance"]));
+                                            self.info(format!(
+                                                "{} {}. Save changes to use it for new tasks.",
+                                                if active { "Updated" } else { "Added" },
+                                                s(&p["Label"])
+                                            ));
+                                        }
+                                        Err(e) => self.error(e),
+                                    }
+                                }
+                            });
+                        });
+                        small(ui, detail);
+                    });
+            });
+        }
+        // Saved accounts that T3 no longer lists can still be returned to priority.
+        for a in rows(&self.b["Accounts"].clone()) {
+            if rows(order).contains(&a["Alias"])
+                || rows(&self.b["AccountOrder"]).contains(&a["Alias"])
+                || self
+                    .providers
+                    .iter()
+                    .any(|p| p["Instance"] == a["Instance"])
             {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}   /   {}", s(&p["Label"]), s(&p["Instance"])));
-                    if ui.button("Import or update").clicked() {
-                        match providers::import(&mut self.b, &p) {
-                            Ok(()) => self.info("Review model support and save defaults"),
-                            Err(e) => self.error(e),
-                        }
+                continue;
+            }
+            shown += 1;
+            card()
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.strong(s(&a["Label"])).on_hover_text(s(&a["Instance"]));
+                        ui.colored_label(GOLD, "Offline")
+                            .on_hover_text("No matching enabled T3 instance");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Add to priority").clicked() {
+                                self.b["AccountOrder"]
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .push(a["Alias"].clone());
+                            }
+                        });
+                    });
+                });
+        }
+        if shown == 0 {
+            small(
+                ui,
+                if self.providers.is_empty() {
+                    "No enabled T3 accounts found. Enable one in T3 Code under Settings, Providers."
+                        .to_owned()
+                } else {
+                    format!(
+                        "All {} enabled T3 accounts are in priority.",
+                        self.providers.len()
+                    )
+                },
+            );
+        }
+    }
+
+    fn profile_bar(&mut self, ui: &mut Ui) {
+        let tab = usize::from(self.page == MISSION);
+        let (kind, title, help) = (
+                profiles::Kind::Mission,
+                "Workflow",
+                if profiles::steps(&self.b).is_some() {
+                    "This script runs in the saved order for each new request."
+                } else { match profiles::style(&self.b, &self.r) {
+                    "Fast"=>"Small changes with fewer steps. Skips the initial inspection.",
+                    "Advanced"=>"Complex work with deeper inspection and verification.",
+                    "Debugging"=>"Investigate a problem, make a fix and check the result.",
+                    "Design"=>"Plan interfaces and reason through design and writing tasks.",
+                    _=>"Switching workflows rebuilds untouched plans. Edited or started tasks are kept.",
+                }},
+        );
+        let current = kind.active(&self.original.0).to_owned();
+        let dirty = self.b != self.original.0 || self.r != self.original.1;
+        let mut selected = current.clone();
+        let mut result = None;
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let locked = dirty || self.busy;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(title);
+                ui.add_enabled_ui(!locked, |ui| {
+                    combo(("profile", tab))
+                        .width(185.)
+                        .selected_text(&current)
+                        .show_ui(ui, |ui| {
+                            for name in kind.names(&self.original.0) {
+                                ui.selectable_value(&mut selected, name.clone(), name);
+                            }
+                        });
+                    self.profile_buttons(ui, tab, kind, &current, &mut result);
+                });
+            });
+            if let Some((_, rename)) = self.naming_profile.filter(|(t, _)| *t == tab && !locked) {
+                ui.horizontal_wrapped(|ui| {
+                    let name = ui.add(
+                        input(&mut self.new_profile[tab], "Name")
+                            .desired_width(185.)
+                            .char_limit(32),
+                    );
+                    let ready = !self.new_profile[tab].trim().is_empty();
+                    let enter = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if ui
+                        .add_enabled(ready, highlight(if rename { "Rename" } else { "Save copy" }))
+                        .clicked()
+                        || (ready && enter)
+                    {
+                        let name = &self.new_profile[tab];
+                        result = Some(if rename {
+                            kind.rename(&self.db, &self.original, name)
+                        } else {
+                            kind.create(&self.db, &self.original, name)
+                        });
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.naming_profile = None;
                     }
                 });
             }
+            if dirty {
+                small(ui, "Save or discard your edits before switching profiles.");
+            } else {
+                small(ui, help);
+            }
+        });
+        if selected != current {
+            result = Some(kind.switch_desktop(&self.db, &self.original, Some(&selected), &self.m));
+        }
+        match result {
+            Some(Ok(())) => {
+                self.new_profile[tab].clear();
+                self.removing_profile = None;
+                self.removing_profile = None;
+                self.naming_profile = None;
+                self.info(format!("{title} · {}", kind.active(&self.original.0)));
+            }
+            Some(Err(e)) => self.error(e),
+            None => {}
+        }
+        ui.add_space(6.);
+    }
+
+    /// New, Rename and Remove beside a profile picker.
+    fn profile_buttons(
+        &mut self,
+        ui: &mut Ui,
+        tab: usize,
+        kind: profiles::Kind,
+        current: &str,
+        result: &mut Option<Result<()>>,
+    ) {
+        if ui
+            .button("New")
+            .on_hover_text("Save a copy of this profile under a new name.")
+            .clicked()
+        {
+            self.naming_profile = Some((tab, false));
+            self.new_profile[tab].clear();
+            self.removing_profile = None;
+        }
+        if current == profiles::DEFAULT {
+            return;
+        }
+        if ui
+            .button("Rename")
+            .on_hover_text("Change this profile's name. Its settings stay the same.")
+            .clicked()
+        {
+            self.naming_profile = Some((tab, true));
+            self.new_profile[tab] = current.to_owned();
+            self.removing_profile = None;
+        }
+        if self.removing_profile.as_ref() == Some(&(tab, current.to_owned())) {
+            if ui
+                .add(Button::new(RichText::new("Confirm remove").color(RED)))
+                .clicked()
+            {
+                *result = Some(kind.switch_desktop(&self.db, &self.original, None, &self.m));
+            }
+            if ui.button("Keep").clicked() {
+                self.removing_profile = None;
+            }
+        } else if ui
+            .button("Remove")
+            .on_hover_text("Remove this profile and return to Default.")
+            .clicked()
+        {
+            self.removing_profile = Some((tab, current.to_owned()));
+            self.naming_profile = None;
         }
     }
+
     fn profiles(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.profile_tab, true, "By account");
-            ui.selectable_value(&mut self.profile_tab, false, "Profile defaults & rules");
-        });
-        if self.profile_tab {
-            self.account_profiles(ui);
+        self.thinking(ui);
+        ui.add_space(4.);
+        let on = self.b["ModelRouting"] != false;
+        let effect = if on {
+            "Each task gets a model and effort that suit it."
         } else {
-            self.defaults(ui);
+            "Every task uses its account's Build model and effort. Presets are off."
+        };
+        if master(ui, "Model routing", effect, on) {
+            self.b["ModelRouting"] = json!(!on);
         }
-        for p in rows(&self.r["Profiles"]) {
-            let name = s(&p["Name"]);
-            let missing = rows(&self.b["Accounts"])
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_enabled_ui(on, |ui| presets(ui, &mut self.b));
+        });
+        ui.add_space(4.);
+        segmented(ui, &mut self.model_view, &[
+            (ModelView::All, "All classes", "What every account runs for each task class."),
+            (ModelView::Custom, "Custom", "Your own account order, models and effort for each task class."),
+        ]);
+        ui.add_space(2.);
+        match self.model_view {
+            ModelView::All => self.all_classes(ui),
+            ModelView::Custom => self.custom(ui),
+        }
+        for (name, accounts) in engine::preset_table(&self.b, &self.r).unwrap_or_default() {
+            let missing = rows(&self.b["AccountOrder"])
                 .iter()
-                .filter(|a| {
-                    let (model, effort) = selection(a, p);
-                    rows(&self.b["AccountOrder"]).contains(&a["Alias"])
-                        && !rows(&a["Models"][model]).contains(&json!(effort))
-                })
-                .map(|a| s(&a["Alias"]))
+                .map(s)
+                .filter(|alias| !accounts.contains_key(*alias))
+                .map(|alias| self.label(alias))
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
                         GOLD,
-                        format!("{name} unavailable on {}", missing.join(", ")),
+                        format!("{name} has no model on {}", missing.join(", ")),
                     );
-                    if ui.small_button(format!("Edit {name}")).clicked() {
-                        self.selected_profile = name.to_owned();
-                        self.profile_tab = true;
+                    if ui.small_button(format!("Set {name}")).clicked() {
+                        self.selected_profile = name.clone();
+                        self.model_view = ModelView::Custom;
                     }
                 });
             }
         }
     }
 
-    fn account_profiles(&mut self, ui: &mut Ui) {
-        let profiles = rows(&self.r["Profiles"]);
-        if !profiles.iter().any(|p| p["Name"] == self.selected_profile) {
-            self.selected_profile = s(&profiles[0]["Name"]).to_owned();
-        }
-        ui.add_space(5.);
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                for p in profiles {
-                    let name = s(&p["Name"]);
-                    ui.selectable_value(&mut self.selected_profile, name.to_owned(), name);
-                }
-            });
-            let p = profiles
-                .iter()
-                .find(|p| p["Name"] == self.selected_profile)
-                .unwrap();
-            let name = s(&p["Name"]);
-            ui.add_space(3.);
-            small(
-                ui,
-                format!(
-                    "Defaults     ChatGPT  {}      /      Antigravity  {}      /      {} effort",
-                    s(&p["Codex"]),
-                    s(&p["Antigravity"]),
-                    s(&p["Effort"])
-                ),
-            );
-            ui.separator();
-            let order = self.b["AccountOrder"].clone();
-            let mut accounts = self.b["Accounts"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .collect::<Vec<_>>();
-            accounts.sort_by_key(|a| {
-                rows(&order)
-                    .iter()
-                    .position(|v| v == &a["Alias"])
-                    .unwrap_or(usize::MAX)
-            });
-            Grid::new(("account overrides", name))
-                .spacing([15., 13.])
-                .show(ui, |ui| {
-                    for header in ["Account", "Model", "Effort", "Source", ""] {
-                        small(ui, header);
-                    }
-                    ui.end_row();
-                    for account in accounts {
-                        let alias = s(&account["Alias"]).to_owned();
-                        let active = rows(&order).contains(&account["Alias"]);
-                        let custom = account["ProfileOverrides"][name].is_object();
-                        let (current_model, current_effort) = selection(account, p);
-                        let mut model = json!(current_model);
-                        let mut effort = json!(current_effort);
-                        ui.vertical(|ui| {
-                            ui.set_width(166.);
-                            ui.spacing_mut().item_spacing.y = 0.;
-                            ui.add(
-                                Label::new(RichText::new(s(&account["Label"])).strong()).truncate(),
-                            )
-                            .on_hover_text(s(&account["Label"]));
-                            small(
-                                ui,
-                                if active {
-                                    alias.clone()
-                                } else {
-                                    format!("{alias}   /   inactive")
-                                },
-                            );
-                        });
-                        let catalog = account["Models"].as_object().unwrap();
-                        if !catalog.contains_key(current_model) {
-                            model = json!("Choose model");
-                        }
-                        let before = model.clone();
-                        choose(
-                            ui,
-                            &format!("model-{alias}"),
-                            &mut model,
-                            catalog.keys(),
-                            190.,
-                        );
-                        let levels = rows(&account["Models"][s(&model)]);
-                        if model != before && !levels.contains(&effort) {
-                            effort = levels.first().cloned().unwrap_or_default();
-                        }
-                        let valid = levels.contains(&effort);
-                        if !valid {
-                            effort = json!("Choose effort");
-                        }
-                        ui.add_enabled_ui(!levels.is_empty(), |ui| {
-                            choose(
-                                ui,
-                                &format!("effort-{alias}"),
-                                &mut effort,
-                                levels.iter().map(s),
-                                115.,
-                            );
-                        });
-                        let valid = levels.contains(&effort);
-                        let changed = valid && (model != current_model || effort != current_effort);
-                        if !valid {
-                            ui.colored_label(GOLD, "Unavailable");
-                        } else if custom || changed {
-                            ui.colored_label(MINT, "Custom");
-                        } else {
-                            small(ui, "Default");
-                        }
-                        let click = ui
-                            .add_enabled(
-                                valid,
-                                Button::new(if custom { "Reset" } else { "Customize" }),
-                            )
-                            .on_hover_text(if custom {
-                                "Follow the shared profile again"
-                            } else {
-                                "Keep this pair even if the shared defaults change"
-                            })
-                            .clicked();
-                        if click && custom {
-                            engine::set_profile_override(account, name, None);
-                        } else if changed || click {
-                            engine::set_profile_override(
-                                account,
-                                name,
-                                Some((s(&model), s(&effort))),
-                            );
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-        small(
-            ui,
-            "Changing a model or effort creates a custom pair. Reset follows the shared profile again.",
-        );
-        small(
-            ui,
-            "Save defaults applies these choices to future dispatches. Explicit task overrides take priority.",
-        );
+    /// The chat AI, not the table, makes the first choice for each task.
+    fn suggested(&self) -> bool {
+        self.b["ModelRouting"] != false
+            && (self.b["ModelPreset"] == "Auto" || self.b["EffortPreset"] == "Auto")
     }
 
-    fn defaults(&mut self, ui: &mut Ui) {
-        let models = |driver: &str| {
-            rows(&self.b["Accounts"])
-                .iter()
-                .filter(|a| a["Driver"] == driver)
-                .flat_map(|a| a["Models"].as_object().unwrap().keys().cloned())
-                .collect::<BTreeSet<_>>()
+    /// The final model and effort of every account and class, after presets.
+    fn all_classes(&mut self, ui: &mut Ui) {
+        let table = match engine::preset_table(&self.b, &self.r) {
+            Ok(table) => table,
+            Err(e) => {
+                ui.colored_label(GOLD, format!("{e:#}"));
+                return;
+            }
         };
-        let codex = models("codex");
-        let gemini = models("antigravity");
+        let mut open = None;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            Grid::new("profiles").spacing([15., 13.]).show(ui, |ui| {
-                for t in ["Profile", "ChatGPT model", "Antigravity model", "Effort"] {
-                    small(ui, t)
+            let gap = 10.;
+            let name = 128.;
+            let cell = ((ui.available_width() - name) / table.len() as f32 - gap).max(84.);
+            let text = |ui: &mut Ui, text: RichText| {
+                ui.add(Label::new(text).truncate().selectable(false));
+            };
+            Grid::new("all classes").spacing([gap, 12.]).show(ui, |ui| {
+                small(ui, "Account");
+                for (class, _) in &table {
+                    small(ui, class);
                 }
                 ui.end_row();
-                for p in self.r["Profiles"].as_array_mut().unwrap() {
-                    let name = s(&p["Name"]).to_owned();
-                    ui.strong(&name);
-                    choose(ui, &format!("c{name}"), &mut p["Codex"], &codex, 160.);
-                    choose(
-                        ui,
-                        &format!("g{name}"),
-                        &mut p["Antigravity"],
-                        &gemini,
-                        180.,
-                    );
-                    choose(
-                        ui,
-                        &format!("e{name}"),
-                        &mut p["Effort"],
-                        [
-                            "low",
-                            "medium",
-                            "high",
-                            "xhigh",
-                            "max",
-                            "ultra",
-                            "persistent",
-                        ],
-                        107.,
-                    );
+                for alias in rows(&self.b["AccountOrder"]).iter().map(s) {
+                    ui.vertical(|ui| {
+                        ui.set_width(name);
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        text(ui, RichText::new(self.label(alias)).strong());
+                        let driver = rows(&self.b["Accounts"])
+                            .iter()
+                            .find(|a| a["Alias"] == alias)
+                            .map_or("", |a| match family(a) {
+                                "gateway" => "Gateway",
+                                _ => provider(s(&a["Driver"])).0,
+                            });
+                        text(ui, RichText::new(driver).size(12.).color(DIM));
+                    });
+                    for (class, accounts) in &table {
+                        let response = ui
+                            .vertical(|ui| {
+                                ui.set_width(cell);
+                                ui.spacing_mut().item_spacing.y = 1.;
+                                let Some(target) = accounts.get(alias) else {
+                                    text(ui, RichText::new("Not available").size(12.).color(GOLD));
+                                    return;
+                                };
+                                let color = |changed, usual| if changed { MINT } else { usual };
+                                let model = short_model(&target.model);
+                                text(ui, RichText::new(model).size(12.5).color(color(target.model_changed, TEXT)));
+                                text(ui, RichText::new(caption(&target.effort)).size(12.).color(color(target.effort_changed, DIM)));
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(accounts.get(alias).map_or_else(
+                                || format!("Choose a model for {class}"),
+                                |t| format!("{} · {}\nClick to change {class}", t.model, caption(&t.effort)),
+                            ));
+                        if response.clicked() {
+                            open = Some(class.clone());
+                        }
+                    }
                     ui.end_row();
                 }
             });
         });
-        section(ui, "Task rules");
-        let names = rows(&self.r["Profiles"])
+        small(
+            ui,
+            if self.b["ModelRouting"] == false {
+                "Model routing is off, so every class uses the Build model."
+            } else if self.suggested() {
+                "Chat AI reads this as a guide and can pick differently. Green shows what a preset changed."
+            } else {
+                "Green shows what a preset changed. Click a model to change it."
+            },
+        );
+        if let Some(class) = open {
+            self.selected_profile = class;
+            self.model_view = ModelView::Custom;
+        }
+    }
+
+    fn thinking(&mut self, ui: &mut Ui) {
+        let accounts: Vec<_> = rows(&self.b["Accounts"])
             .iter()
-            .map(|p| s(&p["Name"]).to_owned())
-            .collect::<Vec<_>>();
-        card().show(ui, |ui| {
+            .filter(|a| rows(&self.b["AccountOrder"]).contains(&a["Alias"]))
+            .cloned()
+            .collect();
+        let mut alias = s(&self.b["ToolThinking"]["Account"]).to_owned();
+        let shown = if alias.is_empty() { "Automatic".to_owned() } else { self.label(&alias) };
+        let frame = card()
+            .fill(Color32::from_rgb(33, 31, 50))
+            .stroke(Stroke::new(1.5_f32, VIOLET))
+            .inner_margin(Margin::symmetric(18, 14));
+        frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            eg::Grid::new("kinds").spacing([14., 12.]).show(ui, |ui| {
-                for (idx, rule) in self.r["RulesByKind"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let kind = s(&rule["Kind"]).to_owned();
-                    small(ui, &kind);
-                    choose(ui, &kind, &mut rule["Profile"], &names, 153.);
-                    if idx % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Tool thinking").size(17.).strong().color(Color32::WHITE));
+                pill(ui, "Separate thinking runs", VIOLET);
             });
-            ui.separator();
+            small(ui, "The account and model used when a task thinks in its own run. Planning still starts in your chat.");
             ui.horizontal_wrapped(|ui| {
-                for (key, label) in [
-                    ("AddInspection", "Inspect first"),
-                    ("AddVerification", "Verify changes"),
-                    ("AddRiskReview", "Review high risk"),
-                ] {
-                    toggle(ui, label, &mut self.r[key]);
-                }
-                let mut max = self.r["MaxTasks"].as_u64().unwrap_or(18);
-                ui.label("Max tasks");
-                if ui.add(DragValue::new(&mut max).range(1..=18)).changed() {
-                    self.r["MaxTasks"] = max.into();
+                combo("thinking-account")
+                    .width(190.)
+                    .selected_text(&shown)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut alias, String::new(), "Automatic");
+                        for account in &accounts {
+                            ui.selectable_value(&mut alias, s(&account["Alias"]).to_owned(), s(&account["Label"]));
+                        }
+                    })
+                    .response
+                    .on_hover_text("Choose an account from routing priority. Automatic uses ordinary Reason routing.");
+                if let Some(account) = accounts.iter().find(|a| a["Alias"] == alias) {
+                    let models = account["Models"].as_object().expect("validated account");
+                    let mut model = s(&self.b["ToolThinking"]["Model"]).to_owned();
+                    if self.b["ToolThinking"]["Account"] != alias || !models.contains_key(&model) {
+                        model = models.keys().next().cloned().unwrap_or_default();
+                    }
+                    combo("thinking-model")
+                        .width(230.)
+                        .selected_text(&model)
+                        .show_ui(ui, |ui| {
+                            for name in models.keys() {
+                                ui.selectable_value(&mut model, name.clone(), name);
+                            }
+                        })
+                        .response
+                        .on_hover_text("Model used for dedicated tool thinking. Compatible Reason effort is used when available.");
+                    self.b["ToolThinking"] = json!({"Account":alias,"Model":model});
+                } else if alias.is_empty() {
+                    self.b.as_object_mut().expect("valid bindings").remove("ToolThinking");
                 }
             });
         });
     }
 
-    fn mission(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Workspace");
-            ComboBox::from_id_salt("ws")
-                .selected_text(if self.ws.is_empty() {
-                    "Default"
-                } else {
-                    &self.ws
-                })
-                .width(320.)
-                .show_ui(ui, |ui| {
-                    for w in &self.workspaces {
-                        ui.selectable_value(
-                            &mut self.ws,
-                            w.clone(),
-                            if w.is_empty() { "Default" } else { w.as_str() },
-                        );
-                    }
+    fn script_editor(&mut self, ui: &mut Ui) {
+        let name = profiles::Kind::Mission.active(&self.b).to_owned();
+        if profiles::steps(&self.b).is_none() {
+            let script = workflow_script(&self.b, &self.r);
+            let steps = rows(&script).iter().map(|t| s(&t["Kind"])).collect::<Vec<_>>().join(" → ");
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let edit = row(ui, "Steps", &steps, |ui| {
+                    ui.button("Edit the prompts")
+                        .on_hover_text("Show these steps and their prompts as an editable script. Save changes to use it.")
+                        .clicked()
                 });
-            if ui.button("Open").clicked() {
-                match Store::new(&self.db.root, &self.ws) {
-                    Ok(db) => {
-                        self.db = db;
-                        self.editor = None;
-                        self.threads.clear();
-                        self.refresh(true)
-                    }
-                    Err(e) => self.error(e),
+                if edit {
+                    self.b["MissionProfiles"][&name]["steps"] = script.clone();
                 }
+            });
+            return;
+        }
+        let order = self.b["AccountOrder"].clone();
+        let accounts = self.b["Accounts"].clone();
+        let steps = &mut self.b["MissionProfiles"][&name]["steps"];
+        if !steps.is_array() {
+            ui.colored_label(GOLD, "Invalid script.");
+            if ui.button("Reset script").clicked() {
+                self.b["MissionProfiles"][&name]["steps"] = profiles::starter_script();
             }
-            if ui.button("Rescan").clicked() {
-                self.refresh(true)
+            return;
+        }
+        let count = rows(steps).len();
+        let mut move_to = None;
+        let mut remove = None;
+        let mut use_rules = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Ordered script · {count} steps"));
+            if ui
+                .add_enabled(count < 18, Button::new("+ Add step"))
+                .clicked()
+            {
+                steps
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"Goal":"","Kind":"Change","Profile":"Build"}));
+            }
+            if ui
+                .button("Use workflow rules")
+                .on_hover_text("Remove this script when you save. Discard edits to undo.")
+                .clicked()
+            {
+                use_rules = true;
             }
         });
-        let enabled = self.ws == self.db.key && !self.busy;
-        if self.busy && ui.button("Stop after current task").clicked() {
+        let count = rows(steps).len();
+        small(
+            ui,
+            "Each step receives the original prompt and earlier results. Choose a class or pin an account and model.",
+        );
+        for (i, step) in steps.as_array_mut().unwrap().iter_mut().enumerate() {
+            ui.push_id(("script", i), |ui| {
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(MINT, format!("{:02}", i + 1));
+                        choose(
+                            ui,
+                            "kind",
+                            &mut step["Kind"],
+                            rows(&self.r["RulesByKind"]).iter().map(|k| s(&k["Kind"])),
+                            110.,
+                        );
+                        ui.label("Class");
+                        choose(
+                            ui,
+                            "class",
+                            &mut step["Profile"],
+                            rows(&self.r["Profiles"]).iter().map(|p| s(&p["Name"])),
+                            115.,
+                        );
+                        if ui.add_enabled(i > 0, Button::new("↑")).clicked() {
+                            move_to = Some((i, i - 1));
+                        }
+                        if ui.add_enabled(i + 1 < count, Button::new("↓")).clicked() {
+                            move_to = Some((i, i + 1));
+                        }
+                        if ui.add_enabled(count > 1, Button::new("Remove")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    let mut goal = s(&step["Goal"]).to_owned();
+                    if ui
+                        .add(
+                            TextEdit::multiline(&mut goal)
+                                .hint_text("What should this step do?")
+                                .margin(Margin::symmetric(9, 7))
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(2),
+                        )
+                        .changed()
+                    {
+                        step["Goal"] = json!(goal);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Account");
+                        let mut pin = step["Pin"].clone();
+                        if optional_choice(ui, "pin", &mut pin, rows(&order).iter().map(s), 132.) {
+                            step["Pin"] = pin;
+                            step["Model"] = json!("");
+                            step["Effort"] = json!("");
+                        }
+                        if let Some(account) =
+                            rows(&accounts).iter().find(|a| a["Alias"] == step["Pin"])
+                        {
+                            let models = account["Models"].as_object().unwrap();
+                            let mut model = step["Model"].clone();
+                            ui.label("Model");
+                            if optional_choice(ui, "model", &mut model, models.keys(), 160.) {
+                                step["Model"] = model;
+                                step["Effort"] = json!("");
+                            }
+                            if let Some(levels) = models.get(s(&step["Model"])) {
+                                ui.label("Effort");
+                                let mut effort = step["Effort"].clone();
+                                if optional_choice(
+                                    ui,
+                                    "effort",
+                                    &mut effort,
+                                    rows(levels).iter().map(s),
+                                    95.,
+                                ) {
+                                    step["Effort"] = effort;
+                                }
+                            }
+                        } else {
+                            small(ui, "Auto uses the model class and account priority.");
+                        }
+                    });
+                })
+            });
+        }
+        if let Some((from, to)) = move_to {
+            reorder(steps, from, to);
+        }
+        if use_rules {
+            self.b["MissionProfiles"][&name]
+                .as_object_mut()
+                .unwrap()
+                .remove("steps");
+        } else if let Some(i) = remove {
+            steps.as_array_mut().unwrap().remove(i);
+        }
+    }
+
+    /// The commands a prompt runs through in Mission mode.
+    fn mission(&mut self, ui: &mut Ui) {
+        let mode = self.b["RoutingMode"].as_str().unwrap_or("Mission").to_owned();
+        let on = mode == "Mission";
+        let effect = if !on {
+            format!("Not used in {mode} mode. Turn on to run each prompt through these steps.")
+        } else if self.b["AutoRoute"] == true {
+            "Each new prompt runs through the steps below.".into()
+        } else {
+            "Used when you ask for the router. Automatic routing is off in General.".into()
+        };
+        if master(ui, "Mission workflow", &effect, on) {
+            let previous = self.original.0["RoutingMode"].as_str().unwrap_or("Mission");
+            self.b["RoutingMode"] = json!(match previous {
+                _ if !on => "Mission",
+                "Mission" => "Auto",
+                previous => previous,
+            });
+        }
+        self.profile_bar(ui);
+        self.script_editor(ui);
+    }
+
+    /// The latest request, its progress and everything that edits or runs it.
+    fn request(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Current request").size(16.).strong());
+        ui.add_space(5.);
+        if self.m.is_null() {
+            small(
+                ui,
+                "Send a prompt in T3 Code with Router on. It appears here with its steps when the router creates a plan.",
+            );
+            return;
+        }
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ScrollArea::vertical().max_height(120.).show(ui, |ui| {
+                ui.add(Label::new(s(&self.m["Objective"])).wrap().selectable(true));
+            });
+        });
+        let profile = self.view["missionProfile"].as_str().unwrap_or("Default");
+        let mode = self.view["routingMode"].as_str().unwrap_or("Mission");
+        let mut facts = vec![if mode == "Mission" {
+            format!("Mission · {profile}")
+        } else {
+            format!("Routing · {mode}")
+        }];
+        facts.extend(local_time(s(&self.view["plannedAt"]), "%b %-d, %-I:%M %p"));
+        if self.view["modelRouting"] == false {
+            facts.push("Model routing off".into());
+        }
+        small(ui, facts.join("   ·   "));
+        if mode == "Mission" && profile != profiles::Kind::Mission.active(&self.original.0) {
+            ui.colored_label(
+                GOLD,
+                "Current tasks kept. The workflow selected in Mission applies to new requests.",
+            );
+        }
+        if self.busy
+            && ui
+                .button("Stop after current task")
+                .on_hover_text("Let the current run finish before stopping.")
+                .clicked()
+        {
             self.stop.store(true, Ordering::Relaxed);
             self.info("Stopping after this task");
         }
-        ui.add_enabled_ui(enabled,|ui|{
-        card().show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            ui.add(TextEdit::multiline(&mut self.goal).hint_text("What should T3 work on?").desired_width(f32::INFINITY).desired_rows(2));
-            ui.add(TextEdit::singleline(&mut self.notes).hint_text("Shared notes and constraints").desired_width(f32::INFINITY));
-            ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(!self.goal.trim().is_empty(),highlight("Plan offline")).clicked(){
-                    if self.m.is_null(){self.start("plan".into())}else{self.confirm=Some("plan".into())}
-                }
-                if ui.button("Save notes").clicked(){self.apply("router_policy",json!({"notes":self.notes}));}
-                if ui.button("Dry run").clicked(){match router::cli::dry(&self.db,true,None){Ok(v)=>self.preview=Some(serde_json::to_string_pretty(&v).unwrap()),Err(e)=>self.error(e)}}
-            });
+        ui.add_enabled_ui(!self.busy, |ui| {
+            let tools = eg::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                ui.id().with("request_tools"),
+                false,
+            );
+            self.steps(ui, tools.is_open());
+            ui.add_space(10.);
+            tools
+                .show_header(ui, |ui| {
+                    ui.strong("Edit, preview and run").on_hover_text(
+                        "Add or reorder steps, preview the plan, change its policy or run it in a T3 thread.",
+                    );
+                })
+                .body(|ui| self.request_tools(ui));
         });
-        if self.m.is_null(){return}
-        let tasks=self.view["tasks"].clone();
-        let n=rows(&tasks).len();
-        let done=rows(&tasks).iter().filter(|t|matches!(s(&t["state"]),"Done"|"Skipped")).count();
-        section(ui,&format!("Task progress     {done} / {n}"));
-        ui.add(ProgressBar::new(done as f32/n.max(1) as f32).fill(MINT).desired_height(5.));
-        for (i,t) in rows(&tasks).iter().enumerate(){
-            let p=&t["primary"];let target=&p["delegateTarget"];
-            let effort=target["options"].as_object().and_then(|v|v.values().next()).map(s).unwrap_or("");
-            card().inner_margin(10).show(ui,|ui|{
+    }
+
+    fn steps(&mut self, ui: &mut Ui, editing: bool) {
+        let tasks = self.view["tasks"].clone();
+        let n = rows(&tasks).len();
+        let done = rows(&tasks)
+            .iter()
+            .filter(|t| matches!(s(&t["state"]), "Done" | "Skipped"))
+            .count();
+        section(ui, &format!("Progress     {done} / {n}"));
+        ui.add(
+            ProgressBar::new(done as f32 / n.max(1) as f32)
+                .fill(MINT)
+                .desired_height(5.),
+        )
+        .on_hover_text("Finished and skipped steps as a share of the request.");
+        for (i, t) in rows(&tasks).iter().enumerate() {
+            let p = &t["primary"];
+            let target = &p["delegateTarget"];
+            let effort = target["options"]
+                .as_object()
+                .and_then(|v| v.values().next())
+                .map(s)
+                .unwrap_or("default");
+            let finished = matches!(s(&t["state"]), "Done" | "Skipped");
+            card().inner_margin(10).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui|{
-                    ui.colored_label(if t["state"]=="Review"{GOLD}else{MINT},format!("{:02}   {}   /   {}",i+1,s(&t["kind"]),s(&t["state"])));
-                    if p.is_object(){small(ui,format!("{}   ·   {}   ·   {}   ·   ~{} tokens",s(&p["account"]),s(&target["model"]),effort,p["estimatedTokens"]))}else{ui.colored_label(GOLD,"No compatible account");}
-                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                        if ui.button("Edit").clicked(){self.editor=Some(t.clone())}
-                        for (label,to) in [("↓",i+2),("↑",i)]{if ui.add_enabled(to>0&&to<=n,Button::new(label)).clicked(){self.apply("router_task_edit",json!({"action":"move","step":i+1,"toStep":to}));}}
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{:02}", i + 1))
+                            .monospace()
+                            .color(DIM),
+                    );
+                    ui.strong(s(&t["kind"]));
+                    pill(ui, s(&t["state"]), state_color(s(&t["state"])));
+                    if editing {
+                        if let Some(n) = t["estimatedAtCompletion"]
+                            .as_i64()
+                            .filter(|_| t["state"] != "Ready")
+                        {
+                            let reported = t["reportedTokens"]
+                                .as_i64()
+                                .map(|v| format!("   ·   {} reported", grouped(v)))
+                                .unwrap_or_default();
+                            small(ui, format!("~{} estimated{reported}", grouped(n)));
+                        } else if let Some(n) = p["estimatedTokens"].as_i64() {
+                            small(ui, format!("~{} tokens", grouped(n)));
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if (editing || !finished)
+                            && ui
+                                .button("Edit")
+                                .on_hover_text(
+                                    "Edit this task’s goal, classification, or routing assignment.",
+                                )
+                                .clicked()
+                        {
+                            self.editor = Some(t.clone());
+                        }
+                        if !editing {
+                            return;
+                        }
+                        for (label, to, hint) in [("↓", i + 2, "Move down"), ("↑", i, "Move up")] {
+                            if ui
+                                .add_enabled(to > 0 && to <= n, Button::new(label))
+                                .on_hover_text(hint)
+                                .clicked()
+                            {
+                                self.apply(
+                                    "router_task_edit",
+                                    json!({"action":"move","step":i+1,"toStep":to}),
+                                );
+                            }
+                        }
                     });
                 });
                 ui.label(s(&t["goal"]));
-                if !s(&t["handoff"]).is_empty(){small(ui,s(&t["handoff"]))}
-                if !s(&t["receipt"]).is_empty(){small(ui,s(&t["receipt"]))}
+                if t["ranOn"].is_object() {
+                    small(ui, format!("Ran on {}", self.ran_on(&t["ranOn"])));
+                } else if !finished && p.is_null() {
+                    ui.colored_label(
+                        GOLD,
+                        "No compatible account. Check priority, limits and Models.",
+                    );
+                } else if !finished {
+                    small(
+                        ui,
+                        format!(
+                            "{} · {} · {effort}",
+                            self.label(s(&p["account"])),
+                            s(&target["model"])
+                        ),
+                    );
+                }
+                let chosen = &t["aiRoute"];
+                if chosen.is_object() {
+                    small(
+                        ui,
+                        format!("Why: {}", s(&t["reason"]).trim_start_matches("AI / ")),
+                    );
+                    if !finished && p.is_object() && chosen["account"] != p["account"] {
+                        ui.colored_label(GOLD, format!("Rerouted from {}", self.ran_on(chosen)));
+                    }
+                }
+                result(ui, i, t);
             });
         }
-        ui.horizontal(|ui|{ui.add(TextEdit::singleline(&mut self.add).desired_width(400.).hint_text("New task goal"));if ui.button("+ Add task").clicked(){self.apply("router_task_edit",json!({"action":"add","goal":self.add}));if self.ok{self.add.clear()}}});
-        ui.collapsing("Mission policy",|ui|{
-            ui.label(format!("{}    /    {}",rows(&self.m["Order"]).iter().map(s).collect::<Vec<_>>().join(" → "),s(&self.m["Fallback"])));
+    }
+
+    fn ran_on(&self, v: &V) -> String {
+        format!(
+            "{} · {} · {}",
+            self.label(s(&v["account"])),
+            s(&v["model"]),
+            s(&v["effort"])
+        )
+    }
+
+    fn request_tools(&mut self, ui: &mut Ui) {
+            ui.collapsing("Estimates and routing preview",|ui|{
+        let analysis=&self.view["projectAnalysis"];
+        if analysis.is_object(){
+            small(ui,format!("{} project files{}   ·   {} reported samples",analysis["files"],if analysis["partial"]==true{" (partial scan)"}else{""},analysis["reportedSamples"]));
+        }
+        for b in rows(&self.view["accountBudgets"]).iter().filter(|b|b["pendingTasks"].as_u64().unwrap_or(0)>0) {
+            let percent=b["averageTaskPercent"].as_f64().map(|n|format!("{n:.2}% of local budget per task")).unwrap_or_else(||"limit % unavailable".into());
+            small(ui,format!("{}   ·   ~{} tokens remaining work   ·   ~{} per task   ·   {percent}",self.label(s(&b["account"])),grouped(b["pendingTokens"].as_i64().unwrap_or(0)),grouped(b["averageTaskTokens"].as_i64().unwrap_or(0))));
+        }
+            if ui.button("Dry run").on_hover_text("Preview assignments without running tasks.").clicked(){match router::cli::dry(&self.db,true,None){Ok(v)=>self.preview=Some(serde_json::to_string_pretty(&v).unwrap()),Err(e)=>self.error(e)}}
+            });
+        if self.view["routingMode"]!="Prompt" {ui.horizontal(|ui|{ui.add(input(&mut self.add,"New task goal").desired_width(400.));if ui.add_enabled(!self.add.trim().is_empty(),Button::new("+ Add task")).on_hover_text("Append a new step to this request.").on_disabled_hover_text("Describe the task first.").clicked(){self.apply("router_task_edit",json!({"action":"add","goal":self.add}));if self.ok{self.add.clear()}}});
+        }
+        ui.collapsing("Request policy",|ui|{
+            ui.label(format!("{}   ·   Fallback: {}",rows(&self.m["Order"]).iter().map(|a|self.label(s(a))).collect::<Vec<_>>().join(" → "),s(&self.m["Fallback"])));
             ui.horizontal_wrapped(|ui|{
-                if ui.button("Use saved defaults").clicked(){let b=&self.original.0;self.apply("router_policy",json!({"order":b["AccountOrder"],"fallback":b["Fallback"],"allowProviderChange":b["AllowProviderChange"],"autoRoute":b["AutoRoute"],"autoExecute":b["AutoExecute"]}));}
-                if ui.button("Clear limits").clicked(){self.apply("router_policy",json!({"clearLimited":true}));}
-                if ui.button("Reset estimates").clicked(){self.apply("router_policy",json!({"resetTokens":true}));}
+                if ui.button("Use saved defaults").on_hover_text("Copy the current account and routing defaults into this request.").clicked(){let b=&self.original.0;self.apply("router_policy",json!({"order":b["AccountOrder"],"fallback":b["Fallback"],"allowProviderChange":b["AllowProviderChange"],"autoRoute":b["AutoRoute"],"autoExecute":b["AutoExecute"]}));}
+                if ui.button("Clear limits").on_hover_text("Clear this request’s manual limits and its shared automatic limit records. T3 can report exhausted accounts again.").clicked(){self.apply("router_policy",json!({"clearLimited":true}));}
+                if ui.button("Reset estimates").on_hover_text("Clear the request’s recorded token totals.").clicked(){self.apply("router_policy",json!({"resetTokens":true}));}
             });
         });
         if self.db.key.is_empty(){
-            section(ui,"Live T3 thread");
+            ui.collapsing("Live T3 thread",|ui|{
             ui.horizontal_wrapped(|ui|{
-                if ui.button("Find idle threads").clicked(){self.start("threads".into());}
+                if ui.button("Find idle threads").on_hover_text("Find T3 threads available for mission planning or execution.").clicked(){self.start("threads".into());}
                 small(ui,if s(&self.m["ThreadId"]).is_empty(){"No thread attached"}else{s(&self.m["ThreadId"])});
             });
             for t in self.threads.clone(){
@@ -937,18 +1986,24 @@ impl App {
             }
             ui.add_enabled_ui(!s(&self.m["ThreadId"]).is_empty(),|ui|{ui.horizontal(|ui|{
                 for (title,action) in [("Suggest plan","suggest-plan"),("Run next","step"),("Run all","run")]{
+                    if action == "suggest-plan" && self.original.0["AiRouting"] != true && self.original.0["ModelPreset"] != "Auto" && (self.view["routingMode"] != "Mission" || self.view["scripted"] == true || self.view["aiRouting"] == true) {continue;}
                     if ui.button(title).clicked(){self.confirm=Some(action.into())}
                 }
             });});
+            });
         }else{small(ui,"This workspace runs through T3 Chat. Live CLI controls use the default project's attached thread.");}
-    });
     }
+
     fn usage(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!self.reading, highlight("Refresh usage"))
+                .on_hover_text(
+                    "Reload local samples and request quota for accounts that permit it.",
+                )
                 .clicked()
             {
+                self.refresh(true);
                 self.fetch(true);
             }
             if self.reading {
@@ -956,104 +2011,370 @@ impl App {
             }
             small(
                 ui,
-                "Uses T3 samples and the Antigravity quota command for accounts with usage access.",
+                "Limits come from T3 and can be a few minutes old.",
             );
         });
-        small(
-            ui,
-            format!(
-                "Mission estimates    /    {}",
-                if self.db.key.is_empty() {
-                    "Default"
-                } else {
-                    &self.db.key
-                }
-            ),
+        let mut accounts = rows(&self.original.0["Accounts"]).to_vec();
+        accounts.extend(
+            self.usage_accounts
+                .iter()
+                .filter(|provider| {
+                    !rows(&self.original.0["Accounts"])
+                        .iter()
+                        .any(|a| a["Instance"] == provider["Instance"])
+                })
+                .cloned(),
         );
-        for a in rows(&self.original.0["Accounts"]) {
+        accounts.sort_by_key(|a| (match s(&a["Driver"]) {"codex"=>0,"antigravity"=>1,"claudeAgent"=>2,_=>3},s(&a["Label"]).to_lowercase()));
+        ui.add_space(4.);
+        let mut group = "";
+        let mut retry = false;
+        for a in &accounts {
+            let driver = s(&a["Driver"]);
+            let title = match driver {
+                "codex" => "ChatGPT",
+                "antigravity" => "Antigravity",
+                "claudeAgent" => "Claude",
+                _ => "Other accounts",
+            };
+            if group != title {
+                group = title;
+                section(ui, title);
+            }
+            let metadata = self
+                .usage_accounts
+                .iter()
+                .find(|p| p["Instance"] == a["Instance"]);
             let key = s(&a["Alias"]);
             let used = self.m["SessionTokens"][key].as_u64().unwrap_or(0);
             let budget = a["SoftTokenBudget"].as_u64().unwrap_or(0);
+            let allowed =
+                metadata.is_some_and(|p| p["Enabled"] == true && p["Usage"] == true);
+            let report = self
+                .usage
+                .get(s(&a["Instance"]))
+                .filter(|_| allowed);
+            // The reading on screen decides. A saved record fills in without one.
+            let limited = report.and_then(Usage::lowest).map_or_else(
+                || self.limited.iter().any(|alias| alias == key),
+                |(left, _)| left <= 0.,
+            );
+            // Set aside for the current request, by hand or by a run that stopped.
+            let set_aside = !limited
+                && rows(&self.m["Limited"]).contains(&a["Alias"])
+                && !rows(&self.m["QuotaLimited"]).contains(&a["Alias"]);
+            card().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.strong(s(&a["Label"])).on_hover_text(s(&a["Instance"]));
+                    if limited {
+                        pill(ui, "Limit reached", GOLD).on_hover_text(
+                            "The router skips this account until the limit resets.",
+                        );
+                    }
+                    if set_aside {
+                        pill(ui, "Skipped in current request", DIM).on_hover_text(
+                            "The current request stopped using this account. New limits are not recorded.",
+                        );
+                        if ui.small_button("Use again").clicked() {
+                            retry = true;
+                        }
+                    }
+                    if !key.is_empty() && !rows(&self.original.0["AccountOrder"]).contains(&a["Alias"])
+                        || key.is_empty()
+                    {
+                        small(ui, "Not in priority");
+                    }
+                    if report.is_none_or(|u| u.quota.is_empty()) {
+                        small(
+                            ui,
+                            match metadata {
+                                None => "Not found in T3",
+                                Some(p) if p["Enabled"] != true => "Disabled in T3",
+                                Some(p) if p["Usage"] != true => "Usage access is off in T3",
+                                _ if self.reading => "Checking…",
+                                _ => "No limits reported",
+                            },
+                        );
+                    }
+                });
+                for q in report.map(|u| u.quota.as_slice()).unwrap_or_default() {
+                    let Ok(left) = q.percentage.trim_end_matches('%').parse::<f32>() else {
+                        continue;
+                    };
+                    let left = left.clamp(0., 100.);
+                    let color = level(left);
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} {}", q.name, q.window).trim());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{left:.0}% left"))
+                                    .strong()
+                                    .color(if left <= 25. { color } else { TEXT }),
+                            );
+                            let reset = local_time(&q.reset, "%a %-I:%M %p")
+                                .unwrap_or_else(|| q.reset.clone());
+                            if !reset.is_empty() {
+                                small(ui, format!("Resets {reset}"));
+                            }
+                        });
+                    });
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
+                    ui.painter().rect_filled(rect, 3, LINE);
+                    if left > 0. {
+                        let width = (rect.width() * left / 100.).max(6.);
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(rect.min, vec2(width, rect.height())),
+                            3,
+                            color,
+                        );
+                    }
+                    response.on_hover_text(format!("{} remaining", q.percentage));
+                }
+                let samples = report.filter(|u| u.samples > 0);
+                let pending = rows(&self.view["accountBudgets"]).iter().find(|b| {
+                    b["account"] == key && b["pendingTasks"].as_u64().unwrap_or(0) > 0
+                });
+                if budget == 0 && used == 0 && samples.is_none() && pending.is_none() {
+                    return;
+                }
+                ui.push_id(("usage", s(&a["Instance"])), |ui| {
+                    ui.collapsing(RichText::new("Token details").size(12.5).color(DIM), |ui| {
+                        if budget > 0 {
+                            small(
+                                ui,
+                                format!(
+                                    "Mission: {} of {} budgeted tokens used",
+                                    grouped(used as i64),
+                                    grouped(budget as i64)
+                                ),
+                            );
+                            ui.add(
+                                ProgressBar::new((used as f32 / budget as f32).min(1.))
+                                    .fill(MINT)
+                                    .desired_height(6.),
+                            );
+                        } else if used > 0 {
+                            small(
+                                ui,
+                                format!(
+                                    "Mission: {} tokens recorded, including estimates. No local budget.",
+                                    grouped(used as i64)
+                                ),
+                            );
+                        }
+                        if let Some(b) = pending {
+                            let count = |k: &str| grouped(b[k].as_i64().unwrap_or(0));
+                            let share = b["pendingPercent"]
+                                .as_f64()
+                                .map(|n| format!(" ({n:.1}% of local budget)"))
+                                .unwrap_or_default();
+                            small(
+                                ui,
+                                format!(
+                                    "Ready: {} tasks, about {} tokens in total{share}, {} per task",
+                                    count("pendingTasks"),
+                                    count("pendingTokens"),
+                                    count("averageTaskTokens")
+                                ),
+                            );
+                        }
+                        if let Some(u) = samples {
+                            small(
+                                ui,
+                                format!(
+                                    "T3 samples: {} input, {} output tokens over {} runs. Latest {}",
+                                    grouped(u.input as i64),
+                                    grouped(u.output as i64),
+                                    grouped(u.samples as i64),
+                                    local_time(&u.when, "%b %-d, %-I:%M %p")
+                                        .unwrap_or_else(|| u.when.clone())
+                                ),
+                            );
+                        }
+                    });
+                });
+            });
+        }
+        if retry {
+            self.apply("router_policy", json!({"clearLimited":true}));
+        }
+        let tasks = rows(&self.view["tasks"]);
+        if !tasks.is_empty() {
+            let done = tasks
+                .iter()
+                .filter(|t| matches!(s(&t["state"]), "Done" | "Skipped"))
+                .count();
+            section(ui, "Current request");
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(s(&a["Label"]));
-                    if rows(&self.m["Limited"]).contains(&a["Alias"]) {
-                        ui.colored_label(GOLD, "Limit reached");
-                    }
-                    ui.colored_label(MINT, format!("{used} estimated tokens"));
-                    small(
-                        ui,
-                        if budget == 0 {
-                            "No local cap".into()
-                        } else {
-                            format!("Budget {budget}")
-                        },
+                ui.horizontal(|ui| {
+                    ui.strong(
+                        self.view["missionProfile"]
+                            .as_str()
+                            .unwrap_or(s(&self.view["routingMode"])),
                     );
-                });
-                if budget > 0 {
-                    ui.add(
-                        ProgressBar::new(used as f32 / budget as f32)
-                            .fill(MINT)
-                            .desired_height(6.),
-                    );
-                }
-                let u = self.usage.get(s(&a["Instance"]));
-                if let Some(u) = u {
-                    if u.sampled > 0 {
-                        small(
-                            ui,
-                            format!(
-                                "T3 samples    {} input + output tokens    /    last sample {}",
-                                u.sampled, u.when
-                            ),
-                        );
-                    }
-                    if !u.quota.is_empty() {
-                        small(
-                            ui,
-                            format!("Provider reported at {}    /    reset times in UTC", u.when),
-                        );
-                        for line in &u.quota {
-                            ui.label(line);
+                    small(ui, format!("{done} of {} steps finished", tasks.len()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button("Open request")
+                            .on_hover_text("Open the request and its steps in History")
+                            .clicked()
+                        {
+                            self.page = HISTORY;
+                            self.requests = self.db.requests();
                         }
-                        return;
-                    }
-                }
-                small(ui, "Provider quota unavailable");
+                    });
+                });
+                ui.add(
+                    ProgressBar::new(done as f32 / tasks.len() as f32)
+                        .fill(MINT)
+                        .desired_height(6.),
+                );
             });
         }
     }
-    fn history(&self, ui: &mut Ui) {
+    fn history(&mut self, ui: &mut Ui) {
+        self.request(ui);
+        ui.add_space(8.);
+        self.past_requests(ui);
+        ui.add_space(8.);
+        section(ui, "Results and account switches");
+        self.results(ui);
+    }
+
+    fn past_requests(&self, ui: &mut Ui) {
+        section(ui, "Past requests");
+        if self.requests.is_empty() {
+            small(
+                ui,
+                "When you send another prompt, the one above moves here with its results.",
+            );
+            return;
+        }
         small(
             ui,
-            "Last 500 recorded outcomes across workspaces. Only Rust router events appear here.",
+            "Your last 50 prompts and the latest request in each other project. Stored only on this PC.",
         );
+        for (i, v) in self.requests.iter().enumerate() {
+            let tasks = rows(&v["tasks"]);
+            let count = |state: &str| tasks.iter().filter(|t| t["state"] == state).count();
+            let done = count("Done") + count("Skipped");
+            let (status, color) = if count("Review") > 0 {
+                ("Needs review".to_owned(), GOLD)
+            } else if done == tasks.len() {
+                ("Finished".to_owned(), MINT)
+            } else if done == 0 {
+                ("Not run".to_owned(), DIM)
+            } else {
+                (format!("{done} of {} steps", tasks.len()), VIOLET)
+            };
+            card().inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    pill(ui, &status, color);
+                    small(ui, s(&v["mode"]));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        small(
+                            ui,
+                            local_time(s(&v["at"]), "%b %-d, %-I:%M %p").unwrap_or_default(),
+                        );
+                        ui.add(
+                            Label::new(RichText::new(project(v)).color(DIM).size(12.)).truncate(),
+                        );
+                    });
+                });
+                let objective = s(&v["objective"]);
+                let first = objective.lines().find(|l| !l.trim().is_empty());
+                ui.add(Label::new(first.unwrap_or_default()).truncate());
+                ui.push_id(("request", s(&v["at"]), i), |ui| {
+                    let title = RichText::new("Prompt and steps").size(12.5).color(DIM);
+                    ui.collapsing(title, |ui| {
+                        ui.add(Label::new(objective).wrap().selectable(true));
+                        for (n, t) in tasks.iter().enumerate() {
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{:02}", n + 1))
+                                        .monospace()
+                                        .color(DIM),
+                                );
+                                ui.strong(s(&t["kind"]));
+                                pill(ui, s(&t["state"]), state_color(s(&t["state"])));
+                                if t["ranOn"].is_object() {
+                                    small(ui, self.ran_on(&t["ranOn"]));
+                                }
+                                if let Some(n) = t["tokens"].as_i64() {
+                                    small(ui, format!("{} tokens", grouped(n)));
+                                }
+                            });
+                            if t["goal"] != v["objective"] {
+                                ui.add(Label::new(s(&t["goal"])).wrap());
+                            }
+                            result(ui, n, t);
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    fn results(&self, ui: &mut Ui) {
         if rows(&self.history).is_empty() {
-            section(ui, "No results recorded yet");
             small(
                 ui,
                 "Completed steps and account limit events will appear here after the first run.",
             );
+            return;
         }
+        small(ui, "The last 500 results across all projects, newest first.");
+        let mut day = String::new();
         for v in rows(&self.history).iter().rev() {
-            card().show(ui, |ui| {
+            let at = s(&v["at"]);
+            let date = local_time(at, "%A, %B %-d").unwrap_or_default();
+            if date != day {
+                section(ui, &date);
+                day = date;
+            }
+            card().inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        if v["outcome"] == "done" { MINT } else { GOLD },
-                        s(&v["outcome"]),
-                    );
-                    ui.strong(format!("Step {}    {}", v["step"], s(&v["account"])));
+                ui.horizontal(|ui| {
+                    let (state, color) = match s(&v["outcome"]) {
+                        "done" => ("Done", MINT),
+                        "limit" => ("Limit reached", GOLD),
+                        "blocked" => ("Blocked", GOLD),
+                        "error" => ("Error", RED),
+                        other => (other, DIM),
+                    };
+                    pill(ui, state, color);
+                    ui.strong(format!("Step {}", v["step"]));
+                    ui.label(self.label(s(&v["account"])))
+                        .on_hover_text(s(&v["account"]));
                     if v["next"].is_string() {
-                        ui.label(format!("→ {}", s(&v["next"])));
+                        ui.label(format!("→ {}", self.label(s(&v["next"]))));
                     }
-                    ui.label(s(&v["action"]));
-                    small(ui, s(&v["at"]));
+                    small(
+                        ui,
+                        match s(&v["action"]) {
+                            "mission_complete" => "Mission complete",
+                            "continue" => "",
+                            "retry_with_fallback" => "Switched account",
+                            "ask_user" => "Waiting for approval",
+                            "stop" => "Needs review",
+                            other => other,
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        small(ui, local_time(at, "%-I:%M %p").unwrap_or_else(|| at.into()));
+                        if let Some(n) = v["reportedTokens"].as_i64() {
+                            small(ui, format!("{} tokens", grouped(n)));
+                        } else if let Some(n) = v["estimatedTokens"].as_i64() {
+                            small(ui, format!("~{} tokens", grouped(n)))
+                        }
+                    });
                 });
-                if !s(&v["workspace"]).is_empty() {
-                    small(ui, s(&v["workspace"]));
-                }
+                small(ui, project(v));
             });
         }
     }
@@ -1061,26 +2382,158 @@ impl App {
         if let Some(mut t) = self.editor.take() {
             let mut open = true;
             let mut change = None;
-            Window::new("Edit task").open(&mut open).collapsible(false).default_width(540.).show(ctx,|ui|{
-            let mut goal=s(&t["goal"]).to_string();ui.add(TextEdit::multiline(&mut goal).desired_width(f32::INFINITY));t["goal"]=goal.into();
-            ui.horizontal(|ui|{
-                choose(ui,"kind",&mut t["kind"],rows(&self.r["RulesByKind"]).iter().map(|k|s(&k["Kind"])),130.);
-                choose(ui,"profile",&mut t["profile"],rows(&self.r["Profiles"]).iter().map(|p|s(&p["Name"])),120.);
-                choose(ui,"state",&mut t["state"],["Ready","Review","Done","Skipped"],110.);
-            });
-            let o=&mut t["overrides"];
-            for k in ["pin","model","effort"]{if s(&o[k]).is_empty(){o[k]=json!("auto")}}
-            ui.horizontal(|ui|{
-                let models=rows(&self.b["Accounts"]).iter().flat_map(|a|a["Models"].as_object().unwrap().keys().map(String::as_str)).collect::<BTreeSet<_>>();
-                choose(ui,"pin",&mut o["pin"],std::iter::once("auto").chain(rows(&self.m["Order"]).iter().map(s)),116.);
-                choose(ui,"model",&mut o["model"],std::iter::once("auto").chain(models),178.);
-                choose(ui,"effort",&mut o["effort"],["auto","low","medium","high","xhigh","max","ultra","persistent"],107.);
-            });
-            ui.horizontal(|ui|{
-                if ui.add(highlight("Save task")).clicked(){change=Some(("router_override",json!({"step":t["step"],"goal":t["goal"],"state":t["state"],"kind":t["kind"],"profile":t["profile"],"pin":t["overrides"]["pin"],"model":t["overrides"]["model"],"effort":t["overrides"]["effort"]})))}
-                if ui.button("Remove task").clicked(){change=Some(("router_task_edit",json!({"action":"remove","step":t["step"]})))}
-            });
-        });
+            let title = format!("Edit step {}", t["step"]);
+            Window::new(title)
+                .id(Id::new("edit task"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(540.)
+                .pivot(Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
+                .show(ctx, |ui| {
+                    ui.set_width(540.);
+                    small(ui, "Goal");
+                    let mut goal = s(&t["goal"]).to_string();
+                    ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                        ui.add(
+                            TextEdit::multiline(&mut goal)
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(9, 7)),
+                        );
+                    });
+                    t["goal"] = goal.into();
+                    let o = &mut t["overrides"];
+                    for k in ["pin", "model", "effort"] {
+                        if s(&o[k]).is_empty() {
+                            o[k] = json!("auto")
+                        }
+                    }
+                    // Offer only what the pinned account supports.
+                    let pin = s(&t["overrides"]["pin"]).to_owned();
+                    let mut catalog: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                    for a in rows(&self.b["Accounts"]) {
+                        if pin != "auto" && a["Alias"] != pin {
+                            continue;
+                        }
+                        for (id, levels) in a["Models"].as_object().into_iter().flatten() {
+                            catalog
+                                .entry(id.clone())
+                                .or_default()
+                                .extend(rows(levels).iter().map(|l| s(l).to_owned()));
+                        }
+                    }
+                    ui.add_space(4.);
+                    Grid::new("edit fields")
+                        .num_columns(3)
+                        .spacing([12., 6.])
+                        .show(ui, |ui| {
+                            for name in ["Kind", "Task class", "State"] {
+                                small(ui, name);
+                            }
+                            ui.end_row();
+                            choose(
+                                ui,
+                                "kind",
+                                &mut t["kind"],
+                                rows(&self.r["RulesByKind"]).iter().map(|k| s(&k["Kind"])),
+                                150.,
+                            );
+                            choose(
+                                ui,
+                                "profile",
+                                &mut t["profile"],
+                                rows(&self.r["Profiles"]).iter().map(|p| s(&p["Name"])),
+                                190.,
+                            );
+                            choose(
+                                ui,
+                                "state",
+                                &mut t["state"],
+                                ["Ready", "Review", "Done", "Skipped"],
+                                120.,
+                            );
+                            ui.end_row();
+                            for name in ["Account", "Model", "Effort"] {
+                                small(ui, name);
+                            }
+                            ui.end_row();
+                            let o = &mut t["overrides"];
+                            choose(
+                                ui,
+                                "pin",
+                                &mut o["pin"],
+                                std::iter::once("auto").chain(rows(&self.m["Order"]).iter().map(s)),
+                                150.,
+                            );
+                            choose(
+                                ui,
+                                "model",
+                                &mut o["model"],
+                                std::iter::once("auto").chain(catalog.keys().map(String::as_str)),
+                                190.,
+                            );
+                            let model = s(&o["model"]).to_owned();
+                            let levels: BTreeSet<&str> = catalog
+                                .iter()
+                                .filter(|(id, _)| model == "auto" || **id == model)
+                                .flat_map(|(_, levels)| levels.iter().map(String::as_str))
+                                .collect();
+                            let known = [
+                                "default", "low", "medium", "high", "xhigh", "max", "ultra",
+                                "persistent", "ultrathink",
+                            ];
+                            if !levels.contains(s(&o["effort"])) {
+                                o["effort"] = json!("auto");
+                            }
+                            choose(
+                                ui,
+                                "effort",
+                                &mut o["effort"],
+                                std::iter::once("auto")
+                                    .chain(known.into_iter().filter(|l| levels.contains(l))),
+                                120.,
+                            );
+                            ui.end_row();
+                        });
+                    // A new pin or model can make the old choices impossible.
+                    if s(&t["overrides"]["pin"]) != pin {
+                        t["overrides"]["model"] = json!("auto");
+                        t["overrides"]["effort"] = json!("auto");
+                    }
+                    small(
+                        ui,
+                        "Auto follows account priority and the task class. Choosing an account turns off fallback for this step.",
+                    );
+                    ui.add_space(4.);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(highlight("Save task"))
+                            .on_hover_text("Apply this task’s edits and routing overrides.")
+                            .clicked()
+                        {
+                            change = Some((
+                                "router_override",
+                                json!({"step":t["step"],"goal":t["goal"],"state":t["state"],"kind":t["kind"],"profile":t["profile"],"pin":t["overrides"]["pin"],"model":t["overrides"]["model"],"effort":t["overrides"]["effort"]}),
+                            ))
+                        }
+                        if self.view["routingMode"] != "Prompt"
+                            && ui
+                                .add_enabled(
+                                    rows(&self.view["tasks"]).len() > 1,
+                                    Button::new("Remove task"),
+                                )
+                                .on_hover_text("Remove this task from the saved plan.")
+                                .on_disabled_hover_text("A mission keeps at least one task.")
+                                .clicked()
+                        {
+                            change = Some((
+                                "router_task_edit",
+                                json!({"action":"remove","step":t["step"]}),
+                            ))
+                        }
+                    });
+                });
             if let Some((tool, args)) = change {
                 self.apply(tool, args);
                 open = !self.ok
@@ -1105,17 +2558,9 @@ impl App {
         }
         if let Some(action) = self.confirm.clone() {
             Modal::new(Id::new("confirm")).show(ctx, |ui| {
-                ui.heading(if action == "plan" {
-                    "Replace the saved plan?"
-                } else {
-                    "Send work to T3?"
-                });
-                if action == "plan" {
-                    ui.label("The current task list and handoffs will be replaced.");
-                } else {
-                    ui.label(format!("{action}    /    {}", s(&self.m["ThreadId"])));
-                    ui.label("The attached thread may switch models and use provider quota.");
-                }
+                ui.heading("Send work to T3?");
+                ui.label(format!("{action}    /    {}", s(&self.m["ThreadId"])));
+                ui.label("The attached thread may switch models and use provider quota.");
                 ui.horizontal(|ui| {
                     if ui.add(highlight("Continue")).clicked() {
                         self.confirm = None;
@@ -1126,6 +2571,34 @@ impl App {
                     }
                 });
             });
+        }
+        if self.closing {
+            let modal = Modal::new(Id::new("closing")).show(ctx, |ui| {
+                ui.set_width(330.);
+                ui.heading("Save your changes?");
+                ui.label("Your edits to accounts, models or workflows are not saved yet.");
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    if ui.add(highlight("Save and close")).clicked() {
+                        self.save();
+                        self.closing = false;
+                        if !self.dirty() {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    }
+                    if ui.button("Discard").clicked() {
+                        (self.b, self.r) = self.original.clone();
+                        self.closing = false;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    if ui.button("Keep editing").clicked() {
+                        self.closing = false;
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.closing = false;
+            }
         }
         if let Some((text, tx)) = self.question.clone() {
             Modal::new(Id::new("ask")).show(ctx, |ui| {
@@ -1153,6 +2626,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.stop.store(true, Ordering::Relaxed);
             self.info("Waiting for T3 before closing. Close again after the task finishes.");
+        } else if self.dirty() && !self.closing && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            self.closing = true;
         }
         TopBottomPanel::bottom("status")
             .frame(
@@ -1179,7 +2656,7 @@ impl eframe::App for App {
                     )
                     .on_hover_text(&self.status);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        small(ui, "T3 MODEL ROUTER     /     RUST");
+                        small(ui, concat!("Version ", env!("CARGO_PKG_VERSION")));
                     });
                 });
             });
@@ -1188,7 +2665,7 @@ impl eframe::App for App {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgb(19, 23, 30))
+                    .fill(Color32::from_rgb(22, 25, 30))
                     .inner_margin(16),
             )
             .show(ctx, |ui| {
@@ -1209,14 +2686,21 @@ impl eframe::App for App {
                         small(ui, "T3 CODE");
                     });
                 });
-                ui.add_space(27.);
-                for (i, t) in PAGES.iter().enumerate() {
+                ui.add_space(18.);
+                for (i, page) in PAGES.iter().enumerate() {
+                    if i == GENERAL || i == USAGE {
+                        ui.add_space(10.);
+                        small(ui, if i == GENERAL { "SETTINGS" } else { "ACTIVITY" });
+                    }
                     let active = self.page == i;
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
+                    response.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::SelectableLabel, true, active, page.title)
+                    });
                     let paint = ui.painter();
                     let col = if active { MINT } else { DIM };
-                    if active || response.hovered() {
+                    if active || response.hovered() || response.has_focus() {
                         paint.rect_filled(
                             rect,
                             7,
@@ -1231,19 +2715,26 @@ impl eframe::App for App {
                     paint.text(
                         p + vec2(16., 0.),
                         Align2::LEFT_CENTER,
-                        format!("0{}", i + 1),
-                        FontId::monospace(12.),
+                        page.icon,
+                        FontId::proportional(17.),
                         col,
                     );
                     paint.text(
                         p + vec2(48., 0.),
                         Align2::LEFT_CENTER,
-                        t,
+                        page.title,
                         FontId::proportional(15.),
                         col,
                     );
-                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if response
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(page.about)
+                        .clicked()
+                    {
                         self.page = i;
+                        // An old input hint does not apply to another page.
+                        if !self.ok && !self.busy { self.info("Ready"); }
+                        if i==USAGE && !self.reading { self.fetch(false); }
                         self.refresh(false);
                     }
                 }
@@ -1259,44 +2750,40 @@ impl eframe::App for App {
                             rows(&self.original.0["AccountOrder"]).len()
                         ),
                     );
+                    let on = self.original.0["AutoRoute"] == true;
                     ui.colored_label(
-                        MINT,
-                        if self.original.0["AutoRoute"] == true {
-                            "●  Auto-route on"
-                        } else {
-                            "Manual routing"
-                        },
-                    );
+                        if on { MINT } else { DIM },
+                        if on { "●  Auto-route on" } else { "○  Auto-route off" },
+                    )
+                    .on_hover_text("Change this in General.");
                 });
             });
         CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(28,22))).show(ctx,|ui|{
-        let dirty=self.b!=self.original.0||self.r!=self.original.1;
+        let dirty=self.dirty();
         ui.horizontal(|ui|{
             ui.vertical(|ui|{
                 ui.spacing_mut().item_spacing.y=4.;
-                ui.label(RichText::new(PAGES[self.page]).strong().size(27.));
-                small(ui,["Global routing and fallback order","Models and reasoning effort by task","Plan, inspect and run work in T3","Local estimates and provider reports","Results and account switches"][self.page]);
+                ui.label(RichText::new(PAGES[self.page].title).strong().size(27.));
+                small(ui,PAGES[self.page].about);
             });
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                if self.page<2||dirty{
-                    if ui.add_enabled(dirty&&!self.busy,highlight("Save defaults")).clicked(){
-                        match self.db.settings(&self.original,&self.b,&self.r){
-                            Ok(())=>{self.original=(self.b.clone(),self.r.clone());self.view=V::Null;self.info("Defaults saved. Existing missions retain their policy.");self.refresh(false);}
-                            Err(e)=>self.error(e)
-                        }
+                if self.page<USAGE||dirty{
+                    if ui.add_enabled(dirty&&!self.busy,highlight("Save changes")).on_hover_text("Save the edited account, model and mission settings.").clicked(){
+                        self.save();
                     }
-                    if ui.button(if dirty{"Discard edits"}else{"Reload"}).clicked(){(self.b,self.r)=self.original.clone();self.refresh(false);self.info("Settings reloaded");}
+                    if ui.button(if dirty{"Discard edits"}else{"Reload"}).clicked(){(self.b,self.r)=self.original.clone();self.info(if dirty {"Edits discarded"} else {"Settings reloaded"});self.refresh(true);}
+                    if dirty { pill(ui,"Unsaved changes",GOLD); }
                 }
             });
         });ui.add_space(14.);
         ScrollArea::both().auto_shrink([false,false]).id_salt(self.page).show(ui,|ui|{
             ui.set_width(ui.available_width().max(727.)-8.);
-            match self.page{0=>self.accounts(ui),1=>self.profiles(ui),2=>self.mission(ui),3=>self.usage(ui),_=>self.history(ui)}
+            match self.page{GENERAL=>self.general(ui),ACCOUNTS=>self.accounts(ui),MODELS=>self.profiles(ui),MISSION=>self.mission(ui),USAGE=>self.usage(ui),_=>self.history(ui)}
         });
     });
         self.dialogs(ctx);
         if let Some(dir) = &self.capture {
-            self.frame += 1;
+            if !self.reading { self.frame += 1; }
             if self.frame == 5 {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }
@@ -1316,14 +2803,14 @@ impl eframe::App for App {
                     .flat_map(|p| p.to_array())
                     .collect::<Vec<_>>();
                 let _ = image::save_buffer(
-                    dir.join(format!("{}.png", PAGES[self.page])),
+                    dir.join(format!("{}.png", PAGES[self.page].title)),
                     &bytes,
                     img.width() as u32,
                     img.height() as u32,
                     image::ColorType::Rgba8,
                 );
                 self.frame = 0;
-                if self.page == 4 {
+                if self.page == HISTORY {
                     ctx.send_viewport_cmd(ViewportCommand::Close)
                 } else {
                     self.page += 1
@@ -1331,6 +2818,11 @@ impl eframe::App for App {
             }
         }
     }
+}
+/// Taller screenshots for reviewing whole pages with T3_ROUTER_CAPTURE_DIR.
+fn capture_height() -> Option<f32> {
+    std::env::var_os("T3_ROUTER_CAPTURE_DIR")?;
+    std::env::var("T3_ROUTER_CAPTURE_HEIGHT").ok()?.parse().ok()
 }
 fn launch() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -1346,8 +2838,13 @@ fn launch() -> Result<()> {
     let db = Store::new(&store::root(root.as_deref())?, &key)?;
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1130., 820.])
-            .with_min_inner_size([900., 590.]),
+            .with_inner_size([1200., capture_height().unwrap_or(860.)])
+            .with_min_inner_size([990., 590.])
+            .with_icon(IconData {
+                rgba: router::tray::icon(64),
+                width: 64,
+                height: 64,
+            }),
         persist_window: false,
         ..Default::default()
     };

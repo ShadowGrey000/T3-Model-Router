@@ -1,15 +1,14 @@
-/build/
-/target/
-/dist/
-/missions/
-/bindings.local.json
-/bindings.local.json.tmp*
-/mission.local.json
-/mission.local.json.tmp*
-/.router.lock
-/release/
-/.tmp??????
+# Your settings, requests and history
 *.local.json*
+/missions/
+/.router.lock
+
+# Build output
+/release/
+/rust/dist/
+/rust/target/
+
+# Editors and systems
 *.bak
 *.swp
 *~

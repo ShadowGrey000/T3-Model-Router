@@ -1,71 +1,186 @@
 # T3 Model Router
 
-T3 Model Router turns a coding request into a plan for T3 Code. Review the account, model and reasoning effort selected for each task, then preview the handoff before sending work.
+[![Latest release](https://img.shields.io/github/v/release/ShadowGrey000/T3-Model-Router?label=release)](https://github.com/ShadowGrey000/T3-Model-Router/releases/latest)
+[![Windows build](https://github.com/ShadowGrey000/T3-Model-Router/actions/workflows/windows.yml/badge.svg)](https://github.com/ShadowGrey000/T3-Model-Router/actions/workflows/windows.yml)
 
-[Install on Windows](#install-on-windows-x64) · [Features](#features) · [Screenshots](#screenshots) · [Build from source](#build-from-a-fresh-checkout)
+T3 Model Router sits between your prompt and [T3 Code](https://t3.codes). It splits a request into tasks, then picks an account, a model and a reasoning effort for each one. When an account runs out, its work can move to the next account.
 
-![Mission view showing a completed inspection and planned changes and verification for a keyboard shortcut feature](docs/screenshots/mission.png)
+It has a Windows desktop app, a command line tool, an MCP server for T3 chats, and an extension that puts the controls inside T3 Code.
 
-*Example mission with sample accounts. The inspection step passes its findings to the next task.*
+[Install](#install) · [What it does](#what-it-does) · [Features](#features) · [App structure](#structure-of-the-application) · [Extension structure](#structure-of-the-t3-code-extension) · [Guide](docs/GUIDE.md)
+
+![The General page. A map shows one prompt split into three tasks, the account and model step for each, your approval, and the results. The settings for each step are beside it.](docs/screenshots/general.png)
+
+*All screenshots use sample accounts.*
+
+## Install
+
+Close T3 Code and paste this into PowerShell:
+
+```powershell
+irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1 | iex
+```
+
+Or download **[Install-T3-Model-Router.cmd](https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/Install-T3-Model-Router.cmd)** and double-click it. It does the same thing. The files are not code-signed, so Windows may ask you to confirm.
+
+The installer:
+
+1. Downloads the release and verifies its SHA-256 checksum.
+2. Installs the app in `%LOCALAPPDATA%\T3 Model Router` and adds it to the Start menu.
+3. Adds the accounts you have enabled in T3 Code.
+4. Registers the MCP server in T3 Code, so chats can use the router.
+5. Asks before it installs the T3 Code extension.
+6. Checks that the router and the MCP server answer.
+
+Then open T3 Code and turn on the **Router** switch beside the paperclip. Automatic routing starts off, and every plan waits for your approval until you change that.
+
+| You need | For |
+| --- | --- |
+| 64-bit Windows | Everything. No administrator access |
+| T3 Code with a signed-in provider | Running work. Previews work without it |
+| T3 Code `0.1.18-nightly.20261220.6533` and Node.js | The extension. On other T3 Code builds the installer skips it and sets up the rest |
+
+Run the same command to update. Your settings and history are kept. To remove everything, run `Install-T3-Model-Router.cmd -Uninstall`. The [installation guide](docs/INSTALL.md) covers manual setup and troubleshooting.
+
+## What it does
+
+You write: *“Find out why the app freezes, fix it, then update the README.”*
+
+| Step | What happens |
+| --- | --- |
+| 1. Split | The request becomes three tasks: inspect, change, write |
+| 2. Pick an account | Each task gets an account, by priority, by your own order, or by the AI's choice |
+| 3. Pick a model and effort | The inspection can use a small model and the fix a stronger one |
+| 4. Approve | You see the plan first, unless you let plans start by themselves |
+| 5. Run | T3 Code runs the tasks in order. Each one receives the notes of the one before |
+| 6. Recover | If an account hits its limit, the task stops, asks, or moves to the next account. You choose which |
+
+The router never talks to a model provider for this. It returns the choices, and T3 Code runs the work with your existing sign-ins.
 
 ## Features
 
-- **Plan offline.** Break a request into ordered tasks, edit their goals, and preview the commands and handoffs with a dry run before sending anything to T3.
-- **Choose models by task.** Set a model and reasoning effort for each routing profile. Customize a profile for one account or override a single task.
-- **Manage multiple accounts.** Discover Codex and Antigravity instances in T3, drag accounts into priority order, and choose whether the router can switch providers.
-- **Control fallback.** When an account hits a confirmed usage limit, stop, ask before switching, or retry automatically with an eligible account.
-- **Track usage and results.** Set a soft token budget per account, compare local estimates with available provider reports, and review the last 500 outcomes across workspaces. History omits prompts and replies.
-- **Work from the desktop, CLI or T3 chat.** Run tasks from the Windows app, preview plans from PowerShell, or connect the optional MCP server. The desktop app can stay open in the system tray.
+**Routing**
 
-## Screenshots
+- **Three modes.** *Prompt* sends your text once to one model. *Auto* makes a task of each separate action. *Mission* runs an ordered script whose prompts you write.
+- **AI or rules.** The model in your current chat can plan the request, or local keyword rules can. You choose separately for accounts, models and effort.
+- **Live process map.** General draws the path of a prompt and redraws as you change a setting. Type your own prompt to see its path.
 
-These screenshots use sample data. Select an image to view it at full size.
+**Accounts**
 
-| Accounts | Profiles |
+- **Several accounts and providers.** Codex, Claude, Antigravity and gateways such as OpenRouter, read from T3 Code.
+- **Priority and custom order.** Set High, Medium or Low for each account, or a different order for each kind of task.
+- **Limits.** Skip accounts that are out of quota, switch when a limit hits, and return when it resets.
+
+**Models**
+
+- **Presets.** Raise or lower every model or effort at once: Default, Auto, Custom, Light, High, Ultra, Max.
+- **Custom table.** Set the model and effort of each account for each kind of task.
+
+**Tracking**
+
+- **Usage.** Remaining provider limits with their reset times, and soft token budgets.
+- **History.** Your last 50 requests with their tasks, results and notes. Stored only on your PC.
+- **Dry run.** See the exact prompt and target of each task before anything is sent.
+
+| Accounts | Models |
 | --- | --- |
-| [![Accounts showing priority, fallback settings and token budgets](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Build profile showing model and reasoning effort by account](docs/screenshots/profiles.png)](docs/screenshots/profiles.png) |
-| **Usage** | **History** |
-| [![Usage showing estimated tokens against each account's budget](docs/screenshots/usage.png)](docs/screenshots/usage.png) | [![History showing the completed inspection and the next routing action](docs/screenshots/history.png)](docs/screenshots/history.png) |
+| [![Accounts page with four accounts in priority order](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Models page with presets and the custom table for Build tasks](docs/screenshots/models.png)](docs/screenshots/models.png) |
+| **Mission** | **History** |
+| [![Mission page with a three-step script and its prompts](docs/screenshots/mission.png)](docs/screenshots/mission.png) | [![History page with a request in progress and past requests](docs/screenshots/history.png)](docs/screenshots/history.png) |
 
-## Install on Windows x64
+## Structure of the application
 
-Use **T3-Model-Router-Windows-x64.zip** from the release assets. GitHub’s **Source code** downloads require a build.
+Four programs share one routing engine and one settings folder. A change in the desktop app applies to the next request in every T3 chat.
 
-1. Extract the whole ZIP to a writable folder.
-2. Run `Router.exe` to explore the desktop app or run `.\Preview.exe "Inspect the code and add tests"` from PowerShell in that folder.
-3. Follow the [installation guide](docs/INSTALL.md) to connect your T3 project, accounts and optional MCP server.
+```mermaid
+flowchart LR
+    chat["T3 Code chat"] -- MCP --> mcp["RouterMcp.exe"]
+    you["You"] --> app["Router.exe<br/>desktop app"]
+    you --> cli["RouterCli.exe<br/>Preview.exe"]
+    mcp --> store
+    app --> store
+    cli --> store
+    store["Store<br/>locks, checks and saves files"] --> engine["Engine<br/>plans and picks, no side effects"]
+    store --> files[("Settings, plans<br/>and history")]
+    app & cli -- "t3 CLI" --> t3["T3 Code<br/>accounts, limits, runs"]
+    mcp -- "delegate target and prompt" --> chat
+```
 
-Offline planning works without T3. Live execution requires T3 Code and a signed-in provider. Automatic routing and account fallback start off. Budget estimates are local and do not measure provider quota.
+| Part | Job |
+| --- | --- |
+| `Router.exe` | The desktop app and tray icon |
+| `RouterMcp.exe` | Ten MCP tools that T3 chats call to plan, dispatch and record tasks |
+| `RouterCli.exe` | The same operations from a terminal, plus setup |
+| `Preview.exe` | Plans a prompt offline and saves nothing |
+| Engine | Splits requests, ranks accounts, applies presets, budgets and limits. It never reads files or starts programs |
+| Store | File locks and atomic saves, so the app and several chats can work at once |
 
-## Documentation
+[Architecture](docs/ARCHITECTURE.md) has the request sequence, the source map and the data files.
 
-- [Desktop workflow, CLI commands and profile overrides](rust/README.md)
-- [Optional agent rule for automatic routing](docs/GLOBAL_RULE_TEMPLATE.md)
+## Structure of the T3 Code extension
 
-## Build from a fresh checkout
+![The message box shows the running account, model and effort, with the router controls beside the paperclip. A Thread Details card repeats the running account, model and effort.](docs/screenshots/extension.png)
 
-Use 64-bit Windows, PowerShell, stable Rust for `x86_64-pc-windows-msvc` and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. Run these commands from the repository root.
+*The extension's own controls and styles, drawn outside T3 Code with sample data.*
+
+T3 Code can load its interface from a folder you choose. The extension uses that: the installer copies the interface from your T3 Code, patches the copy, and selects it. Your T3 Code installation is not modified.
+
+```mermaid
+flowchart LR
+    subgraph t3["T3 Code window, patched copy"]
+        line["Account, model and effort<br/>message box and Thread Details"]
+        controls["Router controls<br/>beside the paperclip"]
+        bars["Limits in the model picker<br/>and Thread Details"]
+    end
+    data["T3 Code live run data"] --> line
+    data --> bars
+    controls -- "127.0.0.1 with a private token" --> bridge["bridge.cjs"]
+    bridge --> cli["RouterCli.exe"] --> settings[("Router settings")]
+```
+
+| It adds | Where |
+| --- | --- |
+| Account, model and effort that are running, or come next | First line of the message box, and a card in Thread Details |
+| Router switch, routing mode, workflow, model preset, effort preset, open app | Beside the paperclip |
+| Lowest remaining limit of each account | Model picker |
+| Limit bars for Codex, Claude and Antigravity | Thread Details |
+
+The patches fit one T3 Code build and refuse any other. **Before you update T3 Code**, choose **View → Restore Bundled Frontend** in T3 Code. Routing through the MCP server keeps working either way. More in the [extension README](extension/README.md).
+
+## Privacy
+
+- Settings, plans and history stay in the router folder on your PC. The router has no telemetry.
+- It reads account names, models and limits from T3 Code. It does not read or store sign-in tokens.
+- The bridge listens on `127.0.0.1` only and requires a token made for each install.
+- Token budgets are local estimates. They are not provider balances.
+
+## Repository
+
+| Path | Contents |
+| --- | --- |
+| `rust/` | Desktop app, CLI, MCP server, engine and tests |
+| `extension/` | T3 Code extension: patches, bridge, controls and tests |
+| `scripts/` | Installer, packaging and the install test |
+| `docs/` | Guides and screenshots |
+| `schemas/` | JSON formats for AI routing, plans and handoffs |
+| `routes.json`, `bindings.example.json` | Default routing rules and a sample account file |
+
+## Build from source
+
+You need stable Rust for `x86_64-pc-windows-msvc` and Visual Studio Build Tools with **Desktop development with C++**.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\rust\build.ps1
-if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-if (-not (Test-Path -LiteralPath .\bindings.local.json)) {
-    Copy-Item -LiteralPath .\bindings.example.json -Destination .\bindings.local.json
-}
 .\rust\dist\Preview.exe --json "Inspect the code and add tests"
 ```
 
-The preview reports `"offline": true` and a list of tasks. Launch `.\rust\dist\Router.exe` to open the desktop app.
+The script runs the tests, builds the programs into `rust\dist`, checks the package by installing it in a temporary profile, and writes the release files to `release`. Pushing a `v*` tag builds and publishes a release on GitHub.
 
-The script runs the Rust tests, builds four executables, verifies the extracted package and writes the ZIP and SHA-256 checksum under `release\`. Add `-ReleaseOnly` to build just the package, or `-Offline` when all Cargo dependencies are cached.
+## Documentation
 
-## Repository layout
-
-| Location | Purpose |
-| --- | --- |
-| `rust/src`, `rust/tests` | Router apps, engine and automated tests |
-| `scripts` | Release packaging and extracted installation checks |
-| `bindings.example.json`, `routes.json`, `schemas/` | Public account template, routing defaults and handoff formats |
-| `docs/` | Installation and reference guides |
-
-Keep local bindings, missions, history and build output private. Review changes to tracked routing defaults before publishing. Attach only the tested ZIP and checksum to a GitHub Release.
+- [Installation, updates and troubleshooting](docs/INSTALL.md)
+- [User guide: desktop app, presets, CLI and MCP](docs/GUIDE.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [T3 Code extension](extension/README.md)
+- [Optional rule for automatic routing](docs/AGENT_RULE.md)
+- [Changelog](CHANGELOG.md)

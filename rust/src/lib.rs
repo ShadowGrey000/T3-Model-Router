@@ -1,6 +1,11 @@
+pub mod availability;
+pub mod claude;
 pub mod cli;
 pub mod engine;
 pub mod live;
+pub mod mission_profiles;
+pub mod project;
 pub mod providers;
+pub mod setup;
 pub mod store;
 pub mod tray;

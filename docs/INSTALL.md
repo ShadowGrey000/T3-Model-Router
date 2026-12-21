@@ -1,58 +1,85 @@
-# Install T3 Model Router on Windows x64
+# Install T3 Model Router
 
-This is a portable installation. Extracting the files installs the app. No administrator access, Rust compiler or .NET SDK is needed. T3 Code is optional for offline preview and required for live work. The CLI examples target T3 Code v0.1.17.
+You need 64-bit Windows. Administrator access is not required.
 
-## 1. Extract and check the download
+## One command
 
-Download **T3-Model-Router-Windows-x64.zip** and the matching **.zip.sha256** file into Downloads. Open PowerShell and run the following for a new installation. Change the first line if you saved them elsewhere.
-
-```powershell
-$zip = "$HOME\Downloads\T3-Model-Router-Windows-x64.zip"
-$dir = "$env:LOCALAPPDATA\T3 Model Router"
-if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]) { throw "Checksum mismatch" }
-if (Test-Path -LiteralPath $dir) { throw "Folder exists. See Updating below." }
-Expand-Archive -LiteralPath $zip -DestinationPath $dir -ErrorAction Stop
-Set-Location -LiteralPath $dir
-.\Preview.exe --json "Inspect the code and add tests"
-```
-
-Look for `"offline": true` and a list of tasks. You can also use **Extract All** in File Explorer. Open the extracted folder containing `Router.exe`, `routes.json`, `bindings.local.json` and `schemas`. Keep them together. Double-click **Router.exe** to launch the desktop app. The app can remain active in the system tray after hiding its window.
-
-## 2. Connect a T3 project
-
-1. Install and start T3 Code, sign in to a provider, open a project and create a normal thread with a recognizable title. Leave the thread idle.
-2. In PowerShell, run these commands from the extracted folder.
-
-   ```powershell
-   t3 --version
-   t3 thread list --json | ConvertFrom-Json | Select-Object title,projectId,providerInstanceId | Format-List
-   ```
-
-   If Windows cannot find `t3`, replace it with `& "$HOME\.t3\bin\t3.cmd"` in both commands. Find your thread by title. Copy its **projectId** and **providerInstanceId**.
-3. Exit the router, including the tray app. Run `notepad .\bindings.local.json`. Replace the all-zero **ProjectId** with your project ID. Set **Workspace** to your project's absolute folder, escaping backslashes as in `"Workspace": "C:\\Projects\\MyApp"`.
-4. For Codex, set the **Instance** of the **personal** entry to the provider instance ID. Keep **Driver** as `codex`. For Antigravity, use the **backup_antigravity** entry instead, set its **Instance**, and change **AccountOrder** to `["backup_antigravity"]`. Keep only accounts you want to use in **AccountOrder**. Verify the **Models** and effort lists against your T3 provider. Leave **Fallback** off during setup. Save as UTF-8. Never enter access tokens or passwords here.
-5. Reopen **Router.exe**. Under **Accounts**, check the provider and priority. Under **Profiles**, correct any unsupported model or effort. In **Mission**, use **Plan offline** and **Dry run** on a new mission before sending work. Planning can replace a saved task list. Live execution can consume quota and change the selected thread.
-
-## 3. Optional T3 chat integration
-
-In T3 Code's MCP settings, add an enabled local **stdio** server. Use the actual absolute paths printed by these commands in the installation folder.
+Close T3 Code, then run this in PowerShell:
 
 ```powershell
-(Resolve-Path .\RouterMcp.exe).Path
-(Get-Location).Path
+irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1 | iex
 ```
 
-| Field | Value |
+`Install-T3-Model-Router.cmd` from the [latest release](https://github.com/ShadowGrey000/T3-Model-Router/releases/latest) does the same when you double-click it.
+
+T3 Code must be closed because it rewrites its settings while it is open. If it is running, the installer asks you to close it and waits.
+
+| What changes | Where |
 | --- | --- |
-| Name | `t3-model-router` |
-| Command | First printed path, ending in RouterMcp.exe |
-| Argument 1 | `--root` |
-| Argument 2 | Second printed path, the entire folder as one argument |
+| Programs, settings and history | `%LOCALAPPDATA%\T3 Model Router` |
+| Start menu entry | `T3 Model Router` |
+| MCP server `t3-model-router` | `~\.t3\userdata\settings.json`. Other entries are not touched |
+| Extension, if you agree | `%LOCALAPPDATA%\T3 Model Router\Control Center`, a sign-in shortcut for its bridge, and the custom frontend in `~\.t3\userdata\desktop-settings.json` |
 
-Save and start a fresh T3 session. Ask **“Call router_mode and show my routing settings.”** A fresh install reports automatic routing off, ConfirmFirst execution and fallback off. The server waits for a client over standard input. Launching it by double-clicking will not show the desktop app. See GLOBAL_RULE_TEMPLATE.md for optional routing instructions.
+### Options
 
-## Updating or removing the app
+Pass options to the `.cmd` file or to `install.ps1`.
 
-Exit the tray app and disable the MCP entry before replacing files. Back up the entire installation privately. Extract the new ZIP to a fresh folder and copy your old **bindings.local.json** over the example. Compare any custom **routes.json** changes before reapplying them. To retain history and plans, copy **missions** and **mission.local.json** if present. Update the MCP paths if the folder changed. Repeat the preview check and re-enable MCP.
+| Option | Effect |
+| --- | --- |
+| `-SkipExtension` | Install the app and MCP server only |
+| `-Directory "D:\Tools\Router"` | Install somewhere else |
+| `-Version v1.4.0` | Install a specific release |
+| `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
+| `-Yes` | Answer yes to every question. Stops if T3 Code is open |
+| `-Uninstall` | Remove the router |
 
-To uninstall, remove the MCP entry and any optional agent rule, exit the app and delete the extracted folder after saving any data you want to keep. This also removes the local history stored there.
+## After installing
+
+1. Open T3 Code and start a new chat.
+2. Turn on the **Router** switch beside the paperclip. Without the extension, open **T3 Model Router** from the Start menu and turn on **Automatic routing** in **General**.
+3. Send a coding request. The chat shows the plan and waits for your approval.
+
+Chats started before the install do not see the MCP server. If a chat does not call the router by itself, ask it to “use the model router”, or add the [optional rule](AGENT_RULE.md).
+
+## Update
+
+Run the same command again. It keeps your settings, routing rules and history, and replaces the programs and the extension.
+
+## Remove
+
+```powershell
+& "$env:LOCALAPPDATA\T3 Model Router\Install-T3-Model-Router.cmd" -Uninstall
+```
+
+This removes the programs, the MCP entry, the extension and the shortcuts, and returns T3 Code to its own interface. It asks before deleting your settings and history.
+
+## Manual setup
+
+1. Extract `T3-Model-Router-Windows-x64.zip` to a folder you can write to. Keep the files together.
+2. Run `Router.exe`. In **Accounts**, choose **Add to priority** for each account, then **Save changes**.
+3. In T3 Code's MCP settings, add a **stdio** server:
+
+   | Field | Value |
+   | --- | --- |
+   | Name | `t3-model-router` |
+   | Command | Full path to `RouterMcp.exe` |
+   | Argument 1 | `--root` |
+   | Argument 2 | Full path of the extracted folder |
+
+4. For the extension, follow the [extension README](../extension/README.md).
+
+### Running tasks from the desktop app
+
+T3 chats need no further setup. The live controls in **History**, and `RouterCli step` and `run`, work on one T3 project. Run `t3 thread list --json`, copy the `projectId` of a thread in that project, and set `ProjectId` and `Workspace` in `bindings.local.json`. Write backslashes twice, as in `"C:\\Projects\\MyApp"`.
+
+## Troubleshooting
+
+| You see | Do this |
+| --- | --- |
+| “Extension skipped” with a T3 Code version | The extension supports another T3 Code build. Everything else works. Check for a newer router release |
+| “The download does not match its checksum” | Run the command again |
+| T3 Code looks wrong after it updated | Choose **View → Restore Bundled Frontend** in T3 Code, then run the installer again |
+| **Router !** beside the paperclip | Hover over it for the reason. The bridge may be stopped. Sign out and in, or run the installer again |
+| The chat does not use the router | Check that `t3-model-router` is enabled in T3 Code's MCP settings, then start a new chat |
+| An account shows “Limit reached” after it reset | **Usage → Refresh usage** |

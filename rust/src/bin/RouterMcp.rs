@@ -78,14 +78,28 @@ fn main() -> Result<()> {
         _ => anyhow::bail!("Usage: RouterMcp [--root DIR]"),
     };
     let root = store::root(path)?;
-    let tools = serde_json::from_str(include_str!("../tools.json"))?;
+    let mut tools: V = serde_json::from_str(include_str!("../tools.json"))?;
+    if store::read(&root.join("bindings.local.json"))
+        .is_ok_and(|b| b.get("MissionProfiles").is_some())
+    {
+        for tool in tools.as_array_mut().context("Missing tools")? {
+            if tool["name"] == "router_mode" {
+                tool["inputSchema"]["properties"]
+                    .as_object_mut()
+                    .context("Missing properties")?
+                    .remove("profileOverrides");
+            }
+        }
+    }
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line?;
+        // Windows PowerShell 5.1 starts piped text with a byte-order mark.
+        let line = line.trim_start_matches('\u{feff}');
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str(&line) {
+        let reply = match serde_json::from_str(line) {
             Ok(m) => handle(&root, &tools, &m),
             Err(_) => Some(
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),

@@ -13,19 +13,84 @@ macro_rules! pattern {
     }};
 }
 
+mod ai;
 mod domain;
+mod flow;
+pub use flow::{AiParts, Flow, FlowRun, FlowTask, flow};
 mod planner;
+pub use planner::{StepPrompt, step_prompts};
+mod preset;
+pub use preset::{EffortPreset, ModelPreset, preset_preview, preset_table, split_presets, split_routing};
+pub use domain::{AccountRouting, default_model, provider_family};
 mod routing;
 #[cfg(test)]
 mod tests;
+mod thinking;
 
-use domain::{Mission, Policy, Settings, truncate_utf16, utf16_len, valid_workspace_key};
+use domain::{
+    Mission, OWN_POLICY, Policy, RoutingMode, Settings, truncate_utf16, utf16_len, valid_workspace_key,
+};
 use planner::Planner;
-use routing::{dispatch, mission_view, options, remaining, usage_limit};
+pub(crate) use routing::usage_limit;
+use routing::{dispatch, mission_view, options, remaining};
+
+/// Whether saved settings hand part of the planning to the chat's AI.
+pub fn uses_ai(bindings: &Value) -> bool {
+    serde_json::from_value::<domain::Bindings>(bindings.clone()).is_ok_and(|b| b.uses_ai())
+}
 
 /// Validate compatibility and structure of the shared bindings and routing policy.
 pub fn validate(bindings: &Value, routes: &Value) -> Result<()> {
-    Settings::parse(bindings, routes).map(|_| ())
+    let settings = Settings::parse(bindings, routes)?;
+    thinking::validate(&settings, &bindings["ToolThinking"])
+}
+
+/// Only replace an untouched local plan. Preserve thread, policy and usage data.
+pub(crate) fn update_workflow(
+    old: &(Value, Value),
+    bindings: &Value,
+    routes: &Value,
+    mission: &mut Value,
+    workspace: &str,
+) -> Result<bool> {
+    if mission["AiRouting"] == true
+        || mission["Scripted"] == true
+        || mission["RoutingMode"].as_str().unwrap_or("Mission") != "Mission"
+        || bindings["RoutingMode"].as_str().unwrap_or("Mission") != "Mission"
+        || crate::mission_profiles::steps(bindings).is_some()
+    {
+        return Ok(false);
+    }
+    let objective = mission["Objective"]
+        .as_str()
+        .context("Missing mission objective")?;
+    let previous = Settings::parse(&old.0, &old.1)?;
+    let Ok(original) = Planner::new(&previous)?.split(objective.into(), workspace.into()) else {
+        return Ok(false);
+    };
+    if mission["Tasks"] != json!(original.tasks) {
+        return Ok(false);
+    }
+    let settings = Settings::parse(bindings, routes)?;
+    let plan = Planner::new(&settings)?.split(objective.into(), workspace.into())?;
+    mission["Tasks"] = json!(plan.tasks);
+    mission["MissionProfile"] = json!(crate::mission_profiles::Kind::Mission.active(bindings));
+    Mission::parse(mission, &settings, workspace)?;
+    Ok(true)
+}
+
+/// Preview a saved step without changing its state or fabricating earlier handoffs.
+pub(crate) fn preview_step(
+    bindings: &Value,
+    routes: &Value,
+    raw: &Value,
+    workspace: &str,
+    index: usize,
+) -> Result<Value> {
+    let settings = Settings::parse(bindings, routes)?;
+    let mut mission = Mission::parse(raw, &settings, workspace)?;
+    mission.tasks.get_mut(index).context("Invalid step")?.state = "Ready".into();
+    dispatch(&settings, &mission, index)
 }
 
 /// Execute a tool call. Update supplied documents only when the operation succeeds.
@@ -36,6 +101,29 @@ pub fn call(
     routes: &Value,
     mission: &mut Value,
 ) -> Result<Value> {
+    call_with_project(name, args, bindings, routes, mission, None)
+}
+
+pub(crate) fn call_with_project(
+    name: &str,
+    args: &Value,
+    bindings: &mut Value,
+    routes: &Value,
+    mission: &mut Value,
+    project: Option<crate::project::Project>,
+) -> Result<Value> {
+    call_available(name,args,bindings,routes,mission,project,None)
+}
+
+pub(crate) fn call_available(
+    name: &str,
+    args: &Value,
+    bindings: &mut Value,
+    routes: &Value,
+    mission: &mut Value,
+    project: Option<crate::project::Project>,
+    blocked: Option<&[String]>,
+) -> Result<Value> {
     ensure!(
         args.is_object() || args.is_null(),
         "Tool arguments must be an object."
@@ -43,12 +131,72 @@ pub fn call(
     let args = Args(args);
     let mut settings = Settings::parse(bindings, routes)?;
     match name {
+        "router_thinking" => {
+            thinking::validate(&settings, &bindings["ToolThinking"])?;
+            return thinking::view(&settings, bindings, args.0, blocked.unwrap_or_default());
+        }
         "router_accounts" => return Ok(accounts_view(&settings)),
         "router_mode" => {
             let patch = PolicyPatch::parse(&args)?;
+            let priorities = args.get("priorities");
             let overrides = args.get("profileOverrides");
-            if patch.changed() || overrides.is_some() {
+            let mode = args
+                .string("routingMode")?
+                .map(RoutingMode::parse)
+                .transpose()?;
+            let ai = args.boolean("aiRouting")?;
+            let model_routing = args.boolean("modelRouting")?;
+            let quota_rerouting = args.boolean("quotaRerouting")?;
+            let preset = args.string("modelPreset")?.map(|name| {
+                ModelPreset::ALL.into_iter().find(|p| p.label() == name).context("Unknown model preset.")
+            }).transpose()?;
+            let effort_preset = args.string("effortPreset")?.map(|name| {
+                EffortPreset::ALL.into_iter().find(|p| p.label() == name).context("Unknown effort preset.")
+            }).transpose()?;
+            let account_routing = args.string("accountRouting")?.map(|name| {
+                AccountRouting::ALL.into_iter().find(|p| p.label() == name).context("Choose Off, Ai or Custom for accountRouting.")
+            }).transpose()?;
+            let class_order = args.get("classOrder");
+            if patch.changed() || account_routing.is_some() || class_order.is_some() || effort_preset.is_some() || priorities.is_some() || overrides.is_some() || mode.is_some() || ai.is_some() || preset.is_some()
+                || model_routing.is_some() || quota_rerouting.is_some() {
                 let mut candidate = bindings.clone();
+                if let Some(changes) = priorities {
+                    let accounts = candidate["Accounts"].as_array_mut().context("Missing accounts")?;
+                    for (alias, value) in changes.as_object().context("Expected an account priority map.")? {
+                        let account = accounts.iter_mut().find(|a| a["Alias"] == *alias)
+                            .with_context(|| format!("Unknown account: {alias}"))?;
+                        let tier: domain::Priority = serde_json::from_value(value.clone())
+                            .context("Choose High, Medium or Low for account priority.")?;
+                        account["Priority"] = json!(tier);
+                    }
+                }
+                // Account routing brings the current preset rules with it.
+                if account_routing.is_some() || class_order.is_some() {
+                    split_routing(&mut candidate);
+                }
+                if let Some(value) = account_routing {
+                    candidate["AccountRouting"] = json!(value);
+                }
+                if let Some(changes) = class_order {
+                    patch_class_order(&settings, &mut candidate, changes)?;
+                }
+                if let Some(value) = preset {
+                    candidate["ModelPreset"] = json!(value);
+                }
+                if let Some(value) = effort_preset {
+                    candidate["EffortPreset"] = json!(value);
+                }
+                if let Some(enabled) = ai {
+                    candidate["AiRouting"] = json!(enabled);
+                }
+                for (key, value) in [("ModelRouting", model_routing), ("QuotaRerouting", quota_rerouting)] {
+                    if let Some(enabled) = value {
+                        candidate[key] = json!(enabled);
+                    }
+                }
+                if let Some(mode) = mode {
+                    candidate["RoutingMode"] = json!(mode);
+                }
                 if let Some(changes) = overrides {
                     patch_overrides(&settings, &mut candidate, changes)?;
                 }
@@ -61,7 +209,7 @@ pub fn call(
                 settings = updated.0;
                 *bindings = updated.1;
             }
-            return Ok(mode_view(&settings));
+            return Ok(mode_view(&settings, bindings));
         }
         "router_plan"
         | "router_show"
@@ -79,13 +227,70 @@ pub fn call(
         let objective = args.required("mission")?;
         Mission::check_workspace(mission, workspace)?;
         let preserve = args.boolean("preservePolicy")?.unwrap_or(true);
-        let mut planned =
-            Planner::new(&settings)?.split(objective.to_owned(), workspace.to_owned())?;
+        let mode = args
+            .string("routingMode")?
+            .map(RoutingMode::parse)
+            .transpose()?
+            .unwrap_or(settings.local.routing_mode);
+        let use_ai = args
+            .boolean("aiRouting")?
+            .unwrap_or(settings.local.uses_ai());
+        ensure!(
+            use_ai || args.get("aiDecision").is_none(),
+            "AI routing is disabled. Request a fresh plan."
+        );
+        let script =
+            mode == RoutingMode::Mission && crate::mission_profiles::steps(bindings).is_some();
+        let mut planned = if use_ai && !script {
+            let mut plan = Mission::create(&settings, objective.into(), workspace.into())?;
+            plan.routing_mode = mode;
+            if mode == RoutingMode::Mission {
+                plan.extra.insert(
+                    "MissionProfile".into(),
+                    json!(crate::mission_profiles::Kind::Mission.active(bindings)),
+                );
+            }
+            plan
+        } else {
+            Planner::new(&settings)?.plan(mode, bindings, objective, workspace)?
+        };
+        planned.project = project.unwrap_or_default();
+        planned.calibration =
+            serde_json::from_value(mission["Calibration"].clone()).unwrap_or_default();
         if !mission.is_null() && preserve {
             planned.preserve_policy(Mission::parse(mission, &settings, workspace)?);
         }
+        if let Some(blocked) = blocked {
+            planned.sync_quota(blocked);
+        }
+        if mode == RoutingMode::Prompt {
+            ensure!(
+                args.string("notes")?.unwrap_or_default().is_empty(),
+                "Include all instructions in the prompt for Prompt mode."
+            );
+        }
+        if planned.scripted && !use_ai {
+            for (i, task) in planned.tasks.iter().enumerate() {
+                ensure!(
+                    task.pin.is_empty() || planned.order.contains(&task.pin),
+                    "Step {} requires an account outside this workspace's order.",
+                    i + 1
+                );
+                ensure!(
+                    !options(&settings, &planned, i)?.is_empty(),
+                    "No eligible assignment for script step {}. Check limits, account, model and effort.",
+                    i + 1
+                );
+            }
+        }
         if let Some(notes) = args.string("notes")? {
             planned.notes = notes.to_owned();
+        }
+        if use_ai
+            && let Some(request) =
+                ai::route(&settings, &mut planned, mission, args.get("aiDecision"))?
+        {
+            return Ok(request);
         }
         return save_mission(&settings, &planned, mission, None);
     }
@@ -106,6 +311,10 @@ pub fn call(
             save_mission(&settings, &saved, mission, None)
         }
         "router_task_edit" => {
+            ensure!(
+                saved.routing_mode != RoutingMode::Prompt,
+                "Prompt mode sends one request. Choose Auto or Mission for multiple tasks."
+            );
             edit_tasks(&args, &settings, &mut saved)?;
             save_mission(&settings, &saved, mission, None)
         }
@@ -115,7 +324,22 @@ pub fn call(
                 None => saved.next(),
             };
             match next {
-                Some(index) => dispatch(&settings, &saved, index),
+                Some(index) => {
+                    ensure!(
+                        !saved.scripted || saved.next() == Some(index),
+                        "Run script steps in order."
+                    );
+                    if let Some(blocked) = blocked {
+                        let old = (saved.limited.clone(), saved.quota_limited.clone());
+                        saved.sync_quota(blocked);
+                        let result = dispatch(&settings, &saved, index)?;
+                        if old != (saved.limited.clone(), saved.quota_limited.clone()) {
+                            *mission = serde_json::to_value(&saved)?;
+                        }
+                        return Ok(result);
+                    }
+                    dispatch(&settings, &saved, index)
+                }
                 None => Ok(json!({
                     "finished": true,
                     "message": "All tasks in this mission are already finished."
@@ -124,6 +348,9 @@ pub fn call(
         }
         "router_record_result" => {
             let result = record_result(&args, &settings, &mut saved)?;
+            if let Some(project) = project {
+                saved.project = project;
+            }
             save_mission(&settings, &saved, mission, Some(result))
         }
         _ => unreachable!("tool name was checked"),
@@ -276,6 +503,40 @@ impl<'a> PolicyPatch<'a> {
             || self.budgets.is_some()
     }
 
+    /// Remember which settings now differ from the defaults, so the project's next
+    /// request keeps them. Choosing the default value again releases a setting.
+    fn record_own(&self, saved: &mut Mission, defaults: &Settings) {
+        let mut own: Vec<String> = saved
+            .extra
+            .get(OWN_POLICY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let (now, base) = (&saved.policy, &defaults.local.policy);
+        for (key, set, differs) in [
+            ("order", self.order.is_some(), saved.order != defaults.local.account_order),
+            ("fallback", self.fallback.is_some(), now.fallback != base.fallback),
+            (
+                "allowProviderChange",
+                self.allow_provider_change.is_some(),
+                now.allow_provider_change != base.allow_provider_change,
+            ),
+            ("autoRoute", self.auto_route.is_some(), now.auto_route != base.auto_route),
+            ("autoExecute", self.auto_execute.is_some(), now.auto_execute != base.auto_execute),
+        ] {
+            if set {
+                own.retain(|k| k != key);
+                if differs {
+                    own.push(key.into());
+                }
+            }
+        }
+        if own.is_empty() {
+            saved.extra.remove(OWN_POLICY);
+        } else {
+            saved.extra.insert(OWN_POLICY.into(), json!(own));
+        }
+    }
+
     fn apply(&self, order: Vec<String>, mut policy: Policy) -> (Vec<String>, Policy) {
         if let Some(fallback) = self.fallback {
             policy.fallback = fallback.to_owned();
@@ -345,6 +606,29 @@ fn patch_overrides(settings: &Settings, candidate: &mut Value, changes: &Value) 
     Ok(())
 }
 
+/// Set the account order of single task classes. Null returns a class to the
+/// usual order.
+fn patch_class_order(settings: &Settings, candidate: &mut Value, changes: &Value) -> Result<()> {
+    for (class, order) in changes.as_object().context("Expected a map of class names")? {
+        settings.profile(class)?;
+        if order.is_null() {
+            if let Some(saved) = candidate.get_mut("ClassOrder").and_then(Value::as_object_mut) {
+                saved.remove(class);
+            }
+            continue;
+        }
+        let order: Vec<String> = serde_json::from_value(order.clone())
+            .context("Expected a list of account aliases for each class")?;
+        let mut seen = HashSet::new();
+        for alias in &order {
+            settings.account(alias)?;
+            ensure!(seen.insert(alias), "Account {alias} appears twice for {class}.");
+        }
+        candidate["ClassOrder"][class] = json!(order);
+    }
+    Ok(())
+}
+
 fn update_bindings(
     source: &Value,
     routes: &Value,
@@ -354,6 +638,14 @@ fn update_bindings(
 ) -> Result<(Settings, Value)> {
     let mut value = source.clone();
     value["AccountOrder"] = json!(order);
+    if let Some(alias) = value["ToolThinking"]["Account"].as_str()
+        && !order.iter().any(|entry| entry == alias)
+    {
+        value
+            .as_object_mut()
+            .expect("validated bindings")
+            .remove("ToolThinking");
+    }
     value["Fallback"] = json!(policy.fallback);
     value["AllowProviderChange"] = json!(policy.allow_provider_change);
     value["AutoRoute"] = json!(policy.auto_route);
@@ -377,7 +669,7 @@ fn update_bindings(
     Ok((settings, value))
 }
 
-fn mode_view(settings: &Settings) -> Value {
+fn mode_view(settings: &Settings, bindings: &Value) -> Value {
     let local = &settings.local;
     let budgets: BTreeMap<_, _> = local
         .accounts
@@ -385,6 +677,18 @@ fn mode_view(settings: &Settings) -> Value {
         .map(|account| (&account.alias, account.soft_token_budget))
         .collect();
     json!({
+        "routingMode": local.routing_mode,
+        "aiRouting": local.uses_ai(),
+        "accountRouting": local.account_routing,
+        "classOrder": local.class_order,
+        "modelRouting": local.model_routing,
+        "quotaRerouting": crate::availability::rerouting(bindings),
+        "modelPreset": local.model_preset,
+        "modelPresets": ModelPreset::ALL.map(|p| json!({"name":p,"hint":p.hint(local.effort_preset.is_some())})),
+        "effortPreset": local.effort_preset,
+        "effortPresets": EffortPreset::ALL.map(|p| json!({"name":p,"hint":p.hint()})),
+        "priorities": local.accounts.iter().map(|a|(&a.alias,a.priority)).collect::<BTreeMap<_,_>>(),
+        "preferredAccounts": local.preferred_accounts,
         "autoRoute": local.policy.auto_route,
         "autoExecute": local.policy.auto_execute,
         "fallback": local.policy.fallback,
@@ -393,7 +697,7 @@ fn mode_view(settings: &Settings) -> Value {
         "softTokenBudgets": budgets,
         "profileOverrides":local.accounts.iter().filter(|a|!a.profile_overrides.is_empty())
             .map(|a|(&a.alias,&a.profile_overrides)).collect::<BTreeMap<_,_>>(),
-        "note": "SoftTokenBudget values are optional local heuristics (null = unlimited). T3 Code does not expose live provider quota balances; reactive fallback triggers on confirmed provider limit errors."
+        "note": "SoftTokenBudget values are optional local heuristics (null = unlimited). Tiered routing checks cached T3 limits before planning and dispatch. Unknown quota is not exhaustion."
     })
 }
 
@@ -406,6 +710,7 @@ fn accounts_view(settings: &Settings) -> Value {
             json!({
                 "alias": account.alias,
                 "label": account.label,
+                "priority": account.priority,
                 "driver": account.driver,
                 "instance": account.instance,
                 "option": account.option(),
@@ -473,7 +778,7 @@ fn mission_policy(
         let (new_settings, new_bindings) =
             update_bindings(bindings, routes, &order, &policy, patch.budgets.as_ref())?;
         *bindings = new_bindings;
-        return Ok(mode_view(&new_settings));
+        return Ok(mode_view(&new_settings, bindings));
     }
 
     let mut saved = Mission::parse(mission, settings, workspace)?;
@@ -484,19 +789,30 @@ fn mission_policy(
             .auto_execute
             .clone_from(&settings.local.policy.auto_execute);
     }
+    if save_default {
+        saved.extra.remove(OWN_POLICY);
+    } else {
+        patch.record_own(&mut saved, settings);
+    }
     if reset {
         saved.session_tokens.clear();
     }
     if clear {
         saved.limited.clear();
+        saved.quota_limited.clear();
     }
     if let Some(alias) = limit {
         settings.account(alias)?;
+        saved.quota_limited.retain(|a| a != alias);
         if !saved.limited.iter().any(|entry| entry == alias) {
             saved.limited.push(alias.to_owned());
         }
     }
     if let Some(notes) = notes {
+        ensure!(
+            saved.routing_mode != RoutingMode::Prompt || notes.is_empty(),
+            "Include all instructions in the prompt for Prompt mode."
+        );
         saved.notes = notes.to_owned();
     }
 
@@ -526,6 +842,11 @@ fn step_index(step: i32, max: usize, label: &str) -> Result<usize> {
 
 fn override_task(args: &Args<'_>, mission: &mut Mission) -> Result<()> {
     let index = step_index(args.step("step")?, mission.tasks.len(), "Step")?;
+    if mission.routing_mode == RoutingMode::Prompt
+        && let Some(goal) = args.string("goal")?
+    {
+        mission.objective = goal.to_owned();
+    }
     let task = &mut mission.tasks[index];
     for (key, field) in [
         ("goal", &mut task.goal),
@@ -543,6 +864,9 @@ fn override_task(args: &Args<'_>, mission: &mut Mission) -> Result<()> {
             } else {
                 value
             };
+            if *field != value && key != "state" && task.ai_route.take().is_some() {
+                task.reason = "Manual reassignment".into();
+            }
             *field = value.to_owned();
         }
     }
@@ -558,12 +882,19 @@ fn edit_tasks(args: &Args<'_>, settings: &Settings, mission: &mut Mission) -> Re
         .as_str()
     {
         "add" => {
+            if mission.routing_mode == RoutingMode::Mission && !mission.scripted {
+                ensure!(
+                    len < settings.routes.max_tasks,
+                    "This workflow has reached its task limit."
+                );
+            }
             let goal = args.required("goal")?.to_owned();
             let at = match args.int("step")? {
                 Some(step) => step_index(step, len + 1, "Insert step")?,
                 None => len,
             };
-            let task = Planner::new(settings)?.manual(goal, args.string("kind")?)?;
+            let task =
+                Planner::new(settings)?.manual(goal, args.string("kind")?, mission.routing_mode)?;
             mission.tasks.insert(at, task);
         }
         "remove" => {
@@ -584,6 +915,10 @@ fn edit_tasks(args: &Args<'_>, settings: &Settings, mission: &mut Mission) -> Re
 
 fn record_result(args: &Args<'_>, settings: &Settings, mission: &mut Mission) -> Result<Value> {
     let index = step_index(args.step("step")?, mission.tasks.len(), "Step")?;
+    ensure!(
+        !mission.scripted || mission.next() == Some(index),
+        "Record script steps in order."
+    );
     let step = index + 1;
     let outcome = args
         .string("outcome")?
@@ -604,10 +939,13 @@ fn record_result(args: &Args<'_>, settings: &Settings, mission: &mut Mission) ->
         "Step {step} is in state '{}'. Set it to Ready before recording another result.",
         task.state
     );
-    let estimated = options(settings, mission, index)?.into_iter()
+    let choice = options(settings, mission, index)?.into_iter()
         .find(|choice| choice.account.alias == alias)
-        .with_context(|| format!("Account '{alias}' is not an eligible route for step {step}. Check order, limits, pin, model and effort."))?
-        .tokens;
+        .with_context(|| format!("Account '{alias}' is not an eligible route for step {step}. Check order, limits, pin, model and effort."))?;
+    let estimated = choice.tokens;
+    let baseline = choice.baseline;
+    let key = format!("{}:{}", task.kind, choice.model);
+    let ran_on = json!({"account":alias,"model":choice.model,"effort":choice.effort});
 
     let receipt_prefix = if run_id.is_empty() {
         alias.to_owned()
@@ -628,7 +966,19 @@ fn record_result(args: &Args<'_>, settings: &Settings, mission: &mut Mission) ->
     let tokens = provided_tokens
         .filter(|tokens| *tokens > 0)
         .unwrap_or(estimated);
+    let reported = provided_tokens.filter(|n| *n > 0);
+    if outcome == "done"
+        && let Some(actual) = reported
+    {
+        let samples = mission.calibration.entry(key).or_default();
+        samples.push((actual as f64 / baseline as f64).clamp(0.25, 4.0));
+        samples.drain(..samples.len().saturating_sub(20));
+    }
     let task = &mut mission.tasks[index];
+    task.extra
+        .insert("EstimatedTokens".into(), json!(estimated));
+    task.extra.insert("ReportedTokens".into(), json!(reported));
+    task.extra.insert("RanOn".into(), ran_on);
     task.attempted = true;
     task.handoff = clip(handoff, 1200);
     task.receipt = clip(&format!("{receipt_prefix} / {outcome}"), 500);
@@ -665,6 +1015,7 @@ fn record_result(args: &Args<'_>, settings: &Settings, mission: &mut Mission) ->
         "step": step,
         "nextStep": next,
         "recordedTokens": tokens,
+        "estimatedTokens": estimated, "reportedTokens":reported,
         "remainingLocalBudget": remaining(account, mission),
         "message": message
     }))

@@ -1,0 +1,301 @@
+//! Shared, non-secret T3 quota observations. The caller holds the root lock.
+use crate::store::{atomic, read, rows, s};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Default, Deserialize, Serialize)]
+struct Cache {
+    last_poll: i64,
+    blocked: BTreeMap<String, Block>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Block {
+    since: i64,
+    reset: Option<i64>,
+    /// A run hit this limit. T3's polled readings alone leave it false.
+    #[serde(default)]
+    confirmed: bool,
+}
+
+/// Whether polled T3 limits move tasks to another account. Without a saved
+/// choice this follows the older rule, which required account priorities.
+pub fn rerouting(b: &Value) -> bool {
+    b["QuotaRerouting"].as_bool().unwrap_or_else(|| tiered(b))
+}
+
+fn tiered(b: &Value) -> bool {
+    rows(&b["Accounts"]).iter().any(|a| a.get("Priority").is_some())
+}
+
+fn timestamp(value: &Value) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(s(value))
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+fn key(account: &Value) -> String {
+    format!("{}:{}", s(&account["Driver"]), s(&account["Instance"]))
+}
+
+fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64) {
+    let limits = &report["limits"];
+    if limits["unavailable"] == true {
+        return;
+    }
+    let id = key(account);
+    let at = timestamp(&limits["checkedAt"]);
+    if let Some(old) = cache.blocked.get(&id)
+        && at.is_none_or(|t| t <= old.since)
+    {
+        return;
+    }
+    let mut positive = false;
+    let mut exhausted = false;
+    let mut reset = Some(0);
+    for window in rows(&limits["windows"]) {
+        // Antigravity's third-party pool is independent of Gemini subscriptions.
+        let pool = s(&window["id"]);
+        if account["Driver"] == "antigravity" && pool.starts_with("3p-") {
+            continue;
+        }
+        let until = timestamp(&window["resetsAt"]);
+        if until.is_some_and(|t| t <= now) {
+            continue;
+        }
+        let left = window["remainingPercent"]
+            .as_f64()
+            .or_else(|| window["usedPercent"].as_f64().map(|n| 100. - n));
+        match left {
+            Some(n) if n <= 0. => {
+                exhausted = true;
+                reset = reset.zip(until).map(|(a, b)| a.max(b));
+            }
+            Some(_) => positive = true,
+            None => (),
+        }
+    }
+    if exhausted {
+        let confirmed = cache.blocked.get(&id).is_some_and(|b| b.confirmed);
+        cache.blocked.insert(
+            id,
+            Block {
+                confirmed,
+                since: at.unwrap_or(now),
+                reset,
+            },
+        );
+    } else if positive && at.is_some() {
+        cache.blocked.remove(&id);
+    }
+}
+
+fn update(
+    root: &Path,
+    b: &Value,
+    poll: bool,
+    confirm: Option<(&str, Option<i64>)>,
+    clear: &[Value],
+) -> Result<Option<Vec<String>>> {
+    let accounts = rows(&b["Accounts"]);
+    let rerouting = rerouting(b);
+    if !rerouting && !tiered(b) {
+        return Ok(None);
+    }
+    let path = root.join("availability.local.json");
+    let mut cache: Cache = if path.try_exists()? {
+        serde_json::from_value(read(&path)?)?
+    } else {
+        Cache::default()
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut dirty = false;
+    // With rerouting off, polls still end recorded limits. A limit without a
+    // reported reset time would otherwise never clear.
+    if poll && (rerouting || !cache.blocked.is_empty()) && !(0..5000).contains(&(now - cache.last_poll)) {
+        cache.last_poll = now;
+        dirty = true;
+        if let Ok((0, report)) = crate::live::command_in(root, &["usage", "limits"], None) {
+            for account in accounts {
+                let mut matches = rows(&report["accounts"]).iter().filter(|row| {
+                    let id = s(&row["id"]);
+                    row["driver"] == account["Driver"]
+                        && (id == s(&account["Instance"])
+                            || id
+                                .split_once(':')
+                                .is_some_and(|(_, v)| v == s(&account["Instance"])))
+                });
+                if let Some(row) = matches.next()
+                    && matches.next().is_none()
+                {
+                    if rerouting || cache.blocked.contains_key(&key(account)) {
+                        observe(&mut cache, account, row, now);
+                    }
+                }
+            }
+        }
+    }
+    let mut blocked = Vec::new();
+    for account in accounts {
+        let id = key(account);
+        let alias = s(&account["Alias"]);
+        if clear.contains(&account["Alias"]) {
+            cache.blocked.remove(&id);
+            cache.last_poll = 0;
+            dirty = true;
+        }
+        if let Some((source, until)) = confirm
+            && source == alias
+        {
+            let reset = cache
+                .blocked
+                .get(&id)
+                .and_then(|v| v.reset)
+                .filter(|t| *t > now)
+                .or_else(|| until.filter(|t| *t > now));
+            cache
+                .blocked
+                .insert(id.clone(), Block { since: now, reset, confirmed: true });
+            dirty = true;
+        }
+        if let Some(block) = cache
+            .blocked
+            .get(&id)
+            .filter(|v| v.reset.is_none_or(|t| t > now))
+        {
+            // With rerouting off, only limits that stopped a run still count.
+            // Otherwise fallback would return to the account that just failed.
+            if rerouting || block.confirmed {
+                blocked.push(alias.to_owned());
+            }
+        } else if cache.blocked.remove(&id).is_some() {
+            dirty = true
+        }
+    }
+    if dirty {
+        atomic(&path, &serde_json::to_value(cache)?)?;
+    }
+    Ok(Some(blocked))
+}
+
+pub(crate) fn chat_limit(root: &Path, b: &Value, alias: &str, reset: &Value) -> Result<()> {
+    update(root, b, false, Some((alias, timestamp(reset))), &[])?;
+    Ok(())
+}
+
+pub(crate) fn snapshot(root: &Path, b: &Value) -> Result<Option<Vec<String>>> {
+    update(root, b, true, None, &[])
+}
+
+/// Accounts with a recorded limit that has not reset. Reads without polling.
+pub fn limited(root: &Path, b: &Value) -> Vec<String> {
+    let cache: Cache = read(&root.join("availability.local.json"))
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let now = chrono::Utc::now().timestamp_millis();
+    let rerouting = rerouting(b);
+    rows(&b["Accounts"])
+        .iter()
+        .filter(|a| {
+            cache.blocked.get(&key(a)).is_some_and(|block| {
+                block.reset.is_none_or(|t| t > now) && (rerouting || block.confirmed)
+            })
+        })
+        .map(|a| s(&a["Alias"]).to_owned())
+        .collect()
+}
+
+/// Bring a saved request's automatic limits up to date. Accounts set aside by
+/// hand stay. Returns whether anything changed.
+pub(crate) fn sync(m: &mut Value, blocked: &[String]) -> bool {
+    let automatic = rows(&m["QuotaLimited"]).to_vec();
+    let mut limited = rows(&m["Limited"]).to_vec();
+    limited.retain(|a| !automatic.contains(a));
+    let mut current = Vec::new();
+    for alias in rows(&m["Order"]) {
+        if blocked.iter().any(|a| alias == a.as_str()) && !limited.contains(alias) {
+            limited.push(alias.clone());
+            current.push(alias.clone());
+        }
+    }
+    if rows(&m["Limited"]) == limited.as_slice() && automatic == current {
+        return false;
+    }
+    m["Limited"] = limited.into();
+    m["QuotaLimited"] = current.into();
+    true
+}
+
+pub(crate) fn confirm(root: &Path, b: &Value, m: &mut Value, alias: &str) -> Result<()> {
+    if update(root, b, false, Some((alias, None)), &[])?.is_some() {
+        let mut automatic = rows(&m["QuotaLimited"]).to_vec();
+        if !automatic.iter().any(|a| a == alias) {
+            automatic.push(alias.into())
+        }
+        m["QuotaLimited"] = automatic.into();
+    }
+    Ok(())
+}
+
+pub(crate) fn clear(root: &Path, b: &Value, previous: &Value) -> Result<()> {
+    update(root, b, false, None, rows(&previous["QuotaLimited"]))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn sessions_and_weekly_windows_recover_without_using_stale_samples() {
+        let account = json!({"Instance":"one","Driver":"codex"});
+        let mut cache = Cache::default();
+        let k = key(&account);
+        let sample = json!({"limits":{"checkedAt":"2025-01-01T10:00:00Z","windows":[
+            {"remainingPercent":0,"resetsAt":"2025-01-01T11:00:00Z"},
+            {"usedPercent":100,"resetsAt":"2025-01-03T11:00:00Z"}
+        ]}});
+        let now = timestamp(&sample["limits"]["checkedAt"]).unwrap();
+        observe(&mut cache, &account, &sample, now);
+        assert_eq!(cache.blocked[&k].reset, Some(now + 49 * 3600000));
+        let stale = json!({"limits":{"checkedAt":"2025-01-01T09:00:00Z","windows":[{"remainingPercent":100}]}});
+        observe(&mut cache, &account, &stale, now);
+        assert!(cache.blocked.contains_key(&k));
+        observe(
+            &mut cache,
+            &account,
+            &json!({"limits":{"unavailable":true}}),
+            now,
+        );
+        assert!(cache.blocked.contains_key(&k));
+        cache.blocked.clear();
+        observe(&mut cache, &account, &sample, now + 49 * 3600000);
+        assert!(!cache.blocked.contains_key(&k));
+    }
+
+    #[test]
+    fn a_reset_limit_leaves_the_saved_request_but_a_manual_one_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let b = json!({"QuotaRerouting":true,"Accounts":[
+            {"Alias":"one","Instance":"one","Driver":"codex"},
+            {"Alias":"two","Instance":"two","Driver":"codex"}]});
+        let now = chrono::Utc::now().timestamp_millis();
+        let block = |reset: i64| json!({"since":now - 100,"reset":reset,"confirmed":true});
+        let write = |reset| {
+            let cache = json!({"last_poll":now,"blocked":{"codex:one":block(reset)}});
+            atomic(&d.path().join("availability.local.json"), &cache).unwrap();
+        };
+        let mut m = json!({"Order":["one","two"],"Limited":["one","two"],"QuotaLimited":["one"]});
+        write(now + 60_000);
+        assert_eq!(limited(d.path(), &b), ["one"]);
+        assert!(!sync(&mut json!({"Order":["one"],"Limited":["one"],"QuotaLimited":["one"]}), &limited(d.path(), &b)));
+        write(now - 1);
+        assert!(limited(d.path(), &b).is_empty());
+        assert!(sync(&mut m, &limited(d.path(), &b)));
+        assert_eq!(m["Limited"], json!(["two"]));
+        assert_eq!(m["QuotaLimited"], json!([]));
+    }
+}
