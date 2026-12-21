@@ -720,6 +720,10 @@ fn legacy_profiles_migrate_without_cross_tab_changes() {
 fn desktop_workflows_rebuild_only_untouched_tasks() {
     use router::mission_profiles::{Kind::Mission, seed_examples};
     let f = Fixture::new();
+    // Seed Default from the shipped rules, independent of the local desktop selection.
+    let mut routes = f.json("routes.json");
+    routes.as_object_mut().unwrap().remove("WorkflowStyle");
+    f.write("routes.json", &routes.to_string());
     let db = Store::new(f.0.path(), "").unwrap();
     let old = db.config().unwrap();
     let mut b = old.0.clone();

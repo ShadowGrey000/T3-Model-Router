@@ -8,6 +8,8 @@ pub(super) const KINDS: [&str; 8] = [
     "Inspect", "Diagnose", "Design", "Change", "Verify", "Review", "Write", "Explain",
 ];
 pub(super) const STATES: [&str; 4] = ["Ready", "Review", "Done", "Skipped"];
+/// Task classes from the lightest work to the hardest.
+pub(super) const LADDER: [&str; 6] = ["Quick", "Survey", "Reason", "Build", "Check", "Critical"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) enum RoutingMode {
@@ -75,6 +77,10 @@ pub(super) struct Bindings {
     pub project_id: String,
     pub workspace: String,
     pub account_order: Vec<String>,
+    #[serde(default)]
+    pub ai_picker: super::assist::AiPicker,
+    #[serde(default)]
+    pub enhance: super::assist::Enhance,
     #[serde(flatten)]
     pub policy: Policy,
     pub accounts: Vec<Account>,
@@ -83,6 +89,10 @@ pub(super) struct Bindings {
 impl Bindings {
     /// Whether the chat's AI takes part in planning a request.
     pub fn uses_ai(&self) -> bool {
+        // Only the chat's AI can rewrite a prompt.
+        if self.enhance.on {
+            return true;
+        }
         if self.account_routing.is_none() {
             return self.ai_routing || self.model_preset == super::ModelPreset::Auto;
         }
@@ -131,6 +141,12 @@ pub(super) struct Account {
     pub models: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub profile_overrides: BTreeMap<String, ProfileOverride>,
+    /// The model T3 starts new chats with on this account.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// By task class, the model to use where the account lacks the shared default.
+    #[serde(skip)]
+    pub stand_ins: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -285,13 +301,55 @@ impl Profile {
                 .expect("validated catalog");
             return (model, &account.models[model][0]);
         }
-        let model = if account.driver == "codex" {
-            &self.codex
-        } else {
-            &self.antigravity
-        };
-        (model, &self.effort)
+        let shared = self.shared(&account.driver);
+        let model = account.stand_ins.get(&self.name).map_or(shared, String::as_str);
+        (model, account.fit(model, &self.effort))
     }
+
+    fn shared(&self, driver: &str) -> &str {
+        if driver == "codex" { &self.codex } else { &self.antigravity }
+    }
+}
+
+/// A model ID without its version numbers, and those numbers.
+fn version(id: &str) -> (Vec<&str>, Vec<u32>) {
+    let (numbers, name): (Vec<_>, Vec<_>) = id
+        .split('-')
+        .partition(|part| part.split('.').all(|n| n.parse::<u32>().is_ok()));
+    (name, numbers.iter().flat_map(|part| part.split('.')).filter_map(|n| n.parse().ok()).collect())
+}
+
+/// Accounts of one provider can offer different models. Where an account lacks
+/// the shared default of a class, use another version of that model, then the
+/// model of the closest class, then the one T3 itself starts with.
+fn stand_in(account: &Account, class: &Profile, profiles: &[Profile]) -> Option<String> {
+    let has = |id: &str| account.models.contains_key(id);
+    // The shared default itself, or its newest version on this account.
+    let known = |class: &Profile| {
+        let shared = class.shared(&account.driver);
+        if has(shared) {
+            return Some(shared.to_owned());
+        }
+        let family = version(shared).0;
+        let same = account.models.keys().filter(|id| version(id).0 == family);
+        same.max_by_key(|id| version(id).1).cloned()
+    };
+    if has(class.shared(&account.driver)) {
+        return None;
+    }
+    if let Some(id) = known(class) {
+        return Some(id);
+    }
+    let place = |name: &str| LADDER.iter().position(|n| *n == name).unwrap_or(3);
+    let own = place(&class.name);
+    profiles
+        .iter()
+        .filter_map(|other| Some((place(&other.name), known(other)?)))
+        // On a tie the harder class wins.
+        .min_by_key(|(at, _)| (at.abs_diff(own), usize::MAX - at))
+        .map(|(_, id)| id)
+        .or_else(|| account.default_model.clone().filter(|id| has(id)))
+        .or_else(|| account.models.keys().next().cloned())
 }
 
 #[derive(Deserialize)]
@@ -318,6 +376,14 @@ impl Settings {
             routes,
             workflow,
         };
+        for account in settings.local.accounts.iter_mut().filter(|a| a.shared_defaults()) {
+            account.stand_ins = settings
+                .routes
+                .profiles
+                .iter()
+                .filter_map(|p| Some((p.name.clone(), stand_in(account, p, &settings.routes.profiles)?)))
+                .collect();
+        }
         if settings.local.policy.auto_execute.is_empty() {
             settings.local.policy.auto_execute = "ConfirmFirst".into();
         }
@@ -496,6 +562,8 @@ impl Settings {
     }
 }
 
+/// Saved mission key with the user's own text, when the AI improved the prompt.
+pub(super) const ORIGINAL_PROMPT: &str = "OriginalPrompt";
 /// Saved mission key listing the settings that were changed for its project only.
 pub(super) const OWN_POLICY: &str = "OwnPolicy";
 
@@ -813,7 +881,7 @@ fn identifier(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn model_id(value: &str) -> Result<()> {
+pub(crate) fn model_id(value: &str) -> Result<()> {
     ensure!(value.len() <= 180, "Model ID too long");
     value.split('/').try_for_each(identifier)
 }

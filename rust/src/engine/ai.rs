@@ -1,6 +1,6 @@
 //! The caller's model makes a semantic selection. The engine supplies eligible
 //! targets and validates the reply against a fresh snapshot before any write.
-use super::domain::{AiRoute, KINDS, Mission, RoutingMode, Settings, Task, valid_text};
+use super::domain::{Account, AiRoute, KINDS, LADDER, Mission, ORIGINAL_PROMPT, RoutingMode, Settings, Task, valid_text};
 use super::preset::Rules;
 use super::routing::{ranked, resolve};
 use super::{options, planner, remaining};
@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 struct Decision {
     revision: String,
     tasks: Vec<Selection>,
+    /// The improved prompt, when the user asked for one.
+    #[serde(default)]
+    prompt: String,
 }
 
 #[derive(Deserialize)]
@@ -85,8 +88,23 @@ fn starting<'a>(settings: &'a Settings, plan: &Mission, class: &str) -> Result<O
     .map(|a| a.alias.as_str()))
 }
 
+/// An account's models from lightest to strongest, as far as the task classes rank
+/// them. Models that no class uses are not ranked.
+fn ranking<'a>(settings: &'a Settings, account: &'a Account) -> Vec<&'a str> {
+    let mut list: Vec<&str> = Vec::new();
+    for class in LADDER.iter().filter_map(|name| settings.profile(name).ok()) {
+        let model = class.builtin(account).0;
+        if settings.local.ai_picker.allows(account, model) {
+            list.retain(|id| *id != model);
+            list.push(model);
+        }
+    }
+    list
+}
+
 fn request(settings: &Settings, plan: &Mission, previous: &Value) -> Result<Value> {
     let rules = Rules::from(plan);
+    let picker = &settings.local.ai_picker;
     let split = rules.accounts.is_some();
     // Only these accounts can start a task when the AI does not pick the account.
     let mut starts = BTreeMap::new();
@@ -125,7 +143,9 @@ fn request(settings: &Settings, plan: &Mission, previous: &Value) -> Result<Valu
             if split && a.supports(model, effort) {
                 (model, effort) = rules.adjust(settings, a, model, effort, false);
             }
-            if a.supports(model, effort) {
+            // A model the AI may not pick is no guide for it.
+            let open = split && !rules.ai_model() || plan.fixed_model || picker.allows(a, model);
+            if open && a.supports(model, effort) {
                 pairs.insert(&p.name, json!([model, effort]));
             }
         }
@@ -150,10 +170,11 @@ fn request(settings: &Settings, plan: &Mission, previous: &Value) -> Result<Valu
             };
             json!({ (pair[0].as_str().unwrap_or_default()): [pair[1]] })
         } else {
-            json!(a.models)
+            json!(a.models.iter().filter(|(id, _)| picker.allows(a, id)).collect::<BTreeMap<_, _>>())
         };
         accounts.push(
-            json!({"account":alias,"priority":a.priority,"provider":a.driver,"models":models,
+            json!({"account":alias,"label":a.label,"priority":a.priority,"provider":a.driver,"models":models,
+            "lightToStrong":ranking(settings, a),
             "profileDefaults":pairs,"remainingLocalTokens":remaining(a,plan)}),
         );
     }
@@ -201,7 +222,11 @@ fn request(settings: &Settings, plan: &Mission, previous: &Value) -> Result<Valu
         "workflow":workflow,"fixedSteps":fixed,"notes":plan.notes,
         "instructions":include_str!("../ai-routing.txt").trim()
             .replace("{choices}", if split { SEPARATE } else { COMBINED })
+            .replace("{favor}", &picker.instruction())
     });
+    if settings.local.enhance.on {
+        req["improvePrompt"] = json!(settings.local.enhance.instruction());
+    }
     if split {
         req["choose"] = json!({"tasks":!plan.scripted && plan.routing_mode != RoutingMode::Prompt,
             "account":rules.ai_account(),"model":rules.ai_model(),"effort":rules.ai_effort()});
@@ -260,8 +285,19 @@ pub(super) fn route(
     );
     let (read_only, no_tests) =
         planner::restrictions(&format!("{}\n{}", plan.objective, plan.notes));
+    if settings.local.enhance.on {
+        ensure!(
+            valid_text(&decision.prompt, 24_000),
+            "Return the improved prompt as prompt, at most 24,000 characters."
+        );
+        // Keep the user's own words. They decide where the two differ.
+        plan.extra.insert(ORIGINAL_PROMPT.into(), json!(plan.objective));
+        plan.objective = decision.prompt.trim().to_owned();
+    }
     let rules = Rules::from(&*plan);
     let split = rules.accounts.is_some();
+    let picker = &settings.local.ai_picker;
+    let picks_model = if split { rules.ai_model() } else { !rules.fixed };
     for (i, mut s) in decision.tasks.into_iter().enumerate() {
         let n = i + 1;
         ensure!(
@@ -298,6 +334,14 @@ pub(super) fn route(
             s.account = start.to_owned();
         }
         let account = settings.account(&s.account)?;
+        ensure!(
+            pinned
+                || !picks_model
+                || plan.scripted && !plan.tasks[i].model.is_empty()
+                || picker.allows(account, &s.model),
+            "The user turned {} off for AI picks. Choose a listed model at step {n}.",
+            s.model
+        );
         if split && !pinned {
             // Settings fill in every part they decide. Check the rest.
             if rules.ai_model() {
@@ -358,7 +402,7 @@ pub(super) fn route(
             let goal = if plan.routing_mode == RoutingMode::Prompt {
                 ensure!(
                     s.goal.is_empty() || s.goal == plan.objective,
-                    "Prompt mode cannot rewrite the user's text."
+                    "Prompt mode sends one prompt. Leave goal empty."
                 );
                 plan.objective.clone()
             } else {

@@ -203,13 +203,20 @@ impl<'a> Planner<'a> {
                         "Script step {} conflicts with the prompt's restrictions. Choose a compatible script or Auto.",
                         i + 1
                     );
+                    // T3 can drop a level after the script was saved.
+                    let effort = match self.settings.account(&step.pin) {
+                        Ok(account) if !step.effort.is_empty() => {
+                            account.fit(&step.model, &step.effort).to_owned()
+                        }
+                        _ => step.effort,
+                    };
                     m.tasks.push(Task {
                         goal: step.goal,
                         kind: step.kind,
                         profile: step.profile,
                         pin: step.pin,
                         model: step.model,
-                        effort: step.effort,
+                        effort,
                         reason: format!("Script step {}", i + 1),
                         ..Task::default()
                     });

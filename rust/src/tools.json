@@ -60,6 +60,14 @@
           "type": "boolean",
           "description": "True picks a model and effort per task class. False uses each account's Build model and effort for every task in new requests. Explicit step overrides still apply."
         },
+        "improvePrompts": {
+          "type": "boolean",
+          "description": "True asks Chat AI to improve each prompt before the router splits and sends it. The user picks the style in the desktop app."
+        },
+        "keepHistory": {
+          "type": "boolean",
+          "description": "False stops saving past requests and results. The current request is kept until the next one."
+        },
         "quotaRerouting": {
           "type": "boolean",
           "description": "True skips accounts that T3 reports as out of quota before planning and dispatch. False ignores those readings. Limits that stop a run are always recorded."
@@ -148,6 +156,11 @@
           "properties": {
             "revision": {
               "type": "string"
+            },
+            "prompt": {
+              "type": "string",
+              "maxLength": 24000,
+              "description": "The improved request. Only when choose_routes returned improvePrompt."
             },
             "tasks": {
               "type": "array",

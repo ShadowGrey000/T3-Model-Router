@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod availability;
 pub mod claude;
 pub mod cli;

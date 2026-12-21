@@ -19,10 +19,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../desktop/assist.rs"]
+mod assist;
 #[path = "../desktop/custom.rs"]
 mod custom;
 #[path = "../desktop/map.rs"]
 mod map;
+#[path = "../desktop/now.rs"]
+mod now;
 
 const BG: Color32 = Color32::from_rgb(17, 19, 23);
 const PANEL: Color32 = Color32::from_rgb(27, 30, 36);
@@ -254,29 +258,6 @@ fn choose(
         response.on_hover_text(help);
     }
 }
-fn selection<'a>(account: &'a V, p: &'a V) -> (&'a str, &'a str) {
-    let custom = &account["ProfileOverrides"][s(&p["Name"])];
-    if custom.is_object() {
-        return (s(&custom["Model"]), s(&custom["Effort"]));
-    }
-    if !matches!(s(&account["Driver"]), "codex" | "antigravity") {
-        let models = account["Models"].as_object().unwrap();
-        let saved = &p["Providers"][family(account)];
-        if let Some(levels) = models.get(s(&saved["Model"])) {
-            let effort = if rows(levels).contains(&saved["Effort"]) { &saved["Effort"] } else { &levels[0] };
-            return (s(&saved["Model"]), s(effort));
-        }
-        let model = engine::default_model(s(&p["Name"]), models.keys().map(String::as_str))
-            .unwrap_or_default();
-        return (model, rows(&models[model]).first().map_or("default", s));
-    }
-    let driver = if account["Driver"] == "codex" {
-        "Codex"
-    } else {
-        "Antigravity"
-    };
-    (s(&p[driver]), s(&p["Effort"]))
-}
 fn state_color(state: &str) -> Color32 {
     match state {
         "Review" => GOLD,
@@ -408,9 +389,101 @@ fn grip(ui: &mut Ui) {
         }
     }
 }
-/// Claude names without their shared prefix, for narrow columns.
-fn short_model(id: &str) -> &str {
-    id.strip_prefix("claude-").unwrap_or(id)
+/// A model's name in T3, without the parts every row of its provider shares.
+fn model_name(names: &BTreeMap<String, String>, id: &str) -> String {
+    let name = names.get(id).map_or(id, String::as_str);
+    let name = name.strip_prefix("Claude ").or_else(|| name.strip_prefix("claude-")).unwrap_or(name);
+    // T3 writes some names with hyphens in place of spaces.
+    let gpt = name.strip_prefix("GPT-").and_then(|rest| rest.split_once('-'));
+    gpt.map_or_else(|| name.to_owned(), |(version, rest)| format!("GPT-{version} {rest}"))
+}
+/// A menu of models by their names in T3, with a search field for long lists.
+fn model_menu<'a>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    current: &str,
+    models: impl Iterator<Item = &'a String>,
+    names: &BTreeMap<String, String>,
+    usual: Option<&str>,
+    width: f32,
+) -> Option<String> {
+    let id = Id::new(("model menu", id));
+    let models: Vec<&String> = models.collect();
+    let shown = if current.is_empty() { "Choose model".to_owned() } else { model_name(names, current) };
+    let mut picked = None;
+    let response = combo(id)
+        .selected_text(shown)
+        .width(width)
+        .height(340.)
+        .truncate()
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(width.max(270.));
+            let mut search: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            if models.len() > 8 {
+                let field = ui.add(input(&mut search, "Search models").desired_width(f32::INFINITY));
+                if !ui.memory(|m| m.focused().is_some()) {
+                    field.request_focus();
+                }
+                ui.data_mut(|d| d.insert_temp(id, search.clone()));
+            }
+            let search = search.trim().to_lowercase();
+            let mut found = false;
+            for model in models {
+                let name = model_name(names, model);
+                if !name.to_lowercase().contains(&search) && !model.contains(&search) {
+                    continue;
+                }
+                found = true;
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
+                let active = *model == current;
+                response.widget_info(|| {
+                    WidgetInfo::selected(WidgetType::SelectableLabel, true, active, &name)
+                });
+                if active || response.hovered() || response.has_focus() {
+                    let fill = if active { ui.visuals().selection.bg_fill } else { LINE };
+                    ui.painter().rect_filled(rect, 6, fill);
+                }
+                let tag = usual == Some(model.as_str());
+                let clip = rect.with_max_x(rect.right() - if tag { 74. } else { 8. });
+                let line = |y: f32, text: &str, size: f32, color| {
+                    ui.painter().with_clip_rect(clip).text(
+                        pos2(rect.left() + 9., rect.top() + y),
+                        Align2::LEFT_CENTER,
+                        text,
+                        FontId::proportional(size),
+                        color,
+                    );
+                };
+                line(13., &name, 13.5, TEXT);
+                line(29., model, 11.5, DIM);
+                if tag {
+                    ui.painter().text(
+                        rect.right_center() - vec2(9., 0.),
+                        Align2::RIGHT_CENTER,
+                        "T3 default",
+                        FontId::proportional(11.5),
+                        MINT,
+                    );
+                }
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    picked = Some(model.clone());
+                }
+            }
+            if !found {
+                small(ui, "No model matches");
+            }
+        })
+        .response;
+    if picked.is_some() {
+        ui.memory_mut(|m| m.close_popup());
+        ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+    if !current.is_empty() {
+        response.on_hover_text(current);
+    }
+    picked.filter(|p| p != current)
 }
 /// Provider group for a saved account, as the engine names it.
 fn family(account: &V) -> &str {
@@ -523,6 +596,8 @@ enum Msg {
     Status(String),
     Done(Result<V>),
     Threads(Result<Vec<V>>),
+    Improved(Result<V>),
+    Watch(Result<live::Watch>),
     Usage(Result<BTreeMap<String, Usage>>),
     Ask(String, mpsc::Sender<bool>),
 }
@@ -535,9 +610,17 @@ struct App {
     view: V,
     providers: Vec<V>,
     usage_accounts: Vec<V>,
+    /// Model names as T3 shows them.
+    names: BTreeMap<String, String>,
+    synced: Instant,
+    now: now::Now,
+    enhancer: assist::Enhancer,
+    clearing: bool,
     manual_models: BTreeMap<String, String>,
     history: V,
     requests: Vec<V>,
+    /// Replaced requests that "Delete saved history" removes.
+    past: usize,
     page: usize,
     /// Accounts with a recorded limit that has not reset.
     limited: Vec<String>,
@@ -608,9 +691,15 @@ impl App {
             view: V::Null,
             providers: vec![],
             usage_accounts: vec![],
+            names: BTreeMap::new(),
+            synced: Instant::now(),
+            now: now::Now::new(),
+            enhancer: assist::Enhancer::default(),
+            clearing: false,
             manual_models: BTreeMap::new(),
             history: V::Null,
             requests: vec![],
+            past: 0,
             status: "Ready".into(),
             ok: true,
             editor: None,
@@ -632,8 +721,42 @@ impl App {
             closing: false,
         };
         app.refresh(true);
+        app.sync_models();
         app.fetch(false);
         Ok(app)
+    }
+    /// Keep saved accounts in line with the models T3 lists. Edits wait until
+    /// they are saved, so they are never overwritten.
+    fn sync_models(&mut self) {
+        self.synced = Instant::now();
+        let Ok(found) = providers::inventory() else {
+            return;
+        };
+        self.names = providers::names(&found);
+        self.providers = found.iter().filter(|a| a["Enabled"] == true).cloned().collect();
+        if self.dirty() || self.busy {
+            return;
+        }
+        let mut next = self.b.clone();
+        let changed = providers::sync(&mut next, &found);
+        if next == self.b {
+            return;
+        }
+        profiles::capture(&mut next, &self.r);
+        // Another router process can hold the lock. The next round tries again.
+        if self.db.settings(&self.original, &next, &self.r).is_ok() {
+            self.b = next.clone();
+            self.original.0 = next;
+            self.view = V::Null;
+            if !changed.is_empty() {
+                self.info(format!("Models updated from T3 for {}", changed.join(", ")));
+            }
+        }
+    }
+    /// Accounts in T3 that the router does not have yet.
+    fn unknown_accounts(&self) -> usize {
+        let saved = rows(&self.b["Accounts"]);
+        self.providers.iter().filter(|p| !saved.iter().any(|a| a["Instance"] == p["Instance"])).count()
     }
     fn dirty(&self) -> bool {
         self.b != self.original.0 || self.r != self.original.1
@@ -729,6 +852,7 @@ impl App {
             store::read(&self.db.root.join("missions/history.local.json")).unwrap_or_default();
         if full || self.page == HISTORY {
             self.requests = self.db.requests();
+            self.past = self.db.past_requests();
         }
         self.refresh = Instant::now();
     }
@@ -801,6 +925,8 @@ impl App {
                     }
                     self.refresh(false)
                 }
+                Msg::Improved(v) => self.improved(v),
+                Msg::Watch(v) => self.now.watched(v),
                 Msg::Usage(v) => {
                     self.reading = false;
                     match v {
@@ -821,12 +947,11 @@ impl App {
                 }
             }
         }
+        // T3 lists the models of a new account a moment after its sign-in.
+        if self.synced.elapsed() > Duration::from_secs(if self.page == ACCOUNTS { 2 } else { 20 }) {
+            self.sync_models();
+        }
         if self.refresh.elapsed() > Duration::from_secs(2) {
-            if self.page == ACCOUNTS
-                && let Ok(found) = providers::discover()
-            {
-                self.providers = found;
-            }
             self.refresh(false)
         }
     }
@@ -1171,7 +1296,7 @@ impl App {
                     provider(s(&p["Driver"])).0
                 )
             } else {
-                format!("{listed} models ready. Adjust them later in Models.")
+                format!("{listed} models found in T3. Each kind of task gets one when you add the account.")
             };
             ui.push_id(s(&p["Instance"]).to_owned(), |ui| {
                 card()
@@ -1212,9 +1337,10 @@ impl App {
                                         Ok(()) => {
                                             self.manual_models.remove(s(&p["Instance"]));
                                             self.info(format!(
-                                                "{} {}. Save changes to use it for new tasks.",
+                                                "{} {}{}. Save changes to use it for new tasks.",
                                                 if active { "Updated" } else { "Added" },
-                                                s(&p["Label"])
+                                                s(&p["Label"]),
+                                                if listed > 0 { format!(" with {listed} models") } else { String::new() }
                                             ));
                                         }
                                         Err(e) => self.error(e),
@@ -1411,6 +1537,8 @@ impl App {
     fn profiles(&mut self, ui: &mut Ui) {
         self.thinking(ui);
         ui.add_space(4.);
+        self.ai_picker(ui);
+        ui.add_space(4.);
         let on = self.b["ModelRouting"] != false;
         let effect = if on {
             "Each task gets a model and effort that suit it."
@@ -1510,7 +1638,7 @@ impl App {
                                     return;
                                 };
                                 let color = |changed, usual| if changed { MINT } else { usual };
-                                let model = short_model(&target.model);
+                                let model = model_name(&self.names, &target.model);
                                 text(ui, RichText::new(model).size(12.5).color(color(target.model_changed, TEXT)));
                                 text(ui, RichText::new(caption(&target.effort)).size(12.).color(color(target.effort_changed, DIM)));
                             })
@@ -1582,16 +1710,12 @@ impl App {
                     if self.b["ToolThinking"]["Account"] != alias || !models.contains_key(&model) {
                         model = models.keys().next().cloned().unwrap_or_default();
                     }
-                    combo("thinking-model")
-                        .width(230.)
-                        .selected_text(&model)
-                        .show_ui(ui, |ui| {
-                            for name in models.keys() {
-                                ui.selectable_value(&mut model, name.clone(), name);
-                            }
-                        })
-                        .response
-                        .on_hover_text("Model used for dedicated tool thinking. Compatible Reason effort is used when available.");
+                    let usual = account["DefaultModel"].as_str();
+                    if let Some(picked) =
+                        model_menu(ui, "thinking", &model, models.keys(), &self.names, usual, 230.)
+                    {
+                        model = picked;
+                    }
                     self.b["ToolThinking"] = json!({"Account":alias,"Model":model});
                 } else if alias.is_empty() {
                     self.b.as_object_mut().expect("valid bindings").remove("ToolThinking");
@@ -1788,7 +1912,12 @@ impl App {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::vertical().max_height(120.).show(ui, |ui| {
-                ui.add(Label::new(s(&self.m["Objective"])).wrap().selectable(true));
+                ui.add(Label::new(s(store::prompt(&self.m))).wrap().selectable(true));
+                if self.m["OriginalPrompt"].is_string() {
+                    ui.separator();
+                    small(ui, "Improved by chat AI");
+                    ui.add(Label::new(s(&self.m["Objective"])).wrap().selectable(true));
+                }
             });
         });
         let profile = self.view["missionProfile"].as_str().unwrap_or("Default");
@@ -1925,7 +2054,7 @@ impl App {
                         format!(
                             "{} · {} · {effort}",
                             self.label(s(&p["account"])),
-                            s(&target["model"])
+                            model_name(&self.names, s(&target["model"]))
                         ),
                     );
                 }
@@ -1948,7 +2077,7 @@ impl App {
         format!(
             "{} · {} · {}",
             self.label(s(&v["account"])),
-            s(&v["model"]),
+            model_name(&self.names, s(&v["model"])),
             s(&v["effort"])
         )
     }
@@ -2236,8 +2365,44 @@ impl App {
         }
     }
     fn history(&mut self, ui: &mut Ui) {
+        let on = store::keeps_history(&self.b);
+        let effect = if on {
+            "Past prompts and results are saved on this PC."
+        } else {
+            "Nothing new is saved. The current request stays until your next prompt."
+        };
+        if master(ui, "Save history", effect, on) {
+            self.b["KeepHistory"] = json!(!on);
+        }
         self.request(ui);
         ui.add_space(8.);
+        let results = rows(&self.history).len();
+        if results > 0 || self.past > 0 {
+            ui.horizontal(|ui| {
+                if !self.clearing {
+                    if ui.button("Delete saved history").clicked() {
+                        self.clearing = true;
+                    }
+                    return;
+                }
+                ui.label("Delete past prompts and results? Each project keeps its latest request.");
+                if ui.add(Button::new(RichText::new("Delete").color(RED))).clicked() {
+                    match self.db.clear_history() {
+                        Ok(()) => self.info("History deleted"),
+                        Err(e) => self.error(e),
+                    }
+                    self.clearing = false;
+                    self.refresh(true);
+                }
+                if ui.button("Keep").clicked() {
+                    self.clearing = false;
+                }
+            });
+        }
+        if !on {
+            small(ui, "History is off. Turn it on to see past requests and results here.");
+            return;
+        }
         self.past_requests(ui);
         ui.add_space(8.);
         section(ui, "Results and account switches");
@@ -2292,6 +2457,10 @@ impl App {
                     let title = RichText::new("Prompt and steps").size(12.5).color(DIM);
                     ui.collapsing(title, |ui| {
                         ui.add(Label::new(objective).wrap().selectable(true));
+                        if v["improved"].is_string() {
+                            small(ui, "Improved by chat AI");
+                            ui.add(Label::new(s(&v["improved"])).wrap().selectable(true));
+                        }
                         for (n, t) in tasks.iter().enumerate() {
                             ui.separator();
                             ui.horizontal(|ui| {
@@ -2726,9 +2895,15 @@ impl eframe::App for App {
                         FontId::proportional(15.),
                         col,
                     );
+                    let fresh = if i == ACCOUNTS { self.unknown_accounts() } else { 0 };
+                    if fresh > 0 {
+                        let dot = rect.right_center() - vec2(18., 0.);
+                        paint.circle_filled(dot, 9., MINT);
+                        paint.text(dot, Align2::CENTER_CENTER, fresh, FontId::proportional(11.5), INK);
+                    }
                     if response
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(page.about)
+                        .on_hover_text(if fresh > 0 { "T3 has accounts that are not in the router yet" } else { page.about })
                         .clicked()
                     {
                         self.page = i;

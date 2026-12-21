@@ -92,3 +92,9 @@ test('the panel fields name the running target and clear when nothing runs', () 
   assert.equal(read({ agents: [child] }).running, true);
   assert.equal(read({ runtime: { status: 'idle' } }).running, false);
 });
+
+test('T3\'s name for no account is never shown as an account', () => {
+  const none = read({ runtime: null, selection: { instanceId: 't3code_no_provider', model: '' }, effort: null });
+  assert.deepEqual([none.account, none.model, none.effort, none.label], ['', '', '', '']);
+  assert.equal(read({ runtime: null, selection: choice('gone', 'base') }).account, 'gone', 'a removed account keeps its name');
+});

@@ -1,4 +1,4 @@
-use super::domain::{Account, AccountRouting, Mission, RoutingMode, Settings, Task, utf16_len};
+use super::domain::{Account, AccountRouting, Mission, ORIGINAL_PROMPT, RoutingMode, Settings, Task, utf16_len};
 use super::preset::Rules;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -431,6 +431,7 @@ pub(super) fn mission_view(settings: &Settings, mission: &Mission) -> Result<Val
         "scripted": mission.scripted,
         "missionProfile": mission.extra.get("MissionProfile"),
         "objective": mission.objective,
+        "originalPrompt": mission.extra.get(ORIGINAL_PROMPT),
         "notes": mission.notes,
         "autoRoute": mission.policy.auto_route,
         "autoExecute": mission.policy.auto_execute,
@@ -537,6 +538,14 @@ fn prompt(mission: &Mission, index: usize) -> String {
          ## Mission Objective\n{}\n",
         mission.objective.trim()
     );
+    if let Some(original) = mission.extra.get(ORIGINAL_PROMPT).and_then(Value::as_str) {
+        writeln!(
+            prompt,
+            "\n## The User's Own Words\n{}\n(This decides wherever the objective above differs.)",
+            original.trim()
+        )
+        .unwrap();
+    }
     if !mission.notes.trim().is_empty() {
         writeln!(
             prompt,

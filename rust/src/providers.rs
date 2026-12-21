@@ -39,7 +39,58 @@ fn inventory_in(data: &std::path::Path) -> Result<Vec<V>> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    accounts(&settings, &manifest)
+    let mut found = accounts(&settings, &manifest)?;
+    for account in &mut found {
+        let gateway = crate::claude::gateway(listed_models(account));
+        account["Models"] = json!(t3_models(data, s(&account["Instance"]), s(&account["Driver"]), gateway));
+    }
+    Ok(found)
+}
+/// The models T3 itself offers for an account, from the list it refreshes. Reads
+/// nothing else from that file.
+fn t3_models(data: &std::path::Path, instance: &str, driver: &str, gateway: bool) -> Vec<V> {
+    let safe = !instance.is_empty()
+        && instance.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        && !instance.starts_with('.');
+    let list: V = safe
+        .then(|| data.parent().map(|t3| t3.join("caches").join(format!("{instance}.json"))))
+        .flatten()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default();
+    // A signed-out or failing provider can report a partial list.
+    if list["status"] != "ready" || list["enabled"] == false {
+        return vec![];
+    }
+    crate::store::rows(&list["models"])
+        .iter()
+        // One ID the router cannot save would keep every account from being updated.
+        .filter(|m| crate::engine::model_id(s(&m["slug"])).is_ok() && (!gateway || m["isCustom"] == true))
+        .map(|m| {
+            json!({"Id":m["slug"],"Name":m["name"].as_str().unwrap_or(s(&m["slug"])),"Levels":effort_levels(m, driver, gateway),
+                "Default":m["isDefault"]==true,"Legacy":m["isLegacy"]==true})
+        })
+        .collect()
+}
+/// The effort levels T3 offers for a model, as the router saves them.
+fn effort_levels(model: &V, driver: &str, gateway: bool) -> Vec<String> {
+    let option = match driver {
+        "codex" => "reasoningEffort",
+        "antigravity" => "thought_level",
+        "claudeAgent" if !gateway => "effort",
+        _ => return vec!["default".into()],
+    };
+    let mut levels: Vec<String> = crate::store::rows(&model["capabilities"]["optionDescriptors"])
+        .iter()
+        .filter(|o| o["id"] == option)
+        .flat_map(|o| crate::store::rows(&o["options"]))
+        .filter_map(|level| level["id"].as_str().map(str::to_owned))
+        .collect();
+    // Default sends no level. Claude offers it as a choice of its own.
+    if levels.is_empty() || driver == "claudeAgent" {
+        levels.insert(0, "default".into());
+    }
+    levels
 }
 /// Models T3 ships for a Claude account. Gateways such as OpenRouter share the
 /// driver but only serve their own "vendor/model" IDs.
@@ -63,15 +114,34 @@ fn accounts(settings: &V, manifest: &V) -> Result<Vec<V>> {
         json!({"Instance":id,"Label":label,"Driver":p["driver"],"Enabled":p["enabled"]!=false,"Usage":p["usageAccess"]=="allowed","KnownModels":known_models(&p["driver"],&custom,manifest),"CustomModels":custom})
     }).collect())
 }
-/// Every model T3 lists for this instance, without asking the user.
+/// The models to offer for this instance, without asking the user. T3's own list
+/// comes first. Its older models stay out unless they are already saved.
 pub fn listed_models(p: &V) -> impl Iterator<Item = &str> {
-    crate::store::rows(&p["CustomModels"])
-        .iter()
-        .chain(crate::store::rows(&p["KnownModels"]))
+    let own = crate::store::rows(&p["Models"]);
+    let settings = own.is_empty();
+    own.iter()
+        .filter(|m| m["Legacy"] != true)
+        .map(|m| &m["Id"])
+        .chain(
+            ["CustomModels", "KnownModels"]
+                .into_iter()
+                .filter(move |_| settings)
+                .flat_map(|key| crate::store::rows(&p[key])),
+        )
         .filter_map(V::as_str)
 }
+/// Display names by model ID, as T3 shows them.
+pub fn names(inventory: &[V]) -> BTreeMap<String, String> {
+    inventory
+        .iter()
+        .flat_map(|p| crate::store::rows(&p["Models"]))
+        .map(|m| (s(&m["Id"]).to_owned(), s(&m["Name"]).to_owned()))
+        .collect()
+}
+/// Whether an account's models are copied from another one, as T3 lists none.
 pub fn has_template(b: &V, p: &V) -> bool {
     matches!(s(&p["Driver"]), "codex" | "antigravity")
+        && crate::store::rows(&p["Models"]).is_empty()
         && crate::store::rows(&b["Accounts"])
             .iter()
             .any(|a| a["Driver"] == p["Driver"])
@@ -79,6 +149,8 @@ pub fn has_template(b: &V, p: &V) -> bool {
 
 pub fn import(b: &mut V, p: &V) -> Result<()> {
     let inherit = has_template(b, p);
+    let keep = crate::store::rows(&b["Accounts"]).iter().find(|a| a["Instance"] == p["Instance"]);
+    let keep = keep.map_or(vec![], |a| named(b, &a["Alias"]));
     let list = b["Accounts"]
         .as_array_mut()
         .context("Missing account catalog")?;
@@ -89,6 +161,9 @@ pub fn import(b: &mut V, p: &V) -> Result<()> {
                 models[k] = v.clone();
             }
         }
+    }
+    for m in crate::store::rows(&p["Models"]).iter().filter(|m| m["Legacy"] != true) {
+        models[s(&m["Id"])] = m["Levels"].clone();
     }
     for id in listed_models(p) {
         if models.get(id).is_none() {
@@ -113,6 +188,7 @@ pub fn import(b: &mut V, p: &V) -> Result<()> {
             }
         }
         crate::claude::upgrade(a);
+        sync_account(a, p, &keep);
     } else {
         ensure!(
             models.as_object().is_some_and(|x| !x.is_empty()),
@@ -128,9 +204,98 @@ pub fn import(b: &mut V, p: &V) -> Result<()> {
         }
         let mut account = json!({"Alias":alias,"Instance":p["Instance"],"Driver":p["Driver"],"Label":p["Label"],"Models":models,"SoftTokenBudget":null});
         crate::claude::upgrade(&mut account);
+        sync_account(&mut account, p, &keep);
         list.push(account);
     }
+    fit_saved(b);
     Ok(())
+}
+
+/// Models of an account that other settings name: tool thinking, script steps and
+/// saved model profiles. Those settings would be invalid without them.
+fn named(b: &V, alias: &V) -> Vec<String> {
+    let saved = |book: &str| b[book].as_object().into_iter().flat_map(|all| all.values());
+    let steps = saved("MissionProfiles").flat_map(|p| crate::store::rows(&p["steps"])).filter(|s| s["Pin"] == *alias);
+    let choices = saved("ModelProfiles").filter_map(|p| p["overrides"][s(alias)].as_object());
+    steps
+        .chain(choices.flat_map(|c| c.values()))
+        .chain(Some(&b["ToolThinking"]).filter(|t| t["Account"] == *alias))
+        .map(|choice| s(&choice["Model"]).to_owned())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// Move choices to a level their model still has.
+fn fit(choices: Option<&mut V>, models: &V) {
+    for choice in choices.and_then(V::as_object_mut).into_iter().flat_map(|c| c.values_mut()) {
+        let levels = crate::store::rows(&models[s(&choice["Model"])]);
+        if !levels.is_empty() && !levels.contains(&choice["Effort"]) {
+            choice["Effort"] = crate::engine::nearest_effort(levels, s(&choice["Effort"]));
+        }
+    }
+}
+
+/// Do the same for saved model profiles, so each one can still be selected.
+fn fit_saved(b: &mut V) {
+    let accounts = b["Accounts"].clone();
+    let book = b.get_mut("ModelProfiles").and_then(V::as_object_mut);
+    for profile in book.into_iter().flat_map(|all| all.values_mut()) {
+        for a in crate::store::rows(&accounts) {
+            fit(profile.get_mut("overrides").and_then(|o| o.get_mut(s(&a["Alias"]))), &a["Models"]);
+        }
+    }
+}
+
+/// Bring one saved account in line with T3's list. Models in `keep` stay even
+/// when T3 no longer lists them. Returns whether anything changed.
+fn sync_account(a: &mut V, p: &V, keep: &[String]) -> bool {
+    let listed = crate::store::rows(&p["Models"]);
+    if listed.is_empty() || a["Driver"] != p["Driver"] {
+        return false;
+    }
+    let before = a.clone();
+    let mut models = serde_json::Map::new();
+    let saved = before["Models"].as_object();
+    for m in listed {
+        let id = s(&m["Id"]);
+        if m["Legacy"] != true || saved.is_some_and(|s| s.contains_key(id)) {
+            models.insert(id.to_owned(), m["Levels"].clone());
+        }
+    }
+    let chosen = before["ProfileOverrides"].as_object().into_iter().flat_map(|o| o.values());
+    let chosen: Vec<&str> = chosen.map(|c| s(&c["Model"])).chain(keep.iter().map(String::as_str)).collect();
+    for (id, levels) in saved.into_iter().flatten() {
+        if chosen.contains(&id.as_str()) && !models.contains_key(id) {
+            models.insert(id.clone(), levels.clone());
+        }
+    }
+    a["Models"] = V::Object(models);
+    let first = listed.iter().find(|m| m["Default"] == true);
+    if let Some(m) = first {
+        a["DefaultModel"] = m["Id"].clone();
+    }
+    crate::claude::upgrade(a);
+    let models = a["Models"].clone();
+    fit(a.get_mut("ProfileOverrides"), &models);
+    *a != before
+}
+
+/// Update every saved account that T3 lists models for. Returns the labels of
+/// the accounts that changed.
+pub fn sync(b: &mut V, inventory: &[V]) -> Vec<String> {
+    let keep: Vec<_> = crate::store::rows(&b["Accounts"]).iter().map(|a| named(b, &a["Alias"])).collect();
+    let mut changed = vec![];
+    for (a, keep) in b["Accounts"].as_array_mut().into_iter().flatten().zip(keep) {
+        let Some(p) = inventory.iter().find(|p| p["Instance"] == a["Instance"]) else {
+            continue;
+        };
+        let models = a["Models"].clone();
+        if sync_account(a, p, &keep) && a["Models"] != models {
+            changed.push(s(&a["Label"]).to_owned());
+        }
+    }
+    fit_saved(b);
+    changed
 }
 
 pub fn add_priority(b: &mut V, r: &V, p: &V) -> Result<()> {
@@ -346,6 +511,89 @@ fn imported_accounts_stay_inactive() {
     .unwrap();
     assert_eq!(crate::store::rows(&b["Accounts"]).len(), 2);
     assert_eq!(b["AccountOrder"], json!(["a"]));
+}
+
+#[test]
+fn models_come_from_the_list_t3_keeps_for_each_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("userdata");
+    let caches = dir.path().join("caches");
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&caches).unwrap();
+    let write = |file: PathBuf, v: V| fs::write(file, v.to_string()).unwrap();
+    write(data.join("settings.json"), json!({"providerInstances":{
+        "gem":{"driver":"antigravity"},
+        "gate":{"driver":"claudeAgent","config":{"customModels":["vendor/x:free"]}},
+        "claudeAgent":{"driver":"claudeAgent"},
+        "off":{"driver":"codex"}
+    }}));
+    let effort = |id: &str, levels: &[&str]| json!({"optionDescriptors":[{"id":"other","options":[{"id":"no"}]},
+        {"id":id,"options":levels.iter().map(|l| json!({"id":l})).collect::<Vec<_>>()}]});
+    let lists = |gem: V| {
+        write(caches.join("gem.json"), json!({"status":"ready","auth":{"email":"omit-me"},"models":gem}));
+        write(caches.join("gate.json"), json!({"status":"ready","models":[
+            {"slug":"claude-opus-5-5","capabilities":effort("effort", &["low"])},{"slug":"vendor/x:free","isCustom":true}]}));
+        write(caches.join("claudeAgent.json"), json!({"status":"ready","models":[
+            {"slug":"claude-opus-5-5","name":"Claude Opus 5.5","isDefault":true,"capabilities":effort("effort", &["low","high"])},
+            {"slug":"claude-opus-4-5","isLegacy":true}]}));
+        write(caches.join("off.json"), json!({"status":"error","models":[{"slug":"old"}]}));
+    };
+    lists(json!([
+        {"slug":"gemini-helium","isDefault":true,"capabilities":effort("thought_level", &["low","high"])},
+        {"slug":"gemini-orchestrator"}
+    ]));
+    let find = |id: &str| inventory_in(&data).unwrap().into_iter().find(|p| p["Instance"] == id).unwrap();
+    assert!(!json!(inventory_in(&data).unwrap()).to_string().contains("omit-me"));
+    assert_eq!(names(&[find("claudeAgent")])["claude-opus-5-5"], "Claude Opus 5.5");
+    assert!(find("off")["Models"].as_array().unwrap().is_empty());
+    // Another Antigravity account has different models. The new one does not copy them.
+    let mut b = json!({"Accounts":[{"Alias":"first","Driver":"antigravity","Instance":"first","Models":{"gemini-neon":["low"]}}]});
+    for id in ["gem", "gate", "claudeAgent"] {
+        import(&mut b, &find(id)).unwrap();
+    }
+    assert_eq!(b["Accounts"][1]["Models"], json!({"gemini-helium":["low","high"],"gemini-orchestrator":["default"]}));
+    assert_eq!(b["Accounts"][1]["DefaultModel"], "gemini-helium");
+    assert_eq!(b["Accounts"][2]["Models"], json!({"vendor/x:free":["default"]}));
+    assert_eq!(b["Accounts"][3]["Models"], json!({"claude-opus-5-5":["default","low","high"]}));
+    // T3 swaps a model and drops a level. Chosen models stay, with a level they still have.
+    b["Accounts"][1]["ProfileOverrides"] = json!({"Build":{"Model":"gemini-helium","Effort":"high"}});
+    b["ToolThinking"] = json!({"Account":"gem","Model":"gemini-orchestrator"});
+    lists(json!([
+        {"slug":"gemini-helium","capabilities":effort("thought_level", &["low","medium"])},
+        {"slug":"gemini-carbon","isDefault":true,"capabilities":effort("thought_level", &["low"])}
+    ]));
+    let inventory = inventory_in(&data).unwrap();
+    assert_eq!(sync(&mut b, &inventory), ["gem"]);
+    assert_eq!(b["Accounts"][1]["Models"], json!({"gemini-carbon":["low"],"gemini-helium":["low","medium"],"gemini-orchestrator":["default"]}));
+    assert_eq!(b["Accounts"][1]["ProfileOverrides"]["Build"]["Effort"], "medium");
+    assert_eq!(b["Accounts"][0]["Models"], json!({"gemini-neon":["low"]}));
+    let once = b.clone();
+    assert!(sync(&mut b, &inventory).is_empty());
+    assert_eq!(b, once);
+    // A saved profile and tool thinking still name models T3 has dropped. Both keep
+    // working, also when the account is added again.
+    let pair = |model: &str, effort: &str| json!({"overrides":{"gem":{"Build":{"Model":model,"Effort":effort}}}});
+    b["ModelProfiles"] = json!({"Old":pair("gemini-carbon", "low"),"Other":pair("gemini-helium", "medium")});
+    // One ID the router cannot save does not stop the rest.
+    lists(json!([{"slug":"gemini-helium","capabilities":effort("thought_level", &["low"])},{"slug":"gemini-new[1m]"}]));
+    let kept = json!({"gemini-carbon":["low"],"gemini-helium":["low"],"gemini-orchestrator":["default"]});
+    sync(&mut b, &inventory_in(&data).unwrap());
+    assert_eq!(b["Accounts"][1]["Models"], kept);
+    assert_eq!(b["ModelProfiles"], json!({"Old":pair("gemini-carbon", "low"),"Other":pair("gemini-helium", "low")}));
+    import(&mut b, &find("gem")).unwrap();
+    assert_eq!(b["Accounts"][1]["Models"], kept);
+    lists(json!([
+        {"slug":"gemini-helium","capabilities":effort("thought_level", &["low","medium"])},
+        {"slug":"gemini-carbon","isDefault":true,"capabilities":effort("thought_level", &["low"])}
+    ]));
+    // Accounts without choices of their own still pass the settings check.
+    let mut b: V = serde_json::from_str(include_str!("../../bindings.example.json")).unwrap();
+    let r: V = serde_json::from_str(include_str!("../../routes.json")).unwrap();
+    for id in ["gem", "gate", "claudeAgent"] {
+        add_priority(&mut b, &r, &find(id)).unwrap();
+    }
+    sync(&mut b, &inventory);
+    crate::engine::validate(&b, &r).unwrap();
 }
 
 #[test]

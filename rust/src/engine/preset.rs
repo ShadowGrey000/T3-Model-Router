@@ -1,4 +1,4 @@
-use super::domain::{Account, AccountRouting, Bindings, Mission, Priority, Profile, Settings};
+use super::domain::{Account, AccountRouting, Bindings, LADDER, Mission, Priority, Profile, Settings};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -119,7 +119,7 @@ impl Rules {
         // An AI-selected specialist outside this ladder keeps its model.
         let mut tiers = Vec::new();
         if !keep_model && models != 0 {
-            for name in ["Quick", "Survey", "Reason", "Build", "Check", "Critical"] {
+            for name in LADDER {
                 if let Ok(profile) = settings.profile(name) {
                     let (id, _) = self.pick(profile, account);
                     if account.models.contains_key(id) {
@@ -422,6 +422,36 @@ pub fn preset_table(bindings: &Value, routes: &Value) -> Result<PresetTable> {
         table.push((class.name.clone(), row));
     }
     Ok(table)
+}
+
+/// The level closest to `effort` among those a model has.
+pub fn nearest_effort(levels: &[Value], effort: &str) -> Value {
+    let rank = |level: &str| LEVELS.iter().position(|l| *l == level);
+    let wanted = rank(effort);
+    levels
+        .iter()
+        .filter_map(|l| Some((rank(l.as_str()?)?.abs_diff(wanted?), l)))
+        .min_by_key(|(distance, _)| *distance)
+        .map_or_else(|| levels.first().cloned().unwrap_or_default(), |(_, level)| level.clone())
+}
+
+/// The saved or built-in model and effort of one class on every account, before presets.
+pub fn class_choices(
+    bindings: &Value,
+    routes: &Value,
+    class: &str,
+) -> Result<BTreeMap<String, (String, String)>> {
+    let settings = Settings::parse(bindings, routes)?;
+    let class = settings.profile(class)?;
+    Ok(settings
+        .local
+        .accounts
+        .iter()
+        .map(|account| {
+            let (model, effort) = class.selection(account);
+            (account.alias.clone(), (model.to_owned(), effort.to_owned()))
+        })
+        .collect())
 }
 
 /// Preview unsaved desktop choices using the same calculation as dispatch.

@@ -1,37 +1,41 @@
 //! The General page. It draws what happens to a prompt as a map, with the
 //! settings of each step beside it. The map follows edits before they are saved.
+//! The Real time view in now.rs draws running requests with the same parts.
+use super::now::first_line;
 use super::*;
 use router::engine::{Flow, FlowTask};
 use std::rc::Rc;
 
-const WIRE: Color32 = Color32::from_rgb(84, 95, 112);
+pub(super) const WIRE: Color32 = Color32::from_rgb(84, 95, 112);
 /// More tasks than this share the last lane.
-const LANES: usize = 4;
+pub(super) const LANES: usize = 4;
 const SAMPLE: &str = "Find out why the app freezes, fix it, then update the README.";
 
 type Key = (V, V, String, Vec<String>);
 pub type Cache = Option<(Key, Rc<Result<Flow, String>>)>;
 
-struct Node {
+pub(super) struct Node {
     lines: Vec<(String, f32, Color32)>,
     border: Color32,
     /// Chat AI fills this in for each prompt.
     open: bool,
-    number: Option<usize>,
+    /// Work goes on here right now.
+    pub live: bool,
+    pub number: Option<usize>,
     hover: String,
     /// The page, and task class, a click opens.
     link: Option<(usize, String)>,
 }
 
 impl Node {
-    fn new(border: Color32) -> Self {
-        Self { lines: vec![], border, open: false, number: None, hover: String::new(), link: None }
+    pub fn new(border: Color32) -> Self {
+        Self { lines: vec![], border, open: false, live: false, number: None, hover: String::new(), link: None }
     }
-    fn line(mut self, text: impl Into<String>, size: f32, color: Color32) -> Self {
+    pub fn line(mut self, text: impl Into<String>, size: f32, color: Color32) -> Self {
         self.lines.push((text.into(), size, color));
         self
     }
-    fn hover(mut self, text: impl Into<String>) -> Self {
+    pub fn hover(mut self, text: impl Into<String>) -> Self {
         self.hover = text.into();
         self
     }
@@ -39,7 +43,7 @@ impl Node {
         self.link = Some((page, class.to_owned()));
         self
     }
-    fn ai(mut self, ai: bool) -> Self {
+    pub fn ai(mut self, ai: bool) -> Self {
         self.open = ai;
         if ai {
             self.border = VIOLET;
@@ -53,22 +57,35 @@ impl Node {
 
 /// Where wires enter and leave a node that spans the whole map.
 #[derive(Clone, Copy)]
-enum Ports {
+pub(super) enum Ports {
     Center,
     Lanes(usize),
 }
 
-struct Drawing {
+pub(super) struct Drawing {
     width: f32,
-    dim: bool,
+    pub dim: bool,
     /// Bottom ends of the previous step's nodes.
     ends: Vec<Pos2>,
     /// Color of the wires into the next step.
-    wire: Color32,
+    pub wire: Color32,
+    /// Wires into the next step that work moves along, by lane.
+    pub moving: Vec<bool>,
     clicked: Option<(usize, String)>,
 }
 
 impl Drawing {
+    pub fn new(ui: &Ui) -> Self {
+        Self {
+            width: (ui.available_width() * 0.46).clamp(330., 460.),
+            dim: false,
+            ends: vec![],
+            wire: WIRE,
+            moving: vec![],
+            clicked: None,
+        }
+    }
+
     fn shade(&self, color: Color32) -> Color32 {
         if self.dim { color.gamma_multiply(0.38) } else { color }
     }
@@ -85,6 +102,11 @@ impl Drawing {
             paint.extend(Shape::dashed_line(&corners, border, 5., 3.5));
         } else {
             paint.rect_stroke(rect, 9, border, StrokeKind::Inside);
+        }
+        if node.live {
+            let beat = (ui.input(|i| i.time) * 2.6).sin() as f32 * 0.5 + 0.5;
+            let glow = node.border.gamma_multiply(0.15 + 0.35 * beat);
+            paint.rect_stroke(rect.expand(3.), 12, Stroke::new(3_f32, glow), StrokeKind::Middle);
         }
         let mut y = rect.top() + 10.;
         for (i, (text, size, color)) in node.lines.iter().enumerate() {
@@ -141,15 +163,25 @@ impl Drawing {
         } else {
             self.ends.iter().flat_map(|from| to.iter().map(|to| (*from, *to))).collect()
         };
-        for (from, to) in pairs {
+        for (i, (from, to)) in pairs.into_iter().enumerate() {
             let tip = to - vec2(0., 5.);
             let bend = ((tip.y - from.y) * 0.5).max(6.);
-            paint.add(epaint::CubicBezierShape::from_points_stroke(
+            let moving = self.moving.get(i) == Some(&true);
+            let color = if moving { MINT } else { color };
+            let wire = epaint::CubicBezierShape::from_points_stroke(
                 [from, from + vec2(0., bend), tip - vec2(0., bend), tip],
                 false,
                 Color32::TRANSPARENT,
                 Stroke::new(1.6_f32, color),
-            ));
+            );
+            if moving {
+                let time = ui.input(|i| i.time) as f32;
+                for part in 0..2 {
+                    let at = (time * 0.9 + part as f32 / 2.).fract();
+                    paint.circle_filled(wire.sample(at), 3.2, MINT);
+                }
+            }
+            paint.add(wire);
             paint.add(Shape::convex_polygon(
                 vec![to, to + vec2(-4., -7.), to + vec2(4., -7.)],
                 color,
@@ -159,7 +191,7 @@ impl Drawing {
     }
 
     /// One step: its nodes on the left, its settings card on the right.
-    fn step<R>(
+    pub fn step<R>(
         &mut self,
         ui: &mut Ui,
         number: usize,
@@ -241,13 +273,14 @@ impl Drawing {
         }
         self.ends = xs.iter().enumerate().map(|(i, x)| pos2(*x, edge(i).bottom())).collect();
         self.wire = WIRE;
+        self.moving.clear();
         ui.add_space(10.);
         row.inner
     }
 }
 
 /// A setting with its switch on the right.
-fn switch(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
+pub(super) fn switch(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
     ui.horizontal(|ui| {
         let width = ui.available_width() - 52.;
         ui.vertical(|ui| {
@@ -285,22 +318,21 @@ fn choice<T: Copy + PartialEq>(
 }
 
 /// An effort level as a label.
-fn effort_name(effort: &str) -> String {
+pub(super) fn effort_name(effort: &str) -> String {
     let mut letters = effort.chars();
     letters.next().map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
 }
 
-fn note(ui: &mut Ui, text: impl Into<String>, color: Color32) {
+pub(super) fn note(ui: &mut Ui, text: impl Into<String>, color: Color32) {
     ui.add(Label::new(RichText::new(text).color(color).size(12.5)).wrap());
 }
 
 fn preset_menu<T: Copy + PartialEq + serde::Serialize>(
     ui: &mut Ui,
     title: &str,
-    saved: &mut V,
     current: T,
     options: Vec<(T, &str, &str)>,
-) {
+) -> Option<V> {
     let mut value = current;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.;
@@ -312,9 +344,7 @@ fn preset_menu<T: Copy + PartialEq + serde::Serialize>(
             }
         });
     });
-    if value != current {
-        *saved = json!(value);
-    }
+    (value != current).then(|| json!(value))
 }
 
 impl App {
@@ -352,6 +382,34 @@ impl App {
     }
 
     pub(super) fn general(&mut self, ui: &mut Ui) {
+        self.follow();
+        ui.horizontal(|ui| {
+            if segmented(ui, &mut self.now.on, &[
+                (false, "Default", "What happens to your next prompt, with the settings for every step."),
+                (true, "Real time", "What the router is doing right now: the prompt, the tasks and the model on each one."),
+            ]) {
+                // Only Real time reads the plan. Without it the map shows no tasks.
+                self.now.read = None;
+                self.follow();
+            }
+            if !self.now.on {
+                self.now_badge(ui);
+            }
+            small(ui, if self.now.on {
+                "Follows your prompts while the router works on them."
+            } else {
+                "What happens to your next prompt under these settings."
+            });
+        });
+        ui.add_space(6.);
+        if self.now.on {
+            self.real_time(ui);
+        } else {
+            self.settings_map(ui);
+        }
+    }
+
+    fn settings_map(&mut self, ui: &mut Ui) {
         let flow = self.flow();
         let names: BTreeMap<String, String> = rows(&self.b["Accounts"])
             .iter()
@@ -372,13 +430,7 @@ impl App {
             }
         });
         ui.add_space(4.);
-        let mut map = Drawing {
-            width: (ui.available_width() * 0.46).clamp(330., 460.),
-            dim: false,
-            ends: vec![],
-            wire: WIRE,
-            clicked: None,
-        };
+        let mut map = Drawing::new(ui);
         let plan = (*flow).as_ref().ok();
         let ai = plan.map(|f| f.ai).unwrap_or_default();
         let tasks: &[FlowTask] = plan.map(|f| f.tasks.as_slice()).unwrap_or_default();
@@ -430,7 +482,26 @@ impl App {
         });
         map.dim = !on;
 
-        // 2. Tasks.
+        // 2. The AI improves it.
+        let improves = self.b["Enhance"]["On"] == true;
+        let result = self.enhancer.result.as_ref().filter(|(from, ..)| *from == prompt);
+        let node = match result {
+            Some((_, text, _)) => {
+                Node::new(VIOLET).line("Improved", 12., VIOLET).line(format!("“{}”", first_line(text)), 14., TEXT).hover(text)
+            }
+            None if improves => {
+                Node::new(VIOLET).line("AI improves it", 14., VIOLET).line("Before anything else sees it", 12., DIM).ai(true)
+            }
+            None => Node::new(WIRE).line("Used as you typed it", 14., TEXT).line("AI does not change it", 12., DIM),
+        };
+        if improves {
+            map.wire = VIOLET;
+        }
+        map.step(ui, 2, "IMPROVE THE PROMPT", &[node], Some(Ports::Center), |ui| {
+            self.improve_settings(ui, &prompt)
+        });
+
+        // 3. Tasks.
         let whole = self.b["RoutingMode"] == "Prompt";
         let nodes = per_task(&|i, t| {
             let mut node = Node::new(MINT)
@@ -444,9 +515,9 @@ impl App {
         if ai.tasks {
             map.wire = VIOLET;
         }
-        map.step(ui, 2, "SPLIT IT INTO TASKS", &nodes, None, |ui| self.split_settings(ui, plan));
+        map.step(ui, 3, "SPLIT IT INTO TASKS", &nodes, None, |ui| self.split_settings(ui, plan));
 
-        // 3. Accounts.
+        // 4. Accounts.
         let custom = self.b["AccountRouting"] == "Custom";
         let pickable: Vec<String> =
             plan.map(|f| f.pickable.iter().map(|a| label(a)).collect()).unwrap_or_default();
@@ -487,11 +558,11 @@ impl App {
         if ai.account {
             map.wire = VIOLET;
         }
-        map.step(ui, 3, "PICK AN ACCOUNT", &nodes, None, |ui| {
+        map.step(ui, 4, "PICK AN ACCOUNT", &nodes, None, |ui| {
             self.account_settings(ui, &pickable)
         });
 
-        // 4. Models.
+        // 5. Models.
         let fixed = self.b["ModelRouting"] == false;
         let preset = |key: &str| self.b[key].as_str().unwrap_or("Default").to_owned();
         let (model_preset, effort_preset) = (preset("ModelPreset"), preset("EffortPreset"));
@@ -512,7 +583,7 @@ impl App {
                 };
                 node.line(text, 13.5, TEXT)
             } else {
-                node.line(first.map_or("No model", |r| short_model(&r.model)), 13.5, TEXT)
+                node.line(first.map_or("No model".into(), |r| model_name(&self.names, &r.model)), 13.5, TEXT)
             };
             node = if ai_effort {
                 node.line("AI picks effort", 12., VIOLET)
@@ -546,9 +617,9 @@ impl App {
         if ai.model || ai.effort {
             map.wire = VIOLET;
         }
-        map.step(ui, 4, "PICK A MODEL AND EFFORT", &nodes, None, |ui| self.model_settings(ui));
+        map.step(ui, 5, "PICK A MODEL AND EFFORT", &nodes, None, |ui| self.model_settings(ui));
 
-        // 5. Approval.
+        // 6. Approval.
         let start = self.b["AutoExecute"] == "Automatic";
         let node = if start {
             Node::new(MINT)
@@ -559,7 +630,7 @@ impl App {
                 .line("Waits for you", 13.5, GOLD)
                 .line("You approve the plan in the chat", 12., DIM)
         };
-        map.step(ui, 5, "APPROVE THE PLAN", &[node], Some(Ports::Lanes(lanes)), |ui| {
+        map.step(ui, 6, "APPROVE THE PLAN", &[node], Some(Ports::Lanes(lanes)), |ui| {
             let effect = if start {
                 "New plans start right away."
             } else {
@@ -570,7 +641,7 @@ impl App {
             }
         });
 
-        // 6. Runs and limits.
+        // 7. Runs and limits.
         let ask = self.b["Fallback"] == "Ask";
         let nodes = per_task(&|i, t| {
             let next: Vec<_> = t.runs.iter().skip(1).map(|r| label(&r.account)).collect();
@@ -596,15 +667,15 @@ impl App {
                 )
                 .hover(format!("Accounts, in order:\n{}", order.join("\n")))
         });
-        map.step(ui, 6, "RUN THE TASKS, ONE AT A TIME", &nodes, None, |ui| {
+        map.step(ui, 7, "RUN THE TASKS, ONE AT A TIME", &nodes, None, |ui| {
             self.limit_settings(ui)
         });
 
-        // 7. Results.
+        // 8. Results.
         let node = Node::new(MINT)
             .line("Results in your chat", 14., TEXT)
             .line("Each task passes its notes to the next", 12., DIM);
-        map.step(ui, 7, "GET THE RESULTS", &[node], Some(Ports::Center), |ui| {
+        map.step(ui, 8, "GET THE RESULTS", &[node], Some(Ports::Center), |ui| {
             note(
                 ui,
                 "History lists every prompt with its tasks. Usage shows what each account has left.",
@@ -626,12 +697,13 @@ impl App {
         let mode = self.b["RoutingMode"].as_str().unwrap_or("Mission").to_owned();
         let mut selected = mode.as_str();
         let effect = match selected {
+            "Prompt" if self.b["Enhance"]["On"] == true => "The improved prompt goes to one account and model.",
             "Prompt" => "Your original text goes to one account and model.",
             "Auto" => "Each separate action becomes its own task.",
             _ => "Tasks follow the script or workflow from the Mission tab.",
         };
         let options = [
-            ("Prompt", "Prompt", "One task with your original text."),
+            ("Prompt", "Prompt", "One task with the whole prompt."),
             ("Auto", "Auto", "One task per action you ask for."),
             ("Mission", "Mission", "The steps from the Mission tab."),
         ];
@@ -658,7 +730,11 @@ impl App {
         };
         let mut ai = forced || self.b["AiRouting"] == true;
         let effect = if forced {
-            "Chat AI splits it too, because it picks the account, model or effort below."
+            if self.b["Enhance"]["On"] == true {
+                "Chat AI splits it too, because it improves the prompt above."
+            } else {
+                "Chat AI splits it too, because it picks the account, model or effort below."
+            }
         } else if ai {
             "Your T3 chat model reads the prompt and splits it."
         } else {
@@ -767,27 +843,33 @@ impl App {
                     }
                 }
             }
-            if !was && ui.button("Edit models").on_hover_text("Open Models, Custom.").clicked() {
+            if was {
+                if ui.button("Picker options").on_hover_text("Open the AI model picker in Models.").clicked() {
+                    self.page = MODELS;
+                }
+            } else if ui.button("Edit models").on_hover_text("Open Models, Custom.").clicked() {
                 self.open_custom("");
             }
         });
         ui.horizontal(|ui| {
             let model = serde_json::from_value(self.b["ModelPreset"].clone()).unwrap_or_default();
-            preset_menu(
+            if let Some(value) = preset_menu(
                 ui,
                 "Model preset",
-                &mut self.b["ModelPreset"],
                 model,
                 model_choices(model),
-            );
+            ) {
+                self.b["ModelPreset"] = value;
+            }
             let effort = serde_json::from_value(self.b["EffortPreset"].clone()).unwrap_or_default();
-            preset_menu(
+            if let Some(value) = preset_menu(
                 ui,
                 "Effort preset",
-                &mut self.b["EffortPreset"],
                 effort,
                 effort_choices(),
-            );
+            ) {
+                self.b["EffortPreset"] = value;
+            }
         });
     }
 

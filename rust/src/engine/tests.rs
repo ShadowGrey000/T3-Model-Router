@@ -94,7 +94,7 @@ fn thinking_prefers_prompt_sender_and_respects_provider_permission() {
 }
 
 #[test]
-fn build_uses_hydrogen_on_plus_only_and_honors_manual_overrides() {
+fn an_account_without_the_class_model_uses_one_it_has() {
     let mut h = Harness::new();
     let mut plus = h.bindings["Accounts"][2].clone();
     plus["Alias"] = json!("plus");
@@ -120,7 +120,9 @@ fn build_uses_hydrogen_on_plus_only_and_honors_manual_overrides() {
     h.call("router_override", json!({"step":1,"profile":"Build"}))
         .unwrap();
     let d = h.call("router_next_dispatch", json!({})).unwrap();
-    assert_eq!(d["fallbacks"], json!([]));
+    // Check is the closest class whose model the second account offers.
+    assert_eq!(d["delegateTarget"]["model"], "gemini-4-neon");
+    assert_eq!(d["fallbacks"][0]["delegateTarget"]["model"], "gemini-helium");
     h.call("router_mode",json!({"profileOverrides":{"plus":{"Build":{"model":"gemini-4-hydrogen","effort":"medium"}}}})).unwrap();
     let d = h.call("router_next_dispatch", json!({})).unwrap();
     assert_eq!(d["delegateTarget"]["model"], "gemini-4-neon");
@@ -150,7 +152,8 @@ fn build_uses_hydrogen_on_plus_only_and_honors_manual_overrides() {
         json!({"profileOverrides":{"plus":{"Build":null}}}),
     )
     .unwrap();
-    assert!(h.call("router_next_dispatch", json!({})).is_err());
+    let d = h.call("router_next_dispatch", json!({})).unwrap();
+    assert_eq!(d["delegateTarget"]["model"], "gemini-helium");
 }
 
 #[test]
@@ -177,6 +180,8 @@ fn legacy_config_and_views() {
 #[test]
 fn planner_matches_legacy_and_keeps_guards() {
     let mut h = Harness::new();
+    // This test checks the default workflow, even in a checkout used by the app.
+    h.routes["WorkflowStyle"] = json!("Default");
     let plan = h.plan("Inspect the existing cache, design a migration, implement safe concurrency and test the edge cases. Then write a README.");
     let got: Vec<_> = plan["tasks"]
         .as_array()
@@ -1696,4 +1701,97 @@ fn flow_shows_what_a_request_would_do() {
     let map = show(&h, &[]);
     assert_eq!(map.ai, super::AiParts { tasks: true, account: true, model: true, effort: false });
     assert_eq!(map.pickable.len(), 3);
+}
+
+#[test]
+fn every_class_has_a_model_on_accounts_with_other_lists() {
+    let mut h = Harness::new();
+    let mut models = |list: Value, first: Value| {
+        h.bindings["Accounts"][0]["Models"] = list;
+        h.bindings["Accounts"][0]["DefaultModel"] = first;
+        let table = super::preset_table(&h.bindings, &h.routes).unwrap();
+        let pick = |class: &str| {
+            let row = &table.iter().find(|(name, _)| name == class).unwrap().1;
+            let target = row.get("personal").unwrap_or_else(|| panic!("{class} has no model"));
+            format!("{} {}", target.model, target.effort)
+        };
+        ["Quick", "Build", "Critical"].map(pick)
+    };
+    // A newer version of the same model comes first, then the closest class.
+    assert_eq!(
+        models(json!({"gpt-6-luna":["low"],"gpt-6.4-sol":["low","medium"],"gpt-6.10-sol":["low","medium"]}), json!(null)),
+        ["gpt-6-luna low", "gpt-6.10-sol medium", "gpt-6.10-sol medium"]
+    );
+    // Nothing familiar: the model T3 starts with, at the closest effort it has.
+    assert_eq!(
+        models(json!({"alpha":["high"],"nova":["low","high"]}), json!("nova")),
+        ["nova low", "nova low", "nova high"]
+    );
+}
+
+#[test]
+fn a_script_step_runs_at_the_closest_level_its_model_still_has() {
+    let mut h = Harness::new();
+    h.bindings["RoutingMode"] = json!("Mission");
+    h.bindings["MissionProfiles"]["Default"]["steps"] = json!([
+        {"Kind":"Change","Profile":"Build","Goal":"Do it","Pin":"personal","Model":"gpt-6.3-astra","Effort":"max"}
+    ]);
+    h.bindings["Accounts"][0]["Models"]["gpt-6.3-astra"] = json!(["low","medium","high"]);
+    let view = h.plan("Do it");
+    let options = &view["tasks"][0]["primary"]["delegateTarget"]["options"];
+    assert_eq!(options["reasoningEffort"], "high");
+}
+
+#[test]
+fn an_improved_prompt_replaces_the_text_but_keeps_the_original() {
+    let mut h = Harness::new();
+    h.call("router_mode", json!({"routingMode":"Prompt","aiRouting":false,"improvePrompts":true})).unwrap();
+    h.bindings["Enhance"]["Styles"] = json!(["Checks"]);
+    let text = "fix teh login";
+    let req = h.plan(text);
+    assert_eq!(req["action"], "choose_routes");
+    let ask = req["improvePrompt"].as_str().unwrap();
+    assert!(ask.contains("how to check") && !ask.contains("numbered steps"), "{ask}");
+    let mut args = json!({"mission":text,"aiDecision":{"revision":req["revision"],"tasks":[selection("personal")]}});
+    let error = h.call("router_plan", args.clone()).unwrap_err().to_string();
+    assert!(error.contains("improved prompt"), "{error}");
+    args["aiDecision"]["prompt"] = json!("Fix the login.");
+    let view = h.call("router_plan", args).unwrap();
+    assert_eq!((&view["objective"], &view["originalPrompt"]), (&json!("Fix the login."), &json!(text)));
+    // Prompt mode sends one prompt and nothing else.
+    assert_eq!(h.call("router_next_dispatch", json!({})).unwrap()["prompt"], "Fix the login.");
+    // Several tasks also get the user's own words.
+    let req = h.call("router_plan", json!({"mission":text,"routingMode":"Auto"})).unwrap();
+    let mut task = selection("personal");
+    task["goal"] = json!("Fix it");
+    h.call("router_plan", json!({"mission":text,"routingMode":"Auto","aiDecision":{"revision":req["revision"],"tasks":[task],"prompt":"Fix the login."}})).unwrap();
+    let prompt = h.call("router_next_dispatch", json!({})).unwrap()["prompt"].to_string();
+    assert!(prompt.contains("Fix the login.") && prompt.contains(text), "{prompt}");
+    h.call("router_mode", json!({"improvePrompts":false})).unwrap();
+    assert!(h.plan(text)["tasks"].is_array());
+}
+
+#[test]
+fn the_ai_picks_only_models_left_on_and_hears_the_users_preference() {
+    let mut h = Harness::new();
+    h.call("router_mode", json!({"accountRouting":"Ai","modelPreset":"Auto","effortPreset":"Auto","routingMode":"Prompt"})).unwrap();
+    let chosen = selection("personal");
+    let model = chosen["model"].as_str().unwrap().to_owned();
+    h.bindings["AiPicker"] = json!({"Favor":"Quota","Notes":"Use Luna for docs.","Skip":{"personal":[model]}});
+    let req = h.plan("Do it");
+    let account = req["accounts"].as_array().unwrap().iter().find(|a| a["account"] == "personal").unwrap();
+    assert!(account["models"].get(&model).is_none());
+    assert!(!account["lightToStrong"].to_string().contains(&model));
+    assert!(!account["profileDefaults"].to_string().contains(&model));
+    let text = req["instructions"].as_str().unwrap();
+    assert!(text.contains("save quota") && text.contains("Use Luna for docs.") && !text.contains("{favor}"), "{text}");
+    let args = json!({"mission":"Do it","aiDecision":{"revision":req["revision"],"tasks":[chosen]}});
+    let error = h.call("router_plan", args).unwrap_err().to_string();
+    assert!(error.contains("off for AI picks"), "{error}");
+    // Turning everything off would leave no choice, so the list is ignored.
+    let all: Vec<_> = h.bindings["Accounts"][0]["Models"].as_object().unwrap().keys().cloned().collect();
+    h.bindings["AiPicker"]["Skip"]["personal"] = json!(all);
+    let req = h.plan("Do it");
+    let args = json!({"mission":"Do it","aiDecision":{"revision":req["revision"],"tasks":[selection("personal")]}});
+    h.call("router_plan", args).unwrap();
 }

@@ -8,11 +8,17 @@ The desktop app, the CLI and T3 chats share the same settings. Click **Save chan
 
 General draws what happens to a prompt, with the settings of each step beside it. The map redraws as you change a setting, before you save. Violet dashed boxes are choices the AI makes, green ones follow your settings, and gold ones wait for you or show what happens on a limit. Type your own example prompt to see its path. The example uses local rules, so the AI may split a real request differently.
 
+Switch to **Real time** to follow a routed prompt, the tasks it becomes and the account, model and effort for each task. Pick a project to follow it, or use **Latest activity**. The map updates as the router receives calls. When T3 identifies the active chat, you can also see its latest assistant message. **Default** returns to the preview.
+
+Use **Improve prompts with AI** to rewrite new requests automatically. Choose styles and add your own guidance. In Prompt mode, the worker receives the rewritten text. In Auto and Mission, your original wording takes priority if the two differ.
+
+**Improve this prompt now** tries the example once, even with automatic improvement off. If asked, enter a T3 project folder or ID. This sends the example to a separate **Prompt enhancer** chat using the Tool thinking selection and consumes quota. Choose **Copy** to reuse the result. **Clear** removes the preview from the app. T3 keeps its own chat.
+
 ### How requests run
 
 | Mode | “Implement a cache and test it” |
 | --- | --- |
-| **Prompt** | One account and model receive your text unchanged and reply normally |
+| **Prompt** | One account and model receive your prompt and reply normally |
 | **Auto** | Two tasks: Build implements, Check tests. A single action stays one task |
 | **Mission** | The workflow selected in **Mission** runs in order |
 
@@ -45,11 +51,13 @@ The app lists the accounts enabled in T3 Code. Choose **Add to priority** beside
 - **Priority.** New tasks try High first, then Medium, then Low. Drag a row or use its arrows to order accounts within a tier.
 - **Budget.** The number is a soft token budget. Work prefers an account with room. Zero turns it off.
 - **Remove.** The minus button takes an account out of priority and keeps its settings.
-- **Models.** Claude accounts get the models T3 Code lists. OpenRouter and other gateways use the custom models set in T3 Code. The app asks for a model ID only when T3 Code lists none.
+- **Models.** Accounts get the models T3 Code lists. OpenRouter and other gateways use the custom models set in T3 Code. The app asks for a model ID only when T3 Code lists none.
 
 ## Models
 
 **Tool thinking** sets the account and model for tasks that think in their own run. Planning still starts in your chat.
+
+In **AI model picker**, choose whether the AI decides the account, model or effort. Pick **Balanced**, **Best quality**, **Fastest** or **Save quota**, and add guidance if needed. Expand the model list to exclude individual models from AI picks. Keep at least one enabled per account.
 
 ### Presets
 
@@ -90,11 +98,15 @@ Token counts and budgets are local estimates. They improve as finished runs repo
 
 ## History
 
-The current request with its tasks and results, then the last 50 requests. **Edit, preview and run** can add, change or reorder tasks, change the request's policy, clear limits, and preview each task with **Dry run**.
+Turn **Save history** off and click **Save changes** to stop archiving prompts and results. Each project keeps its current request and live activity so you can resume work. Switching saving back on leaves requests made while it was off out of the archive. **Delete saved history** removes the router's saved past prompts and results. It leaves T3 chats alone.
+
+**Edit, preview and run** can add, change or reorder tasks, change the request's policy, clear limits, and preview each task with **Dry run**.
 
 **Run** sends tasks to an idle thread of the project set in `bindings.local.json`. This uses account quota and can change that thread's model. If the result of a send is uncertain, the task stays in Review until you have checked the thread.
 
 ## T3 chat
+
+Use the arrows on the right of a chat to jump between prompts, or point at the counter to pick a prompt from the list. A **+** means more prompts are available through **Load earlier prompts**. The **Running now** card shows the active account, model and effort. Click the compact card to expand it in a narrow window.
 
 With automatic routing on, send a request as usual. You can also ask for one thing at a time:
 
@@ -141,6 +153,7 @@ Change the defaults with `mode`:
 .\RouterCli.exe mode --priority codex=High --priority studio=Medium
 .\RouterCli.exe mode --fallback Ask --allow-provider-change true
 .\RouterCli.exe mode --model-routing false --quota-rerouting false
+.\RouterCli.exe mode --improve-prompts true --history false
 ```
 
 `connect-t3` and `disconnect-t3` add and remove the router in T3 Code's settings. The installer uses them. Close T3 Code first.
@@ -157,6 +170,8 @@ For a plan with AI choices, run `plan` once, then again with `--ai-decision FILE
 | `AccountOrder` | The accounts in use, in order |
 | `AccountRouting`, `ClassOrder` | `Off`, `Ai` or `Custom`, and the order for each class |
 | `ModelPreset`, `EffortPreset` | The presets |
+| `AiPicker` | Preference, guidance and models excluded from AI picks |
+| `Enhance`, `KeepHistory` | Prompt improvement settings and the history switch |
 | `RoutingMode` | `Prompt`, `Auto` or `Mission` |
 | `Fallback` | `Off`, `Ask` or `Automatic` |
 | `ProjectId`, `Workspace` | The T3 project for live runs from the app and CLI |

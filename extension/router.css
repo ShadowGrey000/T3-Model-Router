@@ -1,5 +1,5 @@
 /* Colors follow the active T3 theme. The accent is the only fixed hue. */
-.t3-router-running, .t3-router-chat, .t3-router-tools {
+.t3-router-running, .t3-router-chat, .t3-router-tools, .t3-router-prompts {
   --router-accent: color-mix(in srgb, #30b594 72%, currentColor);
   --router-line: color-mix(in srgb, currentColor 14%, transparent);
   --router-soft: color-mix(in srgb, currentColor 6%, transparent);
@@ -32,9 +32,92 @@
 .t3-router-running dl div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
 .t3-router-running dt { color: var(--router-dim); }
 .t3-router-running dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+
+/* The same card at the top right of the chat. Like the prompts below, it stays under
+   T3's banners, message box and Thread Details. */
+.t3-router-card {
+  position: absolute;
+  top: 12px;
+  right: calc(var(--chat-lane-inset-end, 0px) + 18px);
+  z-index: 5;
+  width: max-content;
+  max-width: min(220px, calc(100% - 36px));
+  margin: 0;
+  padding: 0;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
+}
+.t3-router-card[data-open="true"] { width: 220px; }
+/* With no room beside the messages it hangs from the top edge. T3 fades the messages there
+   and puts a chosen prompt 24px below it, so one line covers neither. */
+.t3-router-card[data-room="false"] { top: 0; border-top: 0; border-radius: 0 0 10px 10px; }
+.t3-router-card[data-room="false"] > button { padding-block: 3px; border-radius: 0 0 10px 10px; line-height: 16px; }
+.t3-router-card[data-room="false"] strong { font-size: 12px; }
+/* T3's search field and banners use the same corner. */
+:has(> [data-thread-find-bar]) .t3-router-card { top: 56px; }
+:has(> [data-thread-find-bar], > .chat-banner-lane > *) .t3-router-card[data-room="false"] { display: none; }
+.t3-router-card > button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 7px 10px; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.t3-router-card > button:hover { background: var(--router-hover); }
+.t3-router-card > button:focus-visible { outline: 2px solid var(--router-accent); outline-offset: 1px; }
+.t3-router-card > button > span { flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .4; }
+.t3-router-card > button > span[data-running="true"] { background: var(--router-accent); opacity: 1; animation: t3-router-pulse 1.6s ease-in-out infinite; }
+.t3-router-card strong { flex: none; }
+.t3-router-card em { min-width: 0; overflow: hidden; color: var(--router-dim); font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+.t3-router-card svg { flex: none; width: 12px; height: 12px; margin-inline-start: auto; opacity: .6; }
+.t3-router-card dl { margin: 0; padding: 2px 10px 10px 25px; }
+.t3-router-card svg path, .t3-router-step path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Your prompts, at the right edge of the chat. The heights below keep the rail clear of
+   the card above it and the message box under it. */
+.t3-router-prompts {
+  position: absolute;
+  top: calc(50% - 20px);
+  right: calc(var(--chat-lane-inset-end, 0px) + 14px);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  transform: translateY(-50%);
+  color: var(--foreground, inherit);
+  font-size: 12px;
+}
+/* T3 leaves 32px between the messages and an open Thread Details. The rail fits there. */
+:has(> [data-thread-details-panel="inline"]) .t3-router-prompts { right: calc(var(--thread-details-panel-width, 17.5rem) + 14px); }
+/* In a window under 640px T3 leaves 12px beside the messages. Keep its usual margin for the rail. */
+@media (width < 640px) {
+  :has(> .t3-router-prompts) .messages-timeline-scroll { padding-inline-end: calc(3rem + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px)); }
+}
+/* An open list may cover the message box, but not T3's banners. */
+.t3-router-prompts:has(> .t3-router-prompt-list) { z-index: 25; }
+:where(.t3-router-prompts) button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.t3-router-prompts button:focus-visible { outline: 2px solid var(--router-accent); outline-offset: 1px; }
+.t3-router-rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 1px; border: 1px solid var(--router-line); border-radius: 10px; background: var(--popover, var(--background, Canvas)); }
+.t3-router-step { display: grid; place-items: center; width: 24px; height: 20px; border-radius: 6px; }
+.t3-router-step:hover:not(:disabled), .t3-router-count:hover { background: var(--router-hover); }
+.t3-router-step:disabled { opacity: .3; cursor: default; }
+.t3-router-step svg { width: 12px; height: 12px; }
+.t3-router-count { display: grid; justify-items: center; width: 24px; padding: 2px 0; border-radius: 5px; font-size: 11px; line-height: 13px; font-variant-numeric: tabular-nums; }
+.t3-router-count b { font-weight: 600; }
+.t3-router-count span { color: var(--router-dim); font-size: 10px; }
+.t3-router-count span[data-long="true"] { font-size: 8.5px; letter-spacing: -.2px; }
+.t3-router-ticks { display: flex; flex-direction: column; align-items: center; width: 24px; max-height: min(38cqh, 100cqh - 404px); }
+.t3-router-ticks button { display: grid; flex: 0 1 11px; place-items: center; width: 24px; height: 11px; min-height: 0; }
+.t3-router-ticks button::before { content: ""; width: 9px; height: 2px; border-radius: 1px; background: currentColor; opacity: .28; transition: width .15s, opacity .15s; }
+.t3-router-ticks button:hover::before { width: 16px; opacity: .8; }
+.t3-router-ticks button[data-in-view="true"]::before { opacity: .65; }
+.t3-router-ticks button[data-current="true"]::before { width: 16px; background: var(--router-accent); opacity: 1; }
+/* The padding bridges the gap, so moving to the list keeps it open. */
+.t3-router-prompt-list { position: absolute; top: 50%; right: 100%; padding-inline-end: 8px; transform: translateY(-50%); }
+.t3-router-prompt-list > div { display: flex; flex-direction: column; gap: 1px; width: min(320px, calc(100cqw - 90px)); max-height: min(420px, 70cqh); padding: 6px; overflow-y: auto; border: 1px solid var(--router-line); border-radius: 12px; background: var(--popover, var(--background, Canvas)); box-shadow: 0 8px 28px rgb(0 0 0 / 24%); }
+.t3-router-prompt-list strong { padding: 4px 8px 6px; font-size: 13px; font-weight: 600; }
+.t3-router-prompt-list button { display: flex; flex: none; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 7px; text-align: start; }
+.t3-router-prompt-list button:hover { background: var(--router-hover); }
+.t3-router-prompt-list .t3-router-earlier { color: var(--router-accent); font-weight: 500; }
+.t3-router-prompt-list button[aria-current] { background: var(--router-soft); }
+.t3-router-prompt-list i { flex: none; min-width: 16px; color: var(--router-dim); font-size: 11px; font-style: normal; font-variant-numeric: tabular-nums; }
+.t3-router-prompt-list button[aria-current] i { color: var(--router-accent); font-weight: 600; }
+.t3-router-prompt-list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes t3-router-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) {
-  .t3-router-running header span::before, .t3-router-chat b::before { animation: none !important; }
+  .t3-router-running header span::before, .t3-router-chat b::before, .t3-router-card span { animation: none !important; }
 }
 
 /* First line of the message box */

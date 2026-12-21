@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.0
+
+### New
+
+- **Real time map.** Switch from Default to Real time in General to follow a routed prompt, see which account and model take each task, and watch progress and account switches.
+- **Prompt improvement.** Try a rewrite in General, copy the result, or turn on automatic improvement. Choose clearer wording, more detail, steps, checks or a shorter prompt.
+- **AI model picker.** Choose which decisions the AI makes, exclude individual models and favor quality, speed or saving quota.
+- **History controls.** Stop saving past requests and results, or delete existing history. Each project keeps its current request so work can continue.
+- **T3 Code extension.** Jump to an earlier prompt with the arrows or prompt list. The Running now card shows the account, model and effort even when Thread Details is closed.
+
+### Fixes
+
+- Presets now use the models and effort levels T3 lists for each account. Adding an account fills in its choices automatically.
+- Opening the app no longer marks untouched settings as changed.
+- Router controls stay visible when you reopen an existing chat.
+
 ## 1.4.1
 
 Installer fixes. See [1.4.0](https://github.com/ShadowGrey000/T3-Model-Router/releases/tag/v1.4.0) for the new features.

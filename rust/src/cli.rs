@@ -13,6 +13,7 @@ const HELP: &str = "T3 Model Router   |   RouterCli [--root DIR] [--workspace DI
        [--priority alias=High|Medium|Low] [--fallback Off|Ask|Automatic] [--order a,b] [--budget alias=tokens|null]
        [--account-profile alias/Profile=model,effort | alias/Profile=auto]
        [--model-routing true|false] [--quota-rerouting true|false] [--allow-provider-change true|false]
+       [--improve-prompts true|false] [--history true|false]
   accounts | show | plan TEXT (or - for stdin) [--routing-mode Prompt|Auto|Mission] | dry-run [--step N | --all]
   plan TEXT [--ai-routing true|false] [--ai-decision FILE]
   override N [--goal TEXT] [--kind KIND] [--profile NAME] [--pin ALIAS]
@@ -268,6 +269,8 @@ pub fn main(preview: bool) -> Result<()> {
                     "--ai-routing" => a["aiRouting"] = boolean(&value)?.into(),
                     "--model-routing" => a["modelRouting"] = boolean(&value)?.into(),
                     "--quota-rerouting" => a["quotaRerouting"] = boolean(&value)?.into(),
+                    "--improve-prompts" => a["improvePrompts"] = boolean(&value)?.into(),
+                    "--history" => a["keepHistory"] = boolean(&value)?.into(),
                     "--ai-decision" => a["aiDecision"] = store::read(std::path::Path::new(&value))?,
                     "--routing-mode" => a["routingMode"] = value.into(),
                     "--auto-route" => a["autoRoute"] = boolean(&value)?.into(),
@@ -330,7 +333,7 @@ pub fn main(preview: bool) -> Result<()> {
     );
     ensure!(cmd == "mode" || a.get("priorities").is_none(),"--priority requires mode");
     ensure!(cmd == "mode" || a.get("modelPreset").is_none(),"--model-preset requires mode");
-    for (key, flag) in [("effortPreset", "--effort-preset"), ("accountRouting", "--account-routing"), ("classOrder", "--class-order"), ("modelRouting", "--model-routing"), ("quotaRerouting", "--quota-rerouting")] {
+    for (key, flag) in [("effortPreset", "--effort-preset"), ("accountRouting", "--account-routing"), ("classOrder", "--class-order"), ("modelRouting", "--model-routing"), ("quotaRerouting", "--quota-rerouting"), ("improvePrompts", "--improve-prompts"), ("keepHistory", "--history")] {
         ensure!(cmd == "mode" || a.get(key).is_none(), "{flag} requires mode");
     }
     ensure!(matches!(cmd.as_str(),"mode"|"plan") || a.get("aiRouting").is_none(),"--ai-routing requires mode or plan");

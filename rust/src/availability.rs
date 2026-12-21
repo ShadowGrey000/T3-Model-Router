@@ -9,6 +9,9 @@ use std::{collections::BTreeMap, path::Path};
 struct Cache {
     last_poll: i64,
     blocked: BTreeMap<String, Block>,
+    /// Lowest remaining share T3 reported for each account, in percent.
+    #[serde(default)]
+    left: BTreeMap<String, f64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,6 +56,7 @@ fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64) {
         return;
     }
     let mut positive = false;
+    let mut lowest: Option<f64> = None;
     let mut exhausted = false;
     let mut reset = Some(0);
     for window in rows(&limits["windows"]) {
@@ -68,6 +72,9 @@ fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64) {
         let left = window["remainingPercent"]
             .as_f64()
             .or_else(|| window["usedPercent"].as_f64().map(|n| 100. - n));
+        if let Some(n) = left {
+            lowest = Some(lowest.map_or(n, |low| low.min(n)));
+        }
         match left {
             Some(n) if n <= 0. => {
                 exhausted = true;
@@ -77,6 +84,10 @@ fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64) {
             None => (),
         }
     }
+    match lowest {
+        Some(n) => cache.left.insert(id.clone(), n.clamp(0., 100.)),
+        None => cache.left.remove(&id),
+    };
     if exhausted {
         let confirmed = cache.blocked.get(&id).is_some_and(|b| b.confirmed);
         cache.blocked.insert(
@@ -208,6 +219,22 @@ pub fn limited(root: &Path, b: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The share of quota each account has left, by alias, from the last poll. Without
+/// rerouting nothing is polled, so saved readings can be old and do not count.
+pub(crate) fn left(root: &Path, b: &Value) -> BTreeMap<String, f64> {
+    if !rerouting(b) {
+        return BTreeMap::new();
+    }
+    let cache: Cache = read(&root.join("availability.local.json"))
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    rows(&b["Accounts"])
+        .iter()
+        .filter_map(|a| Some((s(&a["Alias"]).to_owned(), *cache.left.get(&key(a))?)))
+        .collect()
+}
+
 /// Bring a saved request's automatic limits up to date. Accounts set aside by
 /// hand stay. Returns whether anything changed.
 pub(crate) fn sync(m: &mut Value, blocked: &[String]) -> bool {
@@ -274,6 +301,17 @@ mod tests {
         cache.blocked.clear();
         observe(&mut cache, &account, &sample, now + 49 * 3600000);
         assert!(!cache.blocked.contains_key(&k));
+    }
+
+    #[test]
+    fn old_readings_do_not_count_without_rerouting() {
+        let d = tempfile::tempdir().unwrap();
+        let cache = json!({"last_poll":1,"blocked":{},"left":{"codex:one":3.0}});
+        atomic(&d.path().join("availability.local.json"), &cache).unwrap();
+        let mut b = json!({"QuotaRerouting":true,"Accounts":[{"Alias":"a","Instance":"one","Driver":"codex"}]});
+        assert_eq!(left(d.path(), &b)["a"], 3.);
+        b["QuotaRerouting"] = json!(false);
+        assert!(left(d.path(), &b).is_empty());
     }
 
     #[test]

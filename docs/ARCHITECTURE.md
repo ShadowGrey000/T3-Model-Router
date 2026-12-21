@@ -38,7 +38,7 @@ For each task the engine ranks the accounts, then checks them in that order:
 1. **Rank.** An account pinned to the task is the only candidate. Otherwise the class order from **Models → Custom** comes first, then High, Medium and Low priority. An account the AI picked moves to the front of its priority tier.
 2. **Provider.** Accounts of another provider are left out unless **Provider change** is on.
 3. **Limit.** Accounts with a confirmed limit are skipped. So are accounts that T3 reports as out of quota, when **Quota rerouting** is on.
-4. **Model.** An account that does not support the chosen model and effort is skipped.
+4. **Model.** Built-in presets adapt to the models and effort levels on each account. An explicit assignment still has to be supported.
 5. **Budget.** If the estimate is over the first account's soft token budget and another candidate has room, that one goes first. If none has room, the task runs with a warning.
 
 With **Account switching** off there is no second candidate: if the first account cannot take the task, the task stops.
@@ -67,9 +67,13 @@ rust/src/
   bin/RouterCli.rs     command line entry
   bin/Preview.rs       offline preview entry
   desktop/map.rs       the process map on the General page
+  desktop/now.rs       real-time request view
+  desktop/assist.rs    prompt improvement controls
+  activity.rs          live request activity
   desktop/custom.rs    the Custom table on the Models page
   engine.rs            MCP operations as pure functions
   engine/
+    assist.rs          prompt improvement options
     domain.rs          settings, tasks and validation
     planner.rs         modes, workflows and keyword rules
     routing.rs         account ranking, targets, limits and dispatch
@@ -108,7 +112,10 @@ All of these are in the router folder and are ignored by git, except `routes.jso
 | `routes.json` | Task rules, class defaults and planning options |
 | `mission.local.json` | The current request of the default project |
 | `missions/` | Current requests of other projects, the last 50 requests and the last 500 results |
+| `missions/live.local.json` | Latest activity for up to 12 projects, with up to 60 events each |
 | `availability.local.json` | Known limits and when they reset |
+
+Turning off history stops new archive entries and result logging. Each project keeps its current plan and latest activity. Requests made with saving off stay out of the archive after saving resumes. Deleting history clears the request and result archives and leaves current plans and live activity in place.
 
 Saves go to a temporary file that replaces the original, so a crash cannot leave half a file. Settings changed elsewhere are detected before saving.
 

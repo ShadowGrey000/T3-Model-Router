@@ -10,7 +10,7 @@
 .PARAMETER Directory
   Where to install. Defaults to %LOCALAPPDATA%\T3 Model Router.
 .PARAMETER Version
-  A release tag such as v1.4.1. Defaults to the latest release.
+  A release tag such as v1.5.0. Defaults to the latest release.
 .PARAMETER Package
   Use a downloaded T3-Model-Router-Windows-x64.zip instead of downloading one.
 .PARAMETER SkipExtension

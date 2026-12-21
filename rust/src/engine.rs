@@ -14,14 +14,17 @@ macro_rules! pattern {
 }
 
 mod ai;
+mod assist;
+pub use assist::{Favor, Style, enhance_instruction};
 mod domain;
 mod flow;
 pub use flow::{AiParts, Flow, FlowRun, FlowTask, flow};
 mod planner;
 pub use planner::{StepPrompt, step_prompts};
 mod preset;
-pub use preset::{EffortPreset, ModelPreset, preset_preview, preset_table, split_presets, split_routing};
+pub use preset::{EffortPreset, ModelPreset, class_choices, nearest_effort, preset_preview, preset_table, split_presets, split_routing};
 pub use domain::{AccountRouting, default_model, provider_family};
+pub(crate) use domain::model_id;
 mod routing;
 #[cfg(test)]
 mod tests;
@@ -147,6 +150,8 @@ pub(crate) fn call_available(
             let ai = args.boolean("aiRouting")?;
             let model_routing = args.boolean("modelRouting")?;
             let quota_rerouting = args.boolean("quotaRerouting")?;
+            let improve = args.boolean("improvePrompts")?;
+            let history = args.boolean("keepHistory")?;
             let preset = args.string("modelPreset")?.map(|name| {
                 ModelPreset::ALL.into_iter().find(|p| p.label() == name).context("Unknown model preset.")
             }).transpose()?;
@@ -158,7 +163,7 @@ pub(crate) fn call_available(
             }).transpose()?;
             let class_order = args.get("classOrder");
             if patch.changed() || account_routing.is_some() || class_order.is_some() || effort_preset.is_some() || priorities.is_some() || overrides.is_some() || mode.is_some() || ai.is_some() || preset.is_some()
-                || model_routing.is_some() || quota_rerouting.is_some() {
+                || model_routing.is_some() || quota_rerouting.is_some() || improve.is_some() || history.is_some() {
                 let mut candidate = bindings.clone();
                 if let Some(changes) = priorities {
                     let accounts = candidate["Accounts"].as_array_mut().context("Missing accounts")?;
@@ -189,7 +194,10 @@ pub(crate) fn call_available(
                 if let Some(enabled) = ai {
                     candidate["AiRouting"] = json!(enabled);
                 }
-                for (key, value) in [("ModelRouting", model_routing), ("QuotaRerouting", quota_rerouting)] {
+                if let Some(on) = improve {
+                    candidate["Enhance"]["On"] = json!(on);
+                }
+                for (key, value) in [("ModelRouting", model_routing), ("QuotaRerouting", quota_rerouting), ("KeepHistory", history)] {
                     if let Some(enabled) = value {
                         candidate[key] = json!(enabled);
                     }
@@ -683,6 +691,9 @@ fn mode_view(settings: &Settings, bindings: &Value) -> Value {
         "classOrder": local.class_order,
         "modelRouting": local.model_routing,
         "quotaRerouting": crate::availability::rerouting(bindings),
+        "improvePrompts": local.enhance.on,
+        "aiPicker": {"favor":local.ai_picker.favor,"notes":local.ai_picker.notes,"skip":local.ai_picker.skip},
+        "keepHistory": crate::store::keeps_history(bindings),
         "modelPreset": local.model_preset,
         "modelPresets": ModelPreset::ALL.map(|p| json!({"name":p,"hint":p.hint(local.effort_preset.is_some())})),
         "effortPreset": local.effort_preset,

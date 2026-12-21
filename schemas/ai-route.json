@@ -5,6 +5,10 @@
     "revision": {
       "type": "string"
     },
+    "prompt": {
+      "type": "string",
+      "maxLength": 24000
+    },
     "tasks": {
       "type": "array",
       "minItems": 1,

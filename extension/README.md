@@ -12,6 +12,8 @@ T3 Code has no plugin system for its interface, but it can load the interface fr
 | --- | --- |
 | First line of the message box | Account, model and effort. **Running** during a task, **Next** between tasks |
 | Thread Details | The same facts in a card that stays in view, then limit bars for Codex, Claude and Antigravity accounts |
+| Top right of the chat | **Running now** shows the account, model and effort even with Thread Details closed. Click the compact card to expand it in narrow windows |
+| Right edge of the chat | Arrows move to the previous or next prompt. Point at the counter for a list, then pick a prompt or choose **Load earlier prompts** |
 | Model picker | The lowest remaining limit of each account |
 | Beside the paperclip | Router switch, routing mode, workflow (in Mission mode), model preset, effort preset and a button that opens the desktop app |
 
@@ -27,7 +29,7 @@ The account, model and effort come from T3 Code's live run data, not from the sa
 | 4 | `composer.js`, `router.css` | Added to the page as its own script and styles |
 | 5 | `install.ps1` | Starts the bridge, adds it to sign-in, and selects the copy in T3 Code |
 
-`patches/working-target.cjs` finds the running account and model. `patches/sidebar-usage.cjs` draws the limit bars. Each patch must match its anchor exactly once, or the build stops and the bundle is removed.
+`patches/prompt-rail.cjs` adds prompt navigation. `patches/working-target.cjs` finds the running account and model. `patches/sidebar-usage.cjs` draws the limit bars. Each patch must match its anchor exactly once, or the build stops and the bundle is removed.
 
 ## The bridge
 

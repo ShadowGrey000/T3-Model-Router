@@ -145,8 +145,10 @@ launch.setAttribute('aria-label', launch.title);
 launch.className = 't3-router-launch';
 launch.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M10 2h4l.7 2.6 1.8 1 2.6-.7 2 3.5-1.9 1.9v3.4l1.9 1.9-2 3.5-2.6-.7-1.8 1L14 22h-4l-.7-2.6-1.8-1-2.6.7-2-3.5 1.9-1.9v-3.4L2.9 8.4l2-3.5 2.6.7 1.8-1Z"/><circle cx="12" cy="12" r="3.5"/></svg>';
 
+// Find the paperclip by its place, first in the footer of the message box. Its name
+// changes with what it can add, such as a folder or a secret, and is translated.
 function mountSwitch() {
-  const attach = [...document.querySelectorAll('button[aria-label="Attach files or a folder"],button[aria-label="Attach files"]')]
+  const attach = [...document.querySelectorAll('[data-chat-composer-footer] > :first-child:not([data-chat-composer-actions]) > button')]
     .find(el => !el.closest('[inert]') && el.getBoundingClientRect().width);
   if (attach && attach.nextElementSibling !== chatTools) attach.after(chatTools);
 }

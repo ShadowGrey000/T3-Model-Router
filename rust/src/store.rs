@@ -27,6 +27,14 @@ pub fn rows(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 const REQUESTS: &str = "requests.local.json";
+/// Whether finished requests and results are saved for History.
+pub fn keeps_history(b: &V) -> bool {
+    b["KeepHistory"] != false
+}
+/// The user's own words for a saved request, also when the AI improved them.
+pub fn prompt(m: &V) -> &V {
+    if m["OriginalPrompt"].is_string() { &m["OriginalPrompt"] } else { &m["Objective"] }
+}
 /// The prompt, its steps and what each run reported.
 fn summary(m: &V) -> V {
     let tasks: Vec<_> = rows(&m["Tasks"])
@@ -36,7 +44,8 @@ fn summary(m: &V) -> V {
                 "tokens":t["ReportedTokens"],"handoff":t["Handoff"],"receipt":t["Receipt"]})
         })
         .collect();
-    json!({"at":m["PlannedAt"],"workspace":s(&m["WorkspaceKey"]),"objective":m["Objective"],
+    let improved = if m["OriginalPrompt"].is_string() { m["Objective"].clone() } else { V::Null };
+    json!({"at":m["PlannedAt"],"workspace":s(&m["WorkspaceKey"]),"objective":prompt(m),"improved":improved,
         "mode":m["RoutingMode"].as_str().unwrap_or("Mission"),"profile":m["MissionProfile"],"tasks":tasks})
 }
 fn plain(p: &Path) -> Result<()> {
@@ -82,8 +91,19 @@ pub fn atomic(p: &Path, val: &V) -> Result<()> {
     tmp.write_all(&data)?;
     tmp.write_all(b"\n")?;
     tmp.as_file().sync_all()?;
-    tmp.persist(p)?;
-    Ok(())
+    // Windows refuses to replace a file while another program has it open. The app
+    // reads these files often, so wait for it instead of failing the call.
+    let mut tries = 0;
+    loop {
+        match tmp.persist(p) {
+            Err(e) if tries < 40 && e.error.kind() == std::io::ErrorKind::PermissionDenied => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                tmp = e.file;
+            }
+            done => return done.map(|_| ()).map_err(Into::into),
+        }
+    }
 }
 fn lock(p: &Path) -> Result<File> {
     plain(p)?;
@@ -308,6 +328,13 @@ impl Store {
         } else {
             None
         };
+        let result = self.run(name, &a, state);
+        // The Live view follows this. A failed write never fails the call.
+        crate::activity::record(self, name, &a, &result);
+        result
+    }
+    /// The caller holds the workspace lock and the root lock.
+    fn run(&self, name: &str, a: &V, state: Option<V>) -> Result<V> {
         let (mut b, r) = self.config()?;
         ensure!(
             name != "router_mode"
@@ -332,7 +359,16 @@ impl Store {
         } else {
             None
         };
-        let result = engine::call_available(name, &a, &mut b, &r, &mut m, project, blocked.as_deref())?;
+        let mut result = engine::call_available(name, a, &mut b, &r, &mut m, project, blocked.as_deref())?;
+        if result["action"] == "choose_routes" {
+            // Added after the revision, so a new reading never makes a choice stale.
+            let left = crate::availability::left(&self.root, &b);
+            for account in result["accounts"].as_array_mut().into_iter().flatten() {
+                if let Some(n) = left.get(s(&account["account"])) {
+                    account["quotaLeftPercent"] = json!(n.round() as i64);
+                }
+            }
+        }
         if name == "router_record_result" && s(&a["outcome"]).eq_ignore_ascii_case("limit") {
             crate::availability::confirm(&self.root, &b, &mut m, s(&a["account"]))?;
         }
@@ -343,11 +379,18 @@ impl Store {
             engine::validate(&b, &r)?;
             atomic(&bp, &b)?;
         }
+        // A request made while history is off must stay out of the archive
+        // even if saving is on again by the time the next prompt arrives.
+        if !keeps_history(&b) && m.is_object() && m != before {
+            m["NoHistory"] = json!(true);
+        }
         if m != before {
             m["WorkspaceKey"] = json!(self.key);
             if name == "router_plan" {
                 m["PlannedAt"] = json!(chrono::Local::now().to_rfc3339());
-                self.archive(&before, &m);
+                if keeps_history(&b) && before["NoHistory"] != true {
+                    self.archive(&before, &m);
+                }
             }
             if let Err(e) = self.save(&m) {
                 if b != orig {
@@ -356,8 +399,8 @@ impl Store {
                 return Err(e);
             }
         }
-        if name == "router_record_result" {
-            self.log_result(&a, &result);
+        if name == "router_record_result" && keeps_history(&b) && m["NoHistory"] != true {
+            self.log_result(a, &result);
         }
         Ok(result)
     }
@@ -367,7 +410,7 @@ impl Store {
         let ran = rows(&old["Tasks"])
             .iter()
             .any(|t| t["Attempted"] == true || matches!(s(&t["State"]), "Done" | "Review"));
-        if old.is_null() || !ran && old["Objective"] == new["Objective"] {
+        if old.is_null() || !ran && prompt(old) == prompt(new) {
             return;
         }
         let path = self.root.join("missions").join(REQUESTS);
@@ -406,7 +449,7 @@ impl Store {
         );
         for path in files.iter().filter(|p| **p != self.file) {
             let Ok(saved) = read(path) else { continue };
-            if !saved["Tasks"].is_array() {
+            if !saved["Tasks"].is_array() || saved["NoHistory"] == true {
                 continue;
             }
             let mut entry = summary(&saved);
@@ -421,7 +464,24 @@ impl Store {
         list.sort_by_key(|v| std::cmp::Reverse(time(v)));
         list
     }
-    pub(crate) fn log_result(&self, a: &V, result: &V) {
+    /// How many replaced requests are saved.
+    pub fn past_requests(&self) -> usize {
+        read(&self.root.join("missions").join(REQUESTS)).map_or(0, |v| rows(&v).len())
+    }
+    /// Delete past requests and results. Each project keeps its latest request.
+    pub fn clear_history(&self) -> Result<()> {
+        let _l = lock(&self.root.join(".router.lock"))?;
+        for name in [REQUESTS, "history.local.json"] {
+            let path = self.root.join("missions").join(name);
+            plain(&path)?;
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+    fn log_result(&self, a: &V, result: &V) {
         let path = self.root.join("missions").join("history.local.json");
         let log = || -> Result<()> {
             plain(path.parent().unwrap())?;
@@ -449,6 +509,58 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let st = Store::new(d.path(), r"C:\Example\rust").unwrap();
         assert_eq!(st.file.file_name().unwrap(), "rust-d20c9d3cd43d.json");
+    }
+    #[test]
+    fn saving_off_keeps_only_the_current_request() {
+        let d = tempfile::tempdir().unwrap();
+        let mut b: V = serde_json::from_str(include_str!("../../bindings.example.json")).unwrap();
+        b["AccountOrder"] = json!(["personal"]);
+        atomic(&d.path().join("bindings.local.json"), &b).unwrap();
+        fs::write(d.path().join("routes.json"), include_str!("../../routes.json")).unwrap();
+        let st = Store::new(d.path(), "").unwrap();
+        let request = |text: &str| {
+            st.call("router_plan", json!({"mission":text,"routingMode":"Prompt"})).unwrap();
+            let run = st.call("router_next_dispatch", json!({})).unwrap();
+            let result = json!({"step":1,"outcome":"done","account":run["account"],"handoff":text});
+            st.call("router_record_result", result).unwrap();
+        };
+        let saved = || {
+            let files = fs::read_dir(d.path().join("missions")).unwrap().flatten();
+            let text: String = files.map(|f| fs::read_to_string(f.path()).unwrap()).collect();
+            text + &fs::read_to_string(&st.file).unwrap()
+        };
+        st.call("router_mode", json!({"keepHistory":false})).unwrap();
+        request("Explain the first");
+        request("Explain the second");
+        assert!(!saved().contains("first") && saved().contains("second"));
+        assert_eq!((st.past_requests(), st.requests().len()), (0, 0));
+        st.call("router_mode", json!({"keepHistory":true})).unwrap();
+        let other = Store::new(d.path(), "other").unwrap();
+        assert!(other.requests().is_empty());
+        request("Explain the third");
+        assert!(!saved().contains("second"));
+        assert_eq!(st.past_requests(), 0);
+        assert_eq!(other.requests().len(), 1);
+        request("Explain the fourth");
+        assert!(saved().contains("third"));
+        assert_eq!(st.past_requests(), 1);
+        st.clear_history().unwrap();
+        assert!(!saved().contains("third") && saved().contains("fourth"));
+    }
+    #[test]
+    fn a_write_waits_for_a_reader() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.json");
+        atomic(&p, &json!(1)).unwrap();
+        let open = File::open(&p).unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            drop(open);
+        });
+        atomic(&p, &json!(2)).unwrap();
+        reader.join().unwrap();
+        assert_eq!(read(&p).unwrap(), json!(2));
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
     #[test]
     fn exclusive_and_atomic() {

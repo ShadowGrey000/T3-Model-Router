@@ -40,7 +40,8 @@ function routerWorkingTarget({ runtime, selection, effort, providers, runs, agen
   if (!level && !agent && matches(selection)) level = effort;
   // With no explicit choice, the model's own default runs.
   const usual = descriptors?.find(d => ['effort', 'reasoningEffort'].includes(d.id))?.options?.find(o => o.isDefault)?.label;
-  const account = provider?.displayName || instance;
+  // T3 uses this name while no account can be used.
+  const account = provider?.displayName || (instance === 't3code_no_provider' ? '' : instance);
   return { provider, account, model: model || '', effort: level || usual || '', running: Boolean(agent || run), taskId: agent?.id, label: [model, level, account].filter(Boolean).join(' · ') };
 }
 

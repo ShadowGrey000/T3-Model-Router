@@ -63,7 +63,10 @@ The router never talks to a model provider for this. It returns the choices, and
 
 - **Three modes.** *Prompt* sends your text once to one model. *Auto* makes a task of each separate action. *Mission* runs an ordered script whose prompts you write.
 - **AI or rules.** The model in your current chat can plan the request, or local keyword rules can. You choose separately for accounts, models and effort.
-- **Live process map.** General draws the path of a prompt and redraws as you change a setting. Type your own prompt to see its path.
+- **Process map.** Preview the path of a prompt as you change settings, or switch to Real time to follow the current request.
+- **Prompt improvement.** Choose styles and guidance for the chat AI, and try the result in General.
+
+[![Real time map following a running request](docs/screenshots/real-time.png)](docs/screenshots/real-time.png)
 
 **Accounts**
 
@@ -74,17 +77,17 @@ The router never talks to a model provider for this. It returns the choices, and
 **Models**
 
 - **Presets.** Raise or lower every model or effort at once: Default, Auto, Custom, Light, High, Ultra, Max.
-- **Custom table.** Set the model and effort of each account for each kind of task.
+- **Custom table.** Set the model and effort of each account for each kind of task. Available models are discovered from T3 Code.
 
 **Tracking**
 
 - **Usage.** Remaining provider limits with their reset times, and soft token budgets.
-- **History.** Your last 50 requests with their tasks, results and notes. Stored only on your PC.
+- **History.** Your last 50 requests with their tasks, results and notes. Turn saving off or delete saved history.
 - **Dry run.** See the exact prompt and target of each task before anything is sent.
 
 | Accounts | Models |
 | --- | --- |
-| [![Accounts page with four accounts in priority order](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Models page with presets and the custom table for Build tasks](docs/screenshots/models.png)](docs/screenshots/models.png) |
+| [![Accounts page with four accounts in priority order](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Models page with the AI picker and presets](docs/screenshots/models.png)](docs/screenshots/models.png) |
 | **Mission** | **History** |
 | [![Mission page with a three-step script and its prompts](docs/screenshots/mission.png)](docs/screenshots/mission.png) | [![History page with a request in progress and past requests](docs/screenshots/history.png)](docs/screenshots/history.png) |
 
@@ -119,9 +122,9 @@ flowchart LR
 
 ## Structure of the T3 Code extension
 
-![The message box shows the running account, model and effort, with the router controls beside the paperclip. A Thread Details card repeats the running account, model and effort.](docs/screenshots/extension.png)
+![Running now in the top right of a sample chat, the prompt list open at prompt 6 of 7, and router controls beside the paperclip](docs/screenshots/extension.png)
 
-*The extension's own controls and styles, drawn outside T3 Code with sample data.*
+*The extension in a test interface with sample data.*
 
 T3 Code can load its interface from a folder you choose. The extension uses that: the installer copies the interface from your T3 Code, patches the copy, and selects it. Your T3 Code installation is not modified.
 
@@ -140,10 +143,11 @@ flowchart LR
 
 | It adds | Where |
 | --- | --- |
-| Account, model and effort that are running, or come next | First line of the message box, and a card in Thread Details |
+| Account, model and effort that are running, or come next | First line of the message box, and a card beside the conversation or in Thread Details |
 | Router switch, routing mode, workflow, model preset, effort preset, open app | Beside the paperclip |
 | Lowest remaining limit of each account | Model picker |
 | Limit bars for Codex, Claude and Antigravity | Thread Details |
+| Prompt indicator and navigation | Conversation |
 
 The patches fit one T3 Code build and refuse any other. **Before you update T3 Code**, choose **View → Restore Bundled Frontend** in T3 Code. Routing through the MCP server keeps working either way. More in the [extension README](extension/README.md).
 

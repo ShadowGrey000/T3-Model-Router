@@ -87,12 +87,8 @@ impl App {
 
     fn custom_rows(&mut self, ui: &mut Ui, class: &str) {
         let order = self.class_order(class);
-        let Some(profile) =
-            rows(&self.r["Profiles"]).iter().find(|p| p["Name"] == class).cloned()
-        else {
-            return;
-        };
         let preview = engine::preset_preview(&self.b, &self.r, class).unwrap_or_default();
+        let choices = engine::class_choices(&self.b, &self.r, class).unwrap_or_default();
         let mut mv = None;
         for (i, alias) in order.iter().enumerate() {
             let Some(found) =
@@ -101,9 +97,7 @@ impl App {
                 continue;
             };
             let account = &self.b["Accounts"][found];
-            let (current_model, current_effort) = selection(account, &profile);
-            let (current_model, current_effort) =
-                (current_model.to_owned(), current_effort.to_owned());
+            let (current_model, current_effort) = choices.get(alias).cloned().unwrap_or_default();
             let catalog = account["Models"].clone();
             let mut model = json!(current_model);
             let mut effort = json!(current_effort);
@@ -144,7 +138,8 @@ impl App {
                                 let (text, color) = match preview.get(alias) {
                                     _ if limited => ("Out of quota".to_owned(), GOLD),
                                     Some(now) if *now != own => {
-                                        (format!("Runs {}", short_model(now)), MINT)
+                                        let (id, effort) = now.split_once(" · ").unwrap_or((now, ""));
+                                        (format!("Runs {} · {effort}", model_name(&self.names, id)), MINT)
                                     }
                                     _ => (vendor.to_owned(), DIM),
                                 };
@@ -160,19 +155,23 @@ impl App {
                         );
                         let known = catalog.as_object().is_some_and(|m| m.contains_key(&current_model));
                         if !known {
-                            model = json!("Choose model");
+                            model = json!("");
                         }
                         let before = model.clone();
-                        choose(
+                        if let Some(picked) = model_menu(
                             ui,
-                            &format!("model-{alias}"),
-                            &mut model,
+                            ("class", alias),
+                            s(&model),
                             catalog.as_object().into_iter().flat_map(|m| m.keys()),
+                            &self.names,
+                            account["DefaultModel"].as_str(),
                             210.,
-                        );
+                        ) {
+                            model = json!(picked);
+                        }
                         let levels = rows(&catalog[s(&model)]);
                         if model != before && !levels.contains(&effort) {
-                            effort = levels.first().cloned().unwrap_or_default();
+                            effort = engine::nearest_effort(levels, s(&effort));
                         }
                         if !levels.contains(&effort) {
                             effort = json!("Choose effort");
@@ -256,7 +255,7 @@ impl App {
                     .on_hover_text("Go back to the built-in models and the order from Accounts.")
                     .clicked()
             {
-                if let Some(saved) = self.b["ClassOrder"].as_object_mut() {
+                if let Some(saved) = self.b.get_mut("ClassOrder").and_then(V::as_object_mut) {
                     saved.remove(class);
                 }
                 for account in self.b["Accounts"].as_array_mut().into_iter().flatten() {
