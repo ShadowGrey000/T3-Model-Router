@@ -102,7 +102,7 @@ flowchart LR
     cli --> store
     store["Store<br/>locks, checks and saves files"] --> engine["Engine<br/>plans and picks, no side effects"]
     store --> files[("Settings, plans<br/>and history")]
-    app & cli -- "t3 CLI" --> t3["T3 Code<br/>accounts, limits, runs"]
+    store -- "t3 CLI" --> t3["T3 Code<br/>accounts, limits, runs"]
     mcp -- "delegate target and prompt" --> chat
 ```
 
