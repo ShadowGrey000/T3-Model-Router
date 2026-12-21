@@ -7,7 +7,7 @@ use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
-const HELP: &str = "T3 Model Router   |   RouterCli [--root DIR] [--workspace DIR] COMMAND [--json]
+const HELP: &str = "T3 Model Router   |   RouterCli [--root DIR] [--workspace DIR] [--request-id ID] COMMAND [--json]
   mode [--model-preset Default|Auto|Custom|Light|Medium|High|Ultra|Max] [--effort-preset Default|Auto|Custom|Lower|Higher|Extra|Ultra|Max]
        [--account-routing Off|Ai|Custom] [--class-order Class=a,b | Class=auto] [--ai-routing true|false] [--routing-mode Prompt|Auto|Mission] [--auto-route true|false] [--auto-execute ConfirmFirst|Automatic]
        [--priority alias=High|Medium|Low] [--fallback Off|Ask|Automatic] [--order a,b] [--budget alias=tokens|null]
@@ -129,7 +129,11 @@ fn control_panel(st: &Store, request: V) -> Result<V> {
             }
         }
     }
+    let activity = crate::activity::ActivityStore::new(&st.root).snapshot();
+    projects.extend(activity.live.iter().chain(&activity.history)
+        .map(|r| &r.scope.workspace).filter(|name| !name.is_empty()).cloned());
     projects.sort();
+    projects.dedup();
     let selected;
     let st = if let Some(key) = request["panelProject"].as_str() {
         ensure!(key.is_empty() || projects.iter().any(|k| k == key), "Saved mission unavailable");
@@ -200,14 +204,8 @@ fn control_panel(st: &Store, request: V) -> Result<V> {
             &m,
         )
     };
-    let path = st.root.join("missions").join("history.local.json");
-    let history = if path.try_exists()? {
-        store::read(&path)?
-    } else {
-        json!([])
-    };
-    let recent: Vec<_> = rows(&history)
-        .iter()
+    let history = st.result_history();
+    let recent: Vec<_> = history.iter()
         .rev()
         .filter(|event| event["workspace"] == st.key)
         .take(30)
@@ -227,6 +225,7 @@ pub fn main(preview: bool) -> Result<()> {
     let mut folder = None;
     let mut root = None;
     let mut ws = String::new();
+    let mut request_id = None;
     let mut iter = std::env::args().skip(1);
     while let Some(word) = iter.next() {
         match word.as_str() {
@@ -246,6 +245,7 @@ pub fn main(preview: bool) -> Result<()> {
                     "--root" => root = Some(value),
                     "--frontend" | "--extension" => folder = Some(std::path::absolute(value)?),
                     "--workspace" => ws = value,
+                    "--request-id" => request_id = Some(value.parse()?),
                     "--order" => {
                         a["order"] = json!(value.split(',').map(str::trim).collect::<Vec<_>>())
                     }
@@ -270,6 +270,17 @@ pub fn main(preview: bool) -> Result<()> {
                     "--model-routing" => a["modelRouting"] = boolean(&value)?.into(),
                     "--quota-rerouting" => a["quotaRerouting"] = boolean(&value)?.into(),
                     "--improve-prompts" => a["improvePrompts"] = boolean(&value)?.into(),
+                    "--auto-accept-enhanced" => a["autoAcceptEnhanced"] = boolean(&value)?.into(),
+                    "--rotation-loop" => a["rotationLoop"] = boolean(&value)?.into(),
+                    "--rotation-check-seconds" => a["rotationCheckSeconds"] = value.parse::<i32>()?.into(),
+                    "--excluded-accounts" => {
+                        a["excludedAccounts"] = if value.trim().is_empty() || value == "none" {
+                            json!([])
+                        } else {
+                            json!(value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+                        };
+                    }
+                    "--fallback-at-one-percent" => a["fallbackAtOnePercent"] = boolean(&value)?.into(),
                     "--history" => a["keepHistory"] = boolean(&value)?.into(),
                     "--ai-decision" => a["aiDecision"] = store::read(std::path::Path::new(&value))?,
                     "--routing-mode" => a["routingMode"] = value.into(),
@@ -339,7 +350,12 @@ pub fn main(preview: bool) -> Result<()> {
     ensure!(matches!(cmd.as_str(),"mode"|"plan") || a.get("aiRouting").is_none(),"--ai-routing requires mode or plan");
     ensure!(cmd=="plan" || a.get("aiDecision").is_none(),"--ai-decision requires plan");
     ensure!(matches!(cmd.as_str(), "connect-t3" | "disconnect-t3") || !import && folder.is_none(), "That option requires connect-t3 or disconnect-t3");
-    let st = Store::new(&store::root(root.as_deref())?, &ws)?;
+    let mut st = Store::new(&store::root(root.as_deref())?, &ws)?;
+    if let Some(id) = request_id {
+        ensure!(!preview && (cmd != "plan" || a["aiDecision"].is_object()),
+            "A new plan gets a fresh request ID");
+        st = st.for_request(id);
+    }
     let arg = |i: usize| words.get(i).context("Missing command argument");
     let mut result = match cmd.as_str() {
         "connect-t3" if !preview => crate::setup::connect(&st, &crate::setup::data()?, import, folder.as_deref())?,
@@ -350,6 +366,15 @@ pub fn main(preview: bool) -> Result<()> {
             json!({"opened": true})
         }
         "control-panel" if !preview => control_panel(&st, serde_json::from_str(&stdin()?)?)?,
+        "submission" if !preview => crate::submission::handle(&st, &serde_json::from_str(&stdin()?)?)?,
+        "enhance" if !preview => {
+            let request: V = serde_json::from_str(&stdin()?)?;
+            let (bindings, _) = st.config()?;
+            ensure!(bindings["Enhance"]["Manual"] == true && bindings["Enhance"]["On"] != true,
+                "Enable Enhance manually in the router app first.");
+            live::improve(&st, crate::store::s(&request["project"]), crate::store::s(&request["text"]),
+                &engine::enhance_instruction(&bindings), None)?
+        }
         "plan" | "preview" => {
             let text = if arg(0)? == "-" {
                 stdin()?

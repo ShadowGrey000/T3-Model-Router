@@ -20,6 +20,14 @@ function modeCommand(request) {
   switch (request.action) {
     case 'autoRoute': return pick('--auto-route', request.enabled, [true, false], 'Expected a routing switch value');
     case 'routingMode': return pick('--routing-mode', request.routingMode, ['Prompt', 'Auto', 'Mission'], 'Expected Prompt, Auto or Mission');
+    case 'accountRouting': return pick('--account-routing', request.accountRouting, ['Off', 'Ai', 'Custom'], 'Expected Off, Ai or Custom');
+    case 'primaryAccount': {
+      if (!Array.isArray(request.order) || !request.order.length ||
+          !request.order.every(v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(v))) {
+        throw new Error('Invalid account order');
+      }
+      return ['mode', '--account-routing', 'Off', '--order', request.order.join(',')];
+    }
     case 'modelPreset': return pick('--model-preset', request.modelPreset,
       ['Default', 'Auto', 'Custom', 'Light', 'Medium', 'High', 'Ultra', 'Max'], 'Unknown model preset');
     case 'effortPreset': return pick('--effort-preset', request.effortPreset,
@@ -36,7 +44,9 @@ if (require.main !== module) return;
 
 const config = JSON.parse(readFileSync(join(__dirname, 'bridge.json'), 'utf8'));
 const origin = 't3code://app';
-const operations = new Set(['status', 'selectProfile', 'enabled', 'override', 'recover', 'autoRoute', 'routingMode', 'modelPreset', 'effortPreset', 'feature', 'recoverChat', 'openApp']);
+const operations = new Set(['status', 'selectProfile', 'enabled', 'override', 'recover', 'autoRoute', 'routingMode', 'accountRouting', 'primaryAccount', 'modelPreset', 'effortPreset', 'feature', 'recoverChat', 'openApp']);
+const submissions = new Set(['enabled', 'status', 'start', 'thinking', 'decision', 'approve', 'next', 'arm', 'observed', 'receipt', 'cancel', 'reviewed']);
+const enhancements = new Set(['enhance']);
 const expected = Buffer.from(`Bearer ${config.token}`);
 const active = new Set();
 
@@ -44,10 +54,12 @@ const server = createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   const send = (code, data) => { res.writeHead(code); res.end(JSON.stringify(data)); };
+  const submission = req.url === '/submission';
+  const enhancement = req.url === '/enhance';
   // Nightly removes Origin from desktop loopback requests. Keep CORS pinned
   // to the app and require the per-install bearer for every data operation.
   if (req.headers.host !== `127.0.0.1:${config.port}` ||
-      (req.headers.origin !== undefined && req.headers.origin !== origin) || req.url !== '/panel') {
+      (req.headers.origin !== undefined && req.headers.origin !== origin) || (!submission && !enhancement && req.url !== '/panel')) {
     return send(403, { error: 'Router panel origin required' });
   }
   res.setHeader('Access-Control-Allow-Origin', origin);
@@ -63,29 +75,33 @@ const server = createServer(async (req, res) => {
   }
   let operation;
   try {
-    let body = '';
+    const chunks = [];
+    let size = 0;
     for await (const chunk of req) {
-      body += chunk;
-      if (body.length > 4096) return send(413, { error: 'Panel request too large' });
+      size += chunk.length;
+      if (size > (submission ? 256 * 1024 : enhancement ? 64 * 1024 : 4096)) return send(413, { error: 'Router request too large' });
+      chunks.push(chunk);
     }
-    const request = JSON.parse(body);
-    if (!operations.has(request?.action)) return send(400, { error: 'Unknown panel action' });
-    const channel = request.action === 'recoverChat' ? 'recovery' : request.action === 'openApp' ? 'launcher' : 'panel';
-    if (active.has(channel)) return send(409, { error: 'Router is handling another request' });
-    operation = channel;
-    active.add(operation);
-    if (request.action !== 'status' && request.workspace !== config.root) {
-      return send(409, { error: 'Confirm the router workspace before editing' });
+    const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!(submission ? submissions : enhancement ? enhancements : operations).has(request?.action)) return send(400, { error: 'Unknown router action' });
+    const channel = enhancement ? 'enhance' : request.action === 'recoverChat' ? 'recovery' : request.action === 'openApp' ? 'launcher' : 'panel';
+    if (!submission) {
+      if (active.has(channel)) return send(409, { error: 'Router is handling another request' });
+      operation = channel;
+      active.add(operation);
+      if (request.action !== 'status' && request.workspace !== config.root) {
+        return send(409, { error: 'Confirm the router workspace before editing' });
+      }
     }
     if (statSync(config.appPath).mtimeMs !== config.appMtime) {
       return send(503, { error: 'T3 Code was updated. Restore its bundled frontend, then run the T3 Model Router installer again.' });
     }
-    const modeArgs = modeCommand(request);
-    const command = modeArgs ||
+    const modeArgs = submission || enhancement ? undefined : modeCommand(request);
+    const command = submission ? ['submission'] : enhancement ? ['enhance'] : modeArgs ||
       (request.action === 'recoverChat' ? ['recover-chat'] : request.action === 'openApp' ? ['open-router'] : ['control-panel']);
     const data = await new Promise((resolve, reject) => {
       const child = execFile(config.cli, ['--root', config.root, ...command, '--json'],
-        { windowsHide: true, timeout: channel === "recovery" ? 30000 : 8000, maxBuffer: 8 * 1024 * 1024 },
+        { windowsHide: true, timeout: enhancement ? 180000 : submission || channel === "recovery" ? 30000 : 8000, maxBuffer: 8 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) reject(new Error(stderr.trim() || 'Router CLI failed'));
           else {

@@ -4,7 +4,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const { createServer } = require('node:net');
 
 // The patches name minified symbols, so they fit one T3 Code build only.
-const supported = { commit: '5ee2fad260e5', version: '0.1.18-nightly.20261220.6533' };
+const supported = { commit: 'e6cb4d2b6582', version: '0.1.18-nightly.20261221.6587' };
 
 function openArchive(filename) {
   const fd = fs.openSync(filename, 'r');
@@ -73,6 +73,7 @@ async function prepare() {
     extract(client, frontend);
     require('./patches/account-limit.cjs').patchPicker(frontend);
     require('./patches/thread-ui.cjs').patchThreadUI(frontend);
+    require('./patches/submission.cjs').patchSubmission(frontend);
     const slot = createServer();
     const port = await new Promise((resolve, reject) => {
       slot.once('error', reject);
@@ -83,8 +84,10 @@ async function prepare() {
     const config = { port, token, root, cli, appPath, appMtime: fs.statSync(appPath).mtimeMs };
     fs.writeFileSync(path.join(destination, 'bridge.json'), JSON.stringify(config));
     fs.copyFileSync(path.join(__dirname, 'bridge.cjs'), path.join(destination, 'bridge.cjs'));
-    const script = fs.readFileSync(path.join(__dirname, 'composer.js'), 'utf8');
-    fs.writeFileSync(path.join(frontend, 'router-composer.js'), `const gateway = ${JSON.stringify({port, token})};\n${script}`);
+    fs.writeFileSync(path.join(frontend, 'router-gateway.mjs'), `export const gateway = ${JSON.stringify({port, token})};\n`);
+    fs.copyFileSync(path.join(__dirname, 'composer.js'), path.join(frontend, 'router-composer.js'));
+    fs.copyFileSync(path.join(__dirname, 'submission.mjs'), path.join(frontend, 'router-submission-core.mjs'));
+    fs.copyFileSync(path.join(__dirname, 'submission-ui.mjs'), path.join(frontend, 'router-submission.mjs'));
     fs.copyFileSync(path.join(__dirname, 'router.css'), path.join(frontend, 'router-panel.css'));
     const index = path.join(frontend, 'index.html');
     const html = fs.readFileSync(index, 'utf8');
@@ -93,7 +96,7 @@ async function prepare() {
     // importer to the same revision, including lazy routes and shared contexts.
     const assets = path.join(frontend, 'assets');
     const imports = {};
-    for (const name of fs.readdirSync(assets).filter(n => /^(ChatView|ProviderModelPicker|ReadOnlyThreadTimeline)-.*\.js$/.test(n))) {
+    for (const name of fs.readdirSync(assets).filter(n => /^(ChatView|ProviderModelPicker|ReadOnlyThreadTimeline|ownerWindow)-.*\.js$/.test(n))) {
       const hash = createHash('sha256').update(fs.readFileSync(path.join(assets, name))).digest('hex').slice(0, 16);
       imports['/assets/' + name] = '/assets/' + name + '?router=' + hash;
     }

@@ -1,8 +1,13 @@
 //! The General page. It draws what happens to a prompt as a map, with the
 //! settings of each step beside it. The map follows edits before they are saved.
-//! The Real time view in now.rs draws running requests with the same parts.
+//! The Real time view draws request-scoped execution with the same parts.
 use super::now::first_line;
+use super::{
+    dashboard_cards::{self as cards, Detail},
+    dashboard_state::{AccountLabels, Entry, running, status_name},
+};
 use super::*;
+use router::activity::{ObservedStatus, TaskRecord};
 use router::engine::{Flow, FlowTask};
 use std::rc::Rc;
 
@@ -22,6 +27,7 @@ pub(super) struct Node {
     /// Work goes on here right now.
     pub live: bool,
     pub number: Option<usize>,
+    identity: Option<Id>,
     hover: String,
     /// The page, and task class, a click opens.
     link: Option<(usize, String)>,
@@ -29,7 +35,7 @@ pub(super) struct Node {
 
 impl Node {
     pub fn new(border: Color32) -> Self {
-        Self { lines: vec![], border, open: false, live: false, number: None, hover: String::new(), link: None }
+        Self { lines: vec![], border, open: false, live: false, number: None, identity: None, hover: String::new(), link: None }
     }
     pub fn line(mut self, text: impl Into<String>, size: f32, color: Color32) -> Self {
         self.lines.push((text.into(), size, color));
@@ -67,6 +73,7 @@ pub(super) struct Drawing {
     pub dim: bool,
     /// Bottom ends of the previous step's nodes.
     ends: Vec<Pos2>,
+    task_edges: Option<Vec<(Pos2, usize)>>,
     /// Color of the wires into the next step.
     pub wire: Color32,
     /// Wires into the next step that work moves along, by lane.
@@ -80,10 +87,15 @@ impl Drawing {
             width: (ui.available_width() * 0.46).clamp(330., 460.),
             dim: false,
             ends: vec![],
+            task_edges: None,
             wire: WIRE,
             moving: vec![],
             clicked: None,
         }
+    }
+
+    fn execution(ui: &Ui) -> Self {
+        Self { width: (ui.available_width() * 0.44).clamp(115., 460.), ..Self::new(ui) }
     }
 
     fn shade(&self, color: Color32) -> Color32 {
@@ -158,15 +170,18 @@ impl Drawing {
     fn connect(&self, ui: &Ui, to: &[Pos2]) {
         let paint = ui.painter();
         let color = self.shade(self.wire);
-        let pairs: Vec<(Pos2, Pos2)> = if self.ends.len() == to.len() {
-            self.ends.iter().copied().zip(to.iter().copied()).collect()
+        let pairs: Vec<(Pos2, usize)> = if let Some(edges) = &self.task_edges {
+            edges.clone()
+        } else if self.ends.len() == to.len() {
+            self.ends.iter().copied().enumerate().map(|(lane, from)| (from, lane)).collect()
         } else {
-            self.ends.iter().flat_map(|from| to.iter().map(|to| (*from, *to))).collect()
+            self.ends.iter().flat_map(|from| (0..to.len()).map(|lane| (*from, lane))).collect()
         };
-        for (i, (from, to)) in pairs.into_iter().enumerate() {
+        for (from, lane) in pairs {
+            let to = to[lane];
             let tip = to - vec2(0., 5.);
             let bend = ((tip.y - from.y) * 0.5).max(6.);
-            let moving = self.moving.get(i) == Some(&true);
+            let moving = self.moving.get(lane) == Some(&true);
             let color = if moving { MINT } else { color };
             let wire = epaint::CubicBezierShape::from_points_stroke(
                 [from, from + vec2(0., bend), tip - vec2(0., bend), tip],
@@ -269,10 +284,12 @@ impl Drawing {
             3.,
         ));
         for (i, node) in nodes.iter().enumerate() {
-            self.node(ui, rects[i], node, Id::new(("map", number, i)));
+            let id = node.identity.unwrap_or_else(|| ui.make_persistent_id(("map", number, i)));
+            self.node(ui, rects[i], node, id);
         }
         self.ends = xs.iter().enumerate().map(|(i, x)| pos2(*x, edge(i).bottom())).collect();
         self.wire = WIRE;
+        self.task_edges = None;
         self.moving.clear();
         ui.add_space(10.);
         row.inner
@@ -280,6 +297,480 @@ impl Drawing {
 }
 
 /// A setting with its switch on the right.
+pub(super) fn execution(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels, detail: Detail) {
+    ui.push_id(("execution", entry.id(), detail), |ui| match detail {
+        Detail::Map => execution_map(ui, entry, accounts),
+        Detail::Tasks => task_details(ui, entry, accounts),
+        Detail::History => event_history(ui, entry),
+    });
+}
+
+fn words(ui: &mut Ui, id: &str, value: &str) {
+    ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(105.)
+        .show(ui, |ui| {
+            ui.add(Label::new(value).wrap().selectable(true));
+        });
+}
+
+fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
+    let request = entry.record;
+    let mut draw = Drawing::execution(ui);
+    let mut step = 0;
+    let mut next = || {
+        step += 1;
+        step
+    };
+    let prompt = request
+        .prompt
+        .as_deref()
+        .unwrap_or("Original prompt unavailable");
+    let node = Node::new(MINT).line(first_line(prompt), 14., TEXT);
+    draw.step(
+        ui,
+        next(),
+        "Original prompt",
+        &[node],
+        Some(Ports::Center),
+        |ui| {
+            words(ui, "original prompt", prompt);
+        },
+    );
+    if let Some(improved) = &request.improved_prompt {
+        let node = Node::new(VIOLET)
+            .line(first_line(improved), 14., TEXT)
+            .ai(true);
+        draw.wire = VIOLET;
+        draw.step(
+            ui,
+            next(),
+            "Improved prompt",
+            &[node],
+            Some(Ports::Center),
+            |ui| {
+                words(ui, "improved prompt", improved);
+            },
+        );
+    } else if entry.status == ObservedStatus::ImprovingPrompt {
+        let mut node = Node::new(VIOLET)
+            .line("Improving prompt", 14., VIOLET)
+            .ai(true);
+        node.live = true;
+        draw.step(
+            ui,
+            next(),
+            "Prompt improvement",
+            &[node],
+            Some(Ports::Center),
+            |ui| {
+                small(ui, "Waiting for the revised prompt.");
+            },
+        );
+    }
+    if !request.thinking_threads.is_empty()
+        || request
+            .events
+            .iter()
+            .any(|event| event.status == ObservedStatus::Thinking)
+        || entry.status == ObservedStatus::Thinking
+    {
+        let mut node = Node::new(VIOLET)
+            .line("Initial thinking", 14., VIOLET)
+            .ai(true);
+        node.live = entry.status == ObservedStatus::Thinking;
+        draw.step(
+            ui,
+            next(),
+            "Initial thinking",
+            &[node],
+            Some(Ports::Center),
+            |ui| {
+                if request.thinking_threads.is_empty() {
+                    small(ui, "Thinking thread unavailable");
+                }
+                for worker in request.thinking_threads.iter().take(6) {
+                    ui.add(Label::new(worker).truncate()).on_hover_text(worker);
+                }
+            },
+        );
+    }
+    let mode = request
+        .routing_mode
+        .as_deref()
+        .unwrap_or("Routing mode unknown");
+    let mut node = Node::new(VIOLET).line(mode, 14., TEXT).line(
+        format!("{} generated tasks", request.tasks.len()),
+        12.,
+        DIM,
+    );
+    node.live = matches!(
+        entry.status,
+        ObservedStatus::Planning
+            | ObservedStatus::SelectingAccount
+            | ObservedStatus::SelectingModel
+    );
+    draw.step(
+        ui,
+        next(),
+        "Routing decisions",
+        &[node],
+        Some(Ports::Center),
+        |ui| {
+            cards::status_badge(ui, entry.status, entry.live());
+            if request.mission["Scripted"] == true {
+                small(ui, "Sequential mission script");
+            } else if request
+                .tasks
+                .iter()
+                .any(|task| !task.dependencies.is_empty() || task.parent_task_id.is_some())
+            {
+                small(ui, "Tasks follow their recorded dependencies.");
+            }
+            if request.mission["AiRouting"] == true {
+                small(ui, "AI routing");
+            }
+            if entry.running > 1 && entry.live() {
+                small(ui, format!("{} tasks executing in parallel", entry.running));
+            }
+        },
+    );
+
+    let task_count = request.tasks.len();
+    if task_count != 0 {
+        let spread = if ui.available_width() >= 880. { 3 } else { 1 };
+        let stages = task_stages(entry);
+        let mut endpoints = BTreeMap::new();
+        let mut count = 0;
+        for stage in &stages {
+            for lane_group in stage.chunks(spread) {
+                if count >= 12 {
+                    break;
+                }
+                let mut edges = Vec::new();
+                for (lane, &index) in lane_group.iter().enumerate() {
+                    let task = &request.tasks[index];
+                    for dependency in task.dependencies.iter().chain(&task.parent_task_id) {
+                        if let Some(end) = endpoints.get(dependency) {
+                            edges.push((*end, lane));
+                        }
+                    }
+                    if count == 0 && task.dependencies.is_empty() && task.parent_task_id.is_none() {
+                        edges.push((draw.ends[0], lane));
+                    }
+                }
+                draw.task_edges = Some(edges);
+                let nodes: Vec<_> = lane_group
+                    .iter()
+                    .map(|&i| {
+                        let task = &request.tasks[i];
+                        let status = task_status(entry, task.status);
+                        let route = entry.route(i);
+                        let mut node = Node::new(cards::status_color(status))
+                            .line(task_title(entry, i), 13., TEXT)
+                            .line(status_name(status), 12., cards::status_color(status));
+                        if !route.model.is_empty() {
+                            node = node.line(route.model, 12., DIM);
+                        }
+                        node.number = Some(i + 1);
+                        node.identity = Some(ui.make_persistent_id(("task node", &task.task_id)));
+                        node.live = entry.live() && running(status);
+                        node
+                    })
+                    .collect();
+                draw.moving = nodes.iter().map(|node| node.live).collect();
+                let title = if stage.len() > 1 {
+                    "Independent lanes in this stage"
+                } else {
+                    "Task"
+                };
+                draw.step(ui, next(), title, &nodes, None, |ui| {
+                    for &index in lane_group {
+                        let task = &request.tasks[index];
+                        ui.push_id(&task.task_id, |ui| {
+                            let text = task
+                                .description
+                                .as_deref()
+                                .unwrap_or("Description unavailable");
+                            ui.add(Label::new(first_line(text)).truncate())
+                                .on_hover_text(text);
+                            let route = cards::route_text(entry.route(index), accounts);
+                            if !route.is_empty() {
+                                small(ui, route);
+                            }
+                            if let Some(estimate) = entry.estimate(index) {
+                                small(ui, format!("Estimated {estimate} tokens"));
+                            }
+                            if task.attempts.len() > 1 {
+                                small(ui, format!("{} recorded attempts", task.attempts.len()));
+                            }
+                            dependencies(ui, entry, task);
+                        });
+                    }
+                });
+                endpoints.extend(
+                    lane_group
+                        .iter()
+                        .zip(&draw.ends)
+                        .map(|(&index, &end)| (request.tasks[index].task_id.clone(), end)),
+                );
+                count += lane_group.len();
+            }
+            if count >= 12 {
+                break;
+            }
+        }
+        if count < task_count {
+            small(
+                ui,
+                format!(
+                    "Showing {count} of {task_count} map nodes. Full task details lists every task."
+                ),
+            );
+        }
+    }
+    for fallback in request.fallbacks.iter().rev().take(3) {
+        small(
+            ui,
+            format!(
+                "{} → {}{}",
+                task_reference(entry, &fallback.task_id),
+                accounts.name(&fallback.next_account),
+                if fallback.requires_confirmation {
+                    " · Confirmation required"
+                } else {
+                    ""
+                }
+            ),
+        );
+    }
+    let title = if entry.status.is_terminal() {
+        "Final results"
+    } else {
+        "Execution progress"
+    };
+    let node =
+        Node::new(cards::status_color(entry.status)).line(status_name(entry.status), 14., TEXT);
+    draw.step(ui, next(), title, &[node], Some(Ports::Center), |ui| {
+        cards::progress(ui, entry);
+        if let Some(task) = request
+            .tasks
+            .iter()
+            .rev()
+            .find(|task| task.result.is_some())
+        {
+            small(
+                ui,
+                if entry.status.is_terminal() {
+                    "Latest recorded result"
+                } else {
+                    "Latest task result"
+                },
+            );
+            words(
+                ui,
+                "latest result",
+                task.result.as_deref().unwrap_or_default(),
+            );
+        } else if entry.status.is_terminal() {
+            small(ui, "No result text recorded.");
+        }
+    });
+}
+
+// Only known dependency edges move a task to a later stage. Keep unresolved or
+// cyclic records visible too, with their original dependency labels intact.
+fn task_stages(entry: &Entry<'_>) -> Vec<Vec<usize>> {
+    let mut pending: Vec<_> = (0..entry.record.tasks.len()).collect();
+    let mut assigned = BTreeSet::new();
+    let known: BTreeSet<_> = entry
+        .record
+        .tasks
+        .iter()
+        .map(|task| &task.task_id)
+        .collect();
+    let mut stages = Vec::new();
+    while !pending.is_empty() {
+        let (ready, waiting): (Vec<_>, Vec<_>) = pending.into_iter().partition(|&index| {
+            let task = &entry.record.tasks[index];
+            task.dependencies
+                .iter()
+                .chain(&task.parent_task_id)
+                .all(|id| assigned.contains(id) || !known.contains(id))
+        });
+        if ready.is_empty() {
+            stages.extend(waiting.into_iter().map(|index| vec![index]));
+            break;
+        }
+        assigned.extend(
+            ready
+                .iter()
+                .map(|&index| &entry.record.tasks[index].task_id),
+        );
+        stages.push(ready);
+        if assigned.len() >= 12 {
+            break;
+        }
+        pending = waiting;
+    }
+    stages
+}
+
+fn task_status(entry: &Entry<'_>, status: ObservedStatus) -> ObservedStatus {
+    if !entry.history && entry.status == ObservedStatus::Stale && running(status) {
+        ObservedStatus::Stale
+    } else {
+        status
+    }
+}
+
+fn task_title(entry: &Entry<'_>, index: usize) -> String {
+    entry.mission_task(index)["Kind"]
+        .as_str()
+        .filter(|kind| !kind.is_empty())
+        .map_or_else(|| format!("Task {}", index + 1), str::to_owned)
+}
+
+fn task_reference(entry: &Entry<'_>, task: &router::activity::TaskId) -> String {
+    entry
+        .task_index(task)
+        .map_or_else(|| task.to_string(), |index| format!("Task {}", index + 1))
+}
+
+fn dependencies(ui: &mut Ui, entry: &Entry<'_>, task: &TaskRecord) {
+    if let Some(parent) = &task.parent_task_id {
+        small(ui, format!("Parent · {}", task_reference(entry, parent)));
+    }
+    if !task.dependencies.is_empty() {
+        let dependencies = task
+            .dependencies
+            .iter()
+            .map(|id| task_reference(entry, id))
+            .collect::<Vec<_>>();
+        small(ui, format!("After {}", dependencies.join(", ")));
+    }
+}
+
+fn task_details(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
+    let tasks = &entry.record.tasks;
+    if tasks.is_empty() {
+        small(ui, "No tasks recorded.");
+        return;
+    }
+    for (index, task) in tasks.iter().enumerate() {
+        CollapsingHeader::new(format!(
+            "{} · {} · {}",
+            index + 1,
+            task_title(entry, index),
+            status_name(task_status(entry, task.status))
+        ))
+        .id_salt(&task.task_id)
+        .show(ui, |ui| {
+            if let Some(description) = &task.description {
+                words(ui, "task description", description);
+            }
+            dependencies(ui, entry, task);
+            let route = cards::route_text(entry.route(index), accounts);
+            if !route.is_empty() {
+                small(ui, route);
+            }
+            if let Some(estimate) = entry.estimate(index) {
+                small(ui, format!("Estimated {estimate} tokens"));
+            }
+            if let Some(reason) = entry.mission_task(index)["Reason"]
+                .as_str()
+                .filter(|reason| !reason.is_empty())
+            {
+                small(ui, reason);
+            }
+            for (i, attempt) in task.attempts.iter().enumerate() {
+                ui.push_id(&attempt.attempt_id, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        small(
+                            ui,
+                            format!(
+                                "{} {} · {}",
+                                if i == 0 { "Attempt" } else { "Retry" },
+                                i + 1,
+                                cards::timestamp(attempt.started_at)
+                            ),
+                        );
+                        cards::status_badge(ui, task_status(entry, attempt.status), entry.live());
+                        small(
+                            ui,
+                            cards::route_text(
+                                super::dashboard_state::Route::from_attempt(attempt),
+                                accounts,
+                            ),
+                        );
+                    });
+                    if let Some(usage) = attempt.usage {
+                        small(ui, format!("{:?} {} tokens", usage.kind, usage.tokens));
+                    }
+                    if let Some(outcome) = &attempt.outcome {
+                        small(ui, format!("Outcome · {outcome}"));
+                    }
+                    if let Some(action) = &attempt.result_action {
+                        small(ui, format!("Action · {action}"));
+                    }
+                });
+            }
+            for fallback in entry
+                .record
+                .fallbacks
+                .iter()
+                .filter(|decision| decision.task_id == task.task_id)
+            {
+                small(
+                    ui,
+                    format!(
+                        "Fallback · {} · {}{}",
+                        accounts.name(&fallback.next_account),
+                        cards::timestamp(fallback.observed_at),
+                        if fallback.requires_confirmation {
+                            " · Confirmation required"
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
+            if let Some(result) = &task.result {
+                small(ui, "Task result");
+                words(ui, "task result", result);
+            }
+        });
+    }
+}
+
+fn event_history(ui: &mut Ui, entry: &Entry<'_>) {
+    let mut events: Vec<_> = entry.record.events.iter().collect();
+    if events.is_empty() {
+        small(ui, "No execution events recorded.");
+        return;
+    }
+    events.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| b.event_id.cmp(&a.event_id)));
+    ScrollArea::vertical()
+        .id_salt("event history")
+        .max_height(320.)
+        .auto_shrink([false, true])
+        .show_rows(ui, 23., events.len(), |ui, range| {
+            for index in range {
+                let event = events[index];
+                ui.push_id(&event.event_id, |ui| {
+                    ui.horizontal(|ui| {
+                        small(ui, cards::timestamp(event.at));
+                        cards::status_badge(ui, event.status, false);
+                        if let Some(task) = &event.task_id {
+                            small(ui, task_reference(entry, task));
+                        }
+                        small(ui, format!("{:?}", event.source));
+                    });
+                });
+            }
+        });
+}
+
 pub(super) fn switch(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
     ui.horizontal(|ui| {
         let width = ui.available_width() - 52.;
@@ -382,16 +873,11 @@ impl App {
     }
 
     pub(super) fn general(&mut self, ui: &mut Ui) {
-        self.follow();
-        ui.horizontal(|ui| {
-            if segmented(ui, &mut self.now.on, &[
+        ui.horizontal_wrapped(|ui| {
+            segmented(ui, &mut self.now.on, &[
                 (false, "Default", "What happens to your next prompt, with the settings for every step."),
-                (true, "Real time", "What the router is doing right now: the prompt, the tasks and the model on each one."),
-            ]) {
-                // Only Real time reads the plan. Without it the map shows no tasks.
-                self.now.read = None;
-                self.follow();
-            }
+                (true, "Real time", "Follow router requests across chats and projects."),
+            ]);
             if !self.now.on {
                 self.now_badge(ui);
             }
@@ -405,7 +891,10 @@ impl App {
         if self.now.on {
             self.real_time(ui);
         } else {
-            self.settings_map(ui);
+            ScrollArea::both().id_salt("general settings map").auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(ui.available_width().max(727.) - 8.);
+                self.settings_map(ui);
+            });
         }
     }
 

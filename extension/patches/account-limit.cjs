@@ -29,18 +29,20 @@ function patchPicker(frontend) {
     if (source.split(anchor).length !== 2) throw Error('Unsupported picker at ' + anchor);
     source = source.replace(anchor, () => replacement);
   }
+  // u is the tooltip and v the aria label. A build that renames them must not append to a class.
+  if (!source.includes('v=r||o?u:e.entry.displayName')) throw Error('Unsupported picker labels');
   // Insert after the icon memo. The next memo compares both the icon and aria label.
-  replaceOnce('y=t[37];let b;t[38]!==i', `y=t[37];
+  replaceOnce('b=t[37];let x;t[38]!==i', `b=t[37];
     const overallLimit=accountLimit(e.entry.snapshot?.usageLimits);
-    _+=" · "+overallLimit.detail;
-    l+=" · "+overallLimit.detail;
-    y=(0,Q.jsxs)(Q.Fragment,{children:[y,(0,Q.jsx)("span",{
+    v+=" · "+overallLimit.detail;
+    u+=" · "+overallLimit.detail;
+    b=(0,Q.jsxs)(Q.Fragment,{children:[b,(0,Q.jsx)("span",{
       className:"t3-account-limit","aria-hidden":true,
       style:{color:overallLimit.color},children:overallLimit.text
     })]});
-    let b;t[38]!==i`);
-  replaceOnce('className:c,"data-provider-accent-color":e.entry.accentColor',
-    'className:c+" t3-account-button","data-provider-accent-color":e.entry.accentColor');
+    let x;t[38]!==i`);
+  replaceOnce('className:l,"data-provider-accent-color":e.entry.accentColor',
+    'className:l+" t3-account-button","data-provider-accent-color":e.entry.accentColor');
   fs.writeFileSync(file, source + '\n' + accountLimit.toString() + '\n');
 }
 module.exports = { patchPicker, accountLimit };

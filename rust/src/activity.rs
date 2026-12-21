@@ -1,311 +1,370 @@
-//! What the router is doing now, for the Live view. Each tool call adds to the
-//! latest request of its project. The caller holds the root lock.
-use crate::store::{Store, atomic, prompt, read, rows, s};
-use anyhow::Result;
-use serde_json::{Value as V, json};
-use std::path::{Path, PathBuf};
+//! Versioned router activity, independent of dashboard selection.
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
 
-const PROJECTS: usize = 12;
-const EVENTS: usize = 60;
+mod router;
+mod storage;
+pub(crate) use router::{RouterUpdate, seal_task_ids, tracks};
+pub use storage::{
+    ActivityStore, DashboardFilters, DashboardMetric, DashboardPreferences, DashboardRequestState,
+    DashboardSort, DashboardSource, DashboardTimeRange, DashboardView, LoadIssue, Snapshot, file,
+    requests,
+};
 
-pub fn file(root: &Path) -> PathBuf {
-    root.join("missions").join("live.local.json")
+pub(crate) const VERSION: u32 = 2;
+
+pub fn valid_external_id(s: &str) -> bool {
+    (1..=220).contains(&s.len())
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b":._-%".contains(&c))
 }
 
-/// The latest request of each project, the most recently active first.
-pub fn requests(root: &Path) -> Vec<V> {
-    read(&file(root)).ok().map(|v| rows(&v["requests"]).to_vec()).unwrap_or_default()
-}
-
-pub(crate) fn record(st: &Store, name: &str, args: &V, result: &Result<V>) {
-    if !matches!(
-        name,
-        "router_plan" | "router_next_dispatch" | "router_record_result" | "router_override" | "router_task_edit"
-    ) {
-        return;
-    }
-    let write = || -> Result<()> {
-        let mut list = requests(&st.root);
-        let at = list.iter().position(|r| r["workspace"] == st.key.as_str());
-        let mut request = at.map_or(V::Null, |i| list.remove(i));
-        let saved = if name == "router_plan" { V::Null } else { st.mission().unwrap_or_default() };
-        // A plan from an older version, or one pushed out by other projects. An edit
-        // can change the prompt of a plan that has a record.
-        let edit = matches!(name, "router_override" | "router_task_edit");
-        let missing = request.is_null() || !edit && request["prompt"] != *prompt(&saved);
-        if missing && saved.is_object() && result.is_ok() {
-            request = resume(&saved);
-        }
-        let now = json!(chrono::Local::now().to_rfc3339());
-        if !step(&mut request, name, args, result, &now) {
-            return Ok(());
-        }
-        request["workspace"] = json!(st.key);
-        if request["run"].is_object() {
-            request["run"]["thread"] = saved["ThreadId"].clone();
-        }
-        request["updated"] = now;
-        if let Some(events) = request["events"].as_array_mut() {
-            events.drain(..events.len().saturating_sub(EVENTS));
-        }
-        list.insert(0, request);
-        list.truncate(PROJECTS);
-        // Long prompts can reach the shared file size limit before that.
-        while list.len() > 1 && serde_json::to_vec_pretty(&list)?.len() > 900_000 {
-            list.pop();
-        }
-        std::fs::create_dir_all(st.root.join("missions"))?;
-        atomic(&file(&st.root), &json!({"requests":list}))
-    };
-    if let Err(e) = write() {
-        eprintln!("Live view not updated: {e:#}");
-    }
-}
-
-fn event(request: &mut V, now: &V, kind: &str, text: impl Into<String>, step: &V) {
-    if !request["events"].is_array() {
-        request["events"] = json!([]);
-    }
-    request["events"]
-        .as_array_mut()
-        .expect("just set")
-        .push(json!({"at":now,"kind":kind,"text":text.into(),"step":step}));
-}
-
-/// Follow a saved plan that has no record of its own yet.
-fn resume(saved: &V) -> V {
-    let mut request = json!({"started":saved["PlannedAt"],"mode":saved["RoutingMode"],"events":[],
-        "phase":if saved["AutoExecute"] == "ConfirmFirst" { "approval" } else { "planned" }});
-    words(&mut request, &saved["OriginalPrompt"], &saved["Objective"]);
-    request
-}
-
-/// The prompt as the user sent it, and as the AI improved it.
-fn words(request: &mut V, original: &V, objective: &V) {
-    let improved = original.is_string();
-    request["prompt"] = if improved { original } else { objective }.clone();
-    request["improved"] = if improved { objective.clone() } else { V::Null };
-    request["improving"] = json!(false);
-}
-
-/// Start over for a new prompt. The same prompt keeps its events, so a second
-/// planning call continues the first.
-fn begin(request: &mut V, args: &V, now: &V) {
-    let text = &args["mission"];
-    if request["prompt"] == *text && matches!(s(&request["phase"]), "choosing" | "refused") {
-        return;
-    }
-    *request = json!({"prompt":text,"started":now,"events":[]});
-    event(request, now, "prompt", "Prompt received", &V::Null);
-}
-
-/// Returns false when the call says nothing about progress.
-fn step(request: &mut V, name: &str, args: &V, result: &Result<V>, now: &V) -> bool {
-    let result = match result {
-        Ok(result) => result,
-        Err(e) => {
-            // A refused choice is part of planning. Other errors change nothing.
-            if name != "router_plan" || !args["mission"].is_string() {
-                return false;
+macro_rules! id {
+    ($name:ident) => {
+        #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
             }
-            begin(request, args, now);
-            request["phase"] = json!("refused");
-            event(request, now, "warn", format!("{e:#}"), &V::Null);
-            return true;
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+        impl std::str::FromStr for $name {
+            type Err = anyhow::Error;
+            fn from_str(s: &str) -> anyhow::Result<Self> {
+                anyhow::ensure!(valid_external_id(s), "Invalid activity identifier");
+                Ok(Self(s.into()))
+            }
         }
     };
-    let number = &args["step"];
-    match name {
-        "router_plan" => {
-            begin(request, args, now);
-            if result["action"] == "choose_routes" {
-                let improve = result["improvePrompt"].is_string();
-                request["phase"] = json!("choosing");
-                request["improving"] = json!(improve);
-                let text = if improve {
-                    "Chat AI is improving the prompt and choosing models"
-                } else {
-                    "Chat AI is choosing tasks, accounts and models"
-                };
-                event(request, now, "ai", text, &V::Null);
-                return true;
-            }
-            let tasks = rows(&result["tasks"]).len();
-            let waits = result["autoExecute"] == "ConfirmFirst";
-            words(request, &result["originalPrompt"], &result["objective"]);
-            if result["originalPrompt"].is_string() {
-                event(request, now, "ai", "Chat AI improved the prompt", &V::Null);
-            }
-            request["mode"] = result["routingMode"].clone();
-            request["phase"] = json!(if waits { "approval" } else { "planned" });
-            let count = if tasks == 1 { "1 task".to_owned() } else { format!("{tasks} tasks") };
-            let next = if waits { ". Waiting for your approval in the chat" } else { "" };
-            event(request, now, "plan", format!("Plan ready: {count}{next}"), &V::Null);
-        }
-        "router_next_dispatch" => {
-            if result["finished"] == true {
-                request["phase"] = json!("done");
-                return true;
-            }
-            let run = json!({"step":result["step"],"account":result["account"],"target":result["delegateTarget"],"since":now});
-            let same = |key: &str| request["run"][key] == run[key];
-            if request["phase"] == "running" && same("step") && same("account") && same("target") {
-                return false;
-            }
-            request["phase"] = json!("running");
-            event(request, now, "run", format!("Task {} started", result["step"]), &result["step"]);
-            let events = request["events"].as_array_mut().expect("just added");
-            let last = events.last_mut().expect("just added");
-            last["account"] = run["account"].clone();
-            last["model"] = run["target"]["model"].clone();
-            request["run"] = run;
-        }
-        "router_record_result" => {
-            let action = s(&result["action"]);
-            let outcome = s(&args["outcome"]).to_ascii_lowercase();
-            let (kind, text) = match outcome.as_str() {
-                "done" => ("done", format!("Task {number} finished")),
-                "limit" => ("warn", format!("Task {number} hit a usage limit")),
-                "blocked" => ("warn", format!("Task {number} is blocked and needs you")),
-                _ => ("error", format!("Task {number} failed")),
-            };
-            event(request, now, kind, text, number);
-            let events = request["events"].as_array_mut().expect("just added");
-            events.last_mut().expect("just added")["account"] = args["account"].clone();
-            request["phase"] = json!(match action {
-                "continue" => "between",
-                "mission_complete" => "done",
-                "retry_with_fallback" => "switching",
-                "ask_user" => "approval",
-                _ => "stopped",
-            });
-            if result["nextAccount"].is_string() {
-                let verb = if action == "ask_user" { "Asks to move" } else { "Moving" };
-                event(request, now, "plan", format!("{verb} task {number} to the next account"), number);
-                let events = request["events"].as_array_mut().expect("just added");
-                events.last_mut().expect("just added")["account"] = result["nextAccount"].clone();
-            }
-            request["run"] = V::Null;
-            if action == "mission_complete" {
-                event(request, now, "done", "All tasks finished", &V::Null);
-            }
-        }
-        _ => {
-            // In Prompt mode an edit changes the prompt itself.
-            if result["objective"].is_string() {
-                words(request, &result["originalPrompt"], &result["objective"]);
-            }
-            event(request, now, "plan", "Plan edited", number);
+}
+id!(RequestId);
+id!(TaskId);
+id!(AttemptId);
+id!(EventId);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum IdentitySource {
+    TrustedT3,
+    #[default]
+    LocalOnly,
+    Legacy,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Scope {
+    pub environment_id: Option<String>,
+    pub project_id: Option<String>,
+    pub workspace: String,
+    pub thread_id: Option<String>,
+    pub identity_source: IdentitySource,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ObservedStatus {
+    Queued,
+    Analyzing,
+    ImprovingPrompt,
+    Planning,
+    SelectingAccount,
+    SelectingModel,
+    Thinking,
+    WaitingForConfirmation,
+    WaitingForUserInput,
+    Executing,
+    Delegating,
+    Verifying,
+    Reviewing,
+    SwitchingAccounts,
+    Retrying,
+    Paused,
+    Completed,
+    Failed,
+    Canceled,
+    Blocked,
+    Disconnected,
+    #[default]
+    Unknown,
+    Stale,
+}
+
+impl ObservedStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Canceled)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum UsageKind {
+    Actual,
+    Estimated,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub tokens: u64,
+    pub kind: UsageKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttemptRecord {
+    pub attempt_id: AttemptId,
+    pub worker_thread_id: Option<String>,
+    pub run_id: Option<String>,
+    pub account: Option<String>,
+    pub provider: Option<String>,
+    pub provider_instance_id: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub delegate_target: Value,
+    pub status: ObservedStatus,
+    pub started_at: DateTime<Utc>,
+    pub usage: Option<Usage>,
+    #[serde(default)]
+    pub result_recorded: bool,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub result_action: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskRecord {
+    pub task_id: TaskId,
+    pub parent_task_id: Option<TaskId>,
+    pub dependencies: Vec<TaskId>,
+    pub description: Option<String>,
+    pub result: Option<String>,
+    pub status: ObservedStatus,
+    pub attempts: Vec<AttemptRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FallbackDecision {
+    pub task_id: TaskId,
+    #[serde(default)]
+    pub attempt_id: Option<AttemptId>,
+    pub next_account: String,
+    pub requires_confirmation: bool,
+    pub observed_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub enum EventSource {
+    Router,
+    DesktopSubmission,
+    T3,
+    Legacy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActivityEvent {
+    pub event_id: EventId,
+    pub request_id: RequestId,
+    pub task_id: Option<TaskId>,
+    pub attempt_id: Option<AttemptId>,
+    pub source: EventSource,
+    /// Monotonic within the source and request/task/attempt stream, when available.
+    pub source_sequence: Option<u64>,
+    pub at: DateTime<Utc>,
+    pub status: ObservedStatus,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RequestRecord {
+    pub version: u32,
+    pub request_id: RequestId,
+    pub scope: Scope,
+    pub parent_thread_id: Option<String>,
+    pub chat_title: Option<String>,
+    pub status: ObservedStatus,
+    pub started_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    /// Most recent positive observation of a matching active T3 run.
+    #[serde(default)]
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub revision: u64,
+    pub keep_history_at_creation: bool,
+    pub history_eligible: bool,
+    pub prompt: Option<String>,
+    pub improved_prompt: Option<String>,
+    pub routing_mode: Option<String>,
+    #[serde(default)]
+    pub thinking_threads: Vec<String>,
+    pub tasks: Vec<TaskRecord>,
+    #[serde(default)]
+    pub fallbacks: Vec<FallbackDecision>,
+    pub events: Vec<ActivityEvent>,
+    /// Native engine state for displaying the execution map and resuming a request.
+    pub mission: Value,
+    #[serde(default)]
+    pub(crate) choice_revision: Option<String>,
+    #[serde(default)]
+    pub(crate) planning_parent: Option<RequestId>,
+    #[serde(default)]
+    pub(crate) planning_legacy: bool,
+    #[serde(default)]
+    pub(crate) sealed: bool,
+    #[serde(default)]
+    pub(crate) status_at: Option<DateTime<Utc>>,
+    /// Original routing scope when a local mission is explicitly attached to a T3 chat.
+    #[serde(default)]
+    pub(crate) routing_scope: Option<Scope>,
+    /// Settings and session counters needed to plan the next local request.
+    #[serde(default)]
+    pub(crate) routing_context: Value,
+}
+
+impl RequestRecord {
+    pub fn effective_status(&self, now: DateTime<Utc>, stale_after: TimeDelta) -> ObservedStatus {
+        use ObservedStatus::*;
+        if matches!(
+            self.status,
+            Queued
+                | Analyzing
+                | ImprovingPrompt
+                | Planning
+                | SelectingAccount
+                | SelectingModel
+                | Thinking
+                | Executing
+                | Delegating
+                | Verifying
+                | Reviewing
+                | SwitchingAccounts
+                | Retrying
+                | Unknown
+        ) && now.signed_duration_since(
+            self.last_seen_at
+                .unwrap_or(self.updated_at)
+                .max(self.updated_at),
+        ) >= stale_after
+        {
+            Stale
+        } else {
+            self.status
         }
     }
-    true
+
+    /// Totals grouped by provenance. Missing values are counted separately.
+    pub fn usage(&self) -> UsageTotals {
+        let mut totals = UsageTotals::default();
+        for attempt in self.tasks.iter().flat_map(|task| &task.attempts) {
+            match attempt.usage {
+                Some(Usage {
+                    tokens,
+                    kind: UsageKind::Actual,
+                }) => {
+                    totals.actual = Some(totals.actual.unwrap_or_default().saturating_add(tokens));
+                }
+                Some(Usage {
+                    tokens,
+                    kind: UsageKind::Estimated,
+                }) => {
+                    totals.estimated =
+                        Some(totals.estimated.unwrap_or_default().saturating_add(tokens));
+                }
+                None => totals.unknown_attempts += 1,
+            }
+        }
+        totals
+    }
+
+    pub(crate) fn new(request_id: RequestId, scope: Scope, keep_history: bool) -> Self {
+        let now = Utc::now();
+        Self {
+            version: VERSION,
+            request_id,
+            scope,
+            parent_thread_id: None,
+            chat_title: None,
+            status: ObservedStatus::Unknown,
+            started_at: now,
+            updated_at: now,
+            last_seen_at: None,
+            revision: 0,
+            keep_history_at_creation: keep_history,
+            history_eligible: keep_history,
+            prompt: None,
+            improved_prompt: None,
+            routing_mode: None,
+            thinking_threads: vec![],
+            tasks: vec![],
+            fallbacks: vec![],
+            events: vec![],
+            mission: Value::Null,
+            choice_revision: None,
+            planning_parent: None,
+            planning_legacy: false,
+            sealed: false,
+            status_at: None,
+            routing_scope: None,
+            routing_context: Value::Null,
+        }
+    }
+
+    pub(crate) fn scrub(&mut self) {
+        if self.mission.is_object() {
+            self.routing_context = crate::engine::routing_context(&self.mission);
+        }
+        self.restrict();
+        self.mission = Value::Null;
+        self.choice_revision = None;
+        self.planning_parent = None;
+        self.planning_legacy = false;
+        self.tasks.clear();
+        self.thinking_threads.clear();
+        self.fallbacks.clear();
+        self.events.clear();
+    }
+
+    pub(crate) fn restrict(&mut self) {
+        self.history_eligible = false;
+        self.prompt = None;
+        self.improved_prompt = None;
+        self.chat_title = None;
+        for task in &mut self.tasks {
+            task.description = None;
+            task.result = None;
+        }
+    }
+
+    pub fn source_sequences(&self) -> BTreeMap<EventSource, u64> {
+        let mut sequences = BTreeMap::<EventSource, u64>::new();
+        for event in &self.events {
+            if let Some(seq) = event.source_sequence {
+                sequences
+                    .entry(event.source)
+                    .and_modify(|n| *n = (*n).max(seq))
+                    .or_insert(seq);
+            }
+        }
+        sequences
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UsageTotals {
+    pub actual: Option<u64>,
+    pub estimated: Option<u64>,
+    pub unknown_attempts: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventWrite {
+    Applied,
+    Duplicate,
+    Ignored,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn play(calls: &[(&str, V, Result<V>)]) -> V {
-        let mut request = V::Null;
-        for (name, args, result) in calls {
-            step(&mut request, name, args, result, &json!("now"));
-        }
-        request
-    }
-    fn texts(request: &V) -> Vec<&str> {
-        rows(&request["events"]).iter().map(|e| s(&e["text"])).collect()
-    }
-
-    #[test]
-    fn a_request_is_followed_from_the_prompt_to_the_last_result() {
-        let ask = json!({"mission":"Fix it"});
-        let target = |instance| json!({"providerInstanceId":instance,"model":"m"});
-        let calls = [
-            ("router_plan", ask.clone(), Ok(json!({"action":"choose_routes","improvePrompt":"…"}))),
-            ("router_plan", ask.clone(), Err(anyhow::anyhow!("Ineligible"))),
-            ("router_plan", ask, Ok(json!({"tasks":[{},{}],"objective":"Fix the bug","originalPrompt":"Fix it","routingMode":"Auto","autoExecute":"Automatic"}))),
-            ("router_next_dispatch", json!({}), Ok(json!({"step":1,"account":"a","delegateTarget":target("a")}))),
-            ("router_next_dispatch", json!({}), Ok(json!({"step":1,"account":"a","delegateTarget":target("a")}))),
-            ("router_record_result", json!({"step":1,"account":"a","outcome":"limit"}), Ok(json!({"action":"retry_with_fallback","nextAccount":"b"}))),
-        ];
-        let request = play(&calls);
-        assert_eq!(request["phase"], "switching");
-        assert_eq!((s(&request["prompt"]), s(&request["improved"])), ("Fix it", "Fix the bug"));
-        assert_eq!(texts(&request), [
-            "Prompt received",
-            "Chat AI is improving the prompt and choosing models",
-            "Ineligible",
-            "Chat AI improved the prompt",
-            "Plan ready: 2 tasks",
-            "Task 1 started",
-            "Task 1 hit a usage limit",
-            "Moving task 1 to the next account",
-        ]);
-        let mut request = request;
-        step(&mut request, "router_next_dispatch", &json!({}), &Ok(json!({"step":1,"account":"b","delegateTarget":target("b")})), &json!("later"));
-        assert_eq!((s(&request["phase"]), s(&request["run"]["account"])), ("running", "b"));
-        step(&mut request, "router_record_result", &json!({"step":1,"account":"b","outcome":"done"}), &Ok(json!({"action":"mission_complete"})), &json!("later"));
-        assert_eq!(request["phase"], "done");
-        assert!(request["run"].is_null());
-        // The next prompt starts a new record.
-        step(&mut request, "router_plan", &json!({"mission":"Other"}), &Ok(json!({"action":"choose_routes"})), &json!("later"));
-        assert_eq!(texts(&request).len(), 2);
-    }
-
-    #[test]
-    fn a_plan_without_a_record_is_picked_up_and_edits_change_the_prompt() {
-        let dir = tempfile::tempdir().unwrap();
-        let st = Store::new(dir.path(), "C:\\one").unwrap();
-        let saved = json!({"Objective":"Fix the bug","OriginalPrompt":"fix it","RoutingMode":"Prompt","AutoExecute":"ConfirmFirst","PlannedAt":"then"});
-        st.save(&saved).unwrap();
-        record(&st, "router_next_dispatch", &json!({}), &Ok(json!({"step":1,"account":"a","delegateTarget":{}})));
-        let request = &requests(dir.path())[0];
-        assert_eq!((s(&request["prompt"]), s(&request["improved"])), ("fix it", "Fix the bug"));
-        assert_eq!((s(&request["started"]), s(&request["mode"]), s(&request["phase"])), ("then", "Prompt", "running"));
-        assert_eq!(texts(request), ["Task 1 started"]);
-        // The edited prompt is the saved one, so the record keeps its events.
-        st.save(&json!({"Objective":"Other","RoutingMode":"Prompt"})).unwrap();
-        record(&st, "router_override", &json!({"step":1,"goal":"Other"}), &Ok(json!({"objective":"Other","originalPrompt":null})));
-        let request = &requests(dir.path())[0];
-        assert_eq!((s(&request["prompt"]), &request["improved"]), ("Other", &V::Null));
-        assert_eq!(texts(request), ["Task 1 started", "Plan edited"]);
-        // A record of an earlier prompt does not take over the events of this one.
-        st.save(&json!({"Objective":"Third","RoutingMode":"Prompt","AutoExecute":"Automatic"})).unwrap();
-        record(&st, "router_record_result", &json!({"step":1,"account":"a","outcome":"done"}), &Ok(json!({"action":"mission_complete"})));
-        let request = &requests(dir.path())[0];
-        assert_eq!((s(&request["prompt"]), s(&request["phase"])), ("Third", "done"));
-        assert_eq!(texts(request), ["Task 1 finished", "All tasks finished"]);
-        // A choice answered with local rules is no longer being improved.
-        let request = play(&[
-            ("router_plan", json!({"mission":"Fix it"}), Ok(json!({"action":"choose_routes","improvePrompt":"…"}))),
-            ("router_plan", json!({"mission":"Fix it"}), Ok(json!({"tasks":[{}],"objective":"Fix it"}))),
-        ]);
-        assert_eq!(request["improving"], false);
-    }
-
-    #[test]
-    fn long_prompts_do_not_stop_the_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let long = "\u{754c}".repeat(24_000);
-        for project in 0..PROJECTS {
-            let st = Store::new(dir.path(), &format!("C:\\{project}")).unwrap();
-            let plan = json!({"tasks":[{}],"objective":long,"originalPrompt":long});
-            record(&st, "router_plan", &json!({"mission":long}), &Ok(plan));
-            assert_eq!(requests(dir.path())[0]["workspace"], format!("C:\\{project}"));
-        }
-        assert!(requests(dir.path()).len() > 1);
-    }
-
-    #[test]
-    fn one_file_keeps_the_latest_request_of_each_project() {
-        let dir = tempfile::tempdir().unwrap();
-        for project in ["C:\\one", "C:\\two", "C:\\one"] {
-            let st = Store::new(dir.path(), project).unwrap();
-            record(&st, "router_plan", &json!({"mission":project}), &Ok(json!({"action":"choose_routes"})));
-            record(&st, "router_mode", &json!({}), &Ok(json!({})));
-        }
-        let list = requests(dir.path());
-        assert_eq!(list.iter().map(|r| s(&r["workspace"])).collect::<Vec<_>>(), ["C:\\one", "C:\\two"]);
-        assert_eq!(list[0]["phase"], "choosing");
-    }
-}
+mod tests;

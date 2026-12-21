@@ -29,9 +29,14 @@ pub(super) fn view(
     args: &Value,
     blocked: &[String],
 ) -> Result<Value> {
-    let config = &bindings["ToolThinking"];
+    let enhance = args["purpose"] == "enhance";
+    let config = if enhance && !s(&bindings["Enhance"]["Account"]).is_empty() {
+        &bindings["Enhance"]
+    } else {
+        &bindings["ToolThinking"]
+    };
     let sender = &args["sender"];
-    let tool = args["purpose"] == "tool";
+    let tool = args["purpose"] == "tool" || enhance;
     let mut candidates = Vec::new();
     let mut preferred = None;
     if !sender.is_null() {
@@ -66,6 +71,14 @@ pub(super) fn view(
     } else {
         Some(settings.account(s(&config["Account"]))?)
     };
+    if enhance && !s(&bindings["Enhance"]["Account"]).is_empty() {
+        let account = configured.context("Prompt improvement account is unavailable.")?;
+        let model = s(&config["Model"]);
+        ensure!(account.models.contains_key(model), "Prompt improvement model is unavailable for that account.");
+        let effort = s(&config["Effort"]);
+        ensure!(effort.is_empty() || account.models[model].iter().any(|v| v == effort),
+            "Prompt improvement effort is unavailable for that model.");
+    }
     let first = ordered.clone().next().transpose()?;
     let baseline = if tool {
         configured.or(preferred).or(first)
@@ -94,21 +107,21 @@ pub(super) fn view(
         let (model, effort, source) = if configured.is_some_and(|a| a.alias == account.alias) {
             let model = s(&config["Model"]);
             let levels = &account.models[model];
+            let requested_effort = if enhance { s(&config["Effort"]) } else { "" };
             let effort = levels
                 .iter()
-                .find(|level| level.as_str() == effort)
+                .find(|level| level.as_str() == requested_effort)
+                .or_else(|| levels.iter().find(|level| level.as_str() == effort))
                 .unwrap_or(&levels[0]);
             (model, effort.as_str(), "configured")
         } else {
             (model, effort, "priority")
         };
-        let (model, effort) = rules.adjust(
-            settings,
-            account,
-            model,
-            effort,
-            source == "configured",
-        );
+        let (model, effort) = if enhance && source == "configured" {
+            (model, effort)
+        } else {
+            rules.adjust(settings, account, model, effort, source == "configured")
+        };
         if account.supports(model, effort)
             && !candidates.iter().any(|candidate| {
                 candidate["delegateTarget"]["providerInstanceId"] == account.instance
@@ -119,6 +132,9 @@ pub(super) fn view(
         }
     }
     candidates.retain(|c| !blocked.iter().any(|a| c["account"] == *a));
+    if enhance && !s(&bindings["Enhance"]["Account"]).is_empty() {
+        candidates.retain(|c| c["source"] == "configured");
+    }
     // The current chat itself cannot move. Separate planning runs follow priority.
     candidates.sort_by_key(|c| {
         c["account"]

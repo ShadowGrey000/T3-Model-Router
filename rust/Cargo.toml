@@ -1,6 +1,6 @@
 [package]
 name = "t3-model-router"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 default-run = "Router"
 
@@ -11,7 +11,7 @@ name = "router"
 anyhow = "1"
 serde_json = {version="1", features=["raw_value"]}
 serde = {version="1", features=["derive"]}
-chrono = "0.4"
+chrono = {version="0.4", features=["serde"]}
 regex = "1"
 sha2 = "0.10"
 tempfile = "3"

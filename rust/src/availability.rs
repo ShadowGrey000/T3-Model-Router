@@ -26,7 +26,22 @@ struct Block {
 /// Whether polled T3 limits move tasks to another account. Without a saved
 /// choice this follows the older rule, which required account priorities.
 pub fn rerouting(b: &Value) -> bool {
-    b["QuotaRerouting"].as_bool().unwrap_or_else(|| tiered(b))
+    b["FallbackAtOnePercent"] == true
+        || b["QuotaRerouting"].as_bool().unwrap_or_else(|| tiered(b))
+}
+
+/// Remaining percentage at or below which an account is treated as exhausted
+/// and triggers fallback to the next account (1% when FallbackAtOnePercent is on, else 0%).
+pub fn fallback_threshold(b: &Value) -> f64 {
+    if b["FallbackAtOnePercent"] == true { 1.0 } else { 0.0 }
+}
+
+/// How often (in milliseconds) to re-check provider quota and availability.
+pub fn poll_interval_ms(b: &Value) -> i64 {
+    b["RotationCheckSeconds"]
+        .as_u64()
+        .map(|secs| (secs.clamp(5, 3600) as i64) * 1000)
+        .unwrap_or(5000)
 }
 
 fn tiered(b: &Value) -> bool {
@@ -43,7 +58,7 @@ fn key(account: &Value) -> String {
     format!("{}:{}", s(&account["Driver"]), s(&account["Instance"]))
 }
 
-fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64) {
+fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64, threshold: f64) {
     let limits = &report["limits"];
     if limits["unavailable"] == true {
         return;
@@ -76,7 +91,7 @@ fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64) {
             lowest = Some(lowest.map_or(n, |low| low.min(n)));
         }
         match left {
-            Some(n) if n <= 0. => {
+            Some(n) if n <= threshold => {
                 exhausted = true;
                 reset = reset.zip(until).map(|(a, b)| a.max(b));
             }
@@ -106,7 +121,7 @@ fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64) {
 fn update(
     root: &Path,
     b: &Value,
-    poll: bool,
+    report: Option<&Value>,
     confirm: Option<(&str, Option<i64>)>,
     clear: &[Value],
 ) -> Result<Option<Vec<String>>> {
@@ -123,12 +138,15 @@ fn update(
     };
     let now = chrono::Utc::now().timestamp_millis();
     let mut dirty = false;
+    let threshold = fallback_threshold(b);
+    let interval = poll_interval_ms(b);
     // With rerouting off, polls still end recorded limits. A limit without a
     // reported reset time would otherwise never clear.
-    if poll && (rerouting || !cache.blocked.is_empty()) && !(0..5000).contains(&(now - cache.last_poll)) {
+    if let Some(report) = report
+        && (rerouting || !cache.blocked.is_empty()) && !(0..interval).contains(&(now - cache.last_poll))
+    {
         cache.last_poll = now;
         dirty = true;
-        if let Ok((0, report)) = crate::live::command_in(root, &["usage", "limits"], None) {
             for account in accounts {
                 let mut matches = rows(&report["accounts"]).iter().filter(|row| {
                     let id = s(&row["id"]);
@@ -142,11 +160,10 @@ fn update(
                     && matches.next().is_none()
                 {
                     if rerouting || cache.blocked.contains_key(&key(account)) {
-                        observe(&mut cache, account, row, now);
+                        observe(&mut cache, account, row, now, threshold);
                     }
                 }
             }
-        }
     }
     let mut blocked = Vec::new();
     for account in accounts {
@@ -192,12 +209,38 @@ fn update(
 }
 
 pub(crate) fn chat_limit(root: &Path, b: &Value, alias: &str, reset: &Value) -> Result<()> {
-    update(root, b, false, Some((alias, timestamp(reset))), &[])?;
+    update(root, b, None, Some((alias, timestamp(reset))), &[])?;
     Ok(())
 }
 
 pub(crate) fn snapshot(root: &Path, b: &Value) -> Result<Option<Vec<String>>> {
-    update(root, b, true, None, &[])
+    update(root, b, None, None, &[])
+}
+
+pub(crate) fn refresh(root: &Path, b: &Value) -> Result<()> {
+    let path = root.join("availability.local.json");
+    let cache: Cache = if path.try_exists()? {
+        serde_json::from_value(read(&path)?)?
+    } else {
+        Cache::default()
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let interval = poll_interval_ms(b);
+    if (!rerouting(b) && (!tiered(b) || cache.blocked.is_empty()))
+        || (0..interval).contains(&(now - cache.last_poll))
+    {
+        return Ok(());
+    }
+    let report = match crate::live::command_in(root, &["usage", "limits"], None) {
+        Ok((0, report)) => report,
+        _ => Value::Null,
+    };
+    let _root = crate::store::wait_lock(&root.join(".router.lock"))?;
+    // Use current bindings in case an account was changed during the poll.
+    let mut bindings = read(&root.join("bindings.local.json"))?;
+    crate::claude::upgrade_all(&mut bindings);
+    update(root, &bindings, Some(&report), None, &[])?;
+    Ok(())
 }
 
 /// Accounts with a recorded limit that has not reset. Reads without polling.
@@ -257,7 +300,7 @@ pub(crate) fn sync(m: &mut Value, blocked: &[String]) -> bool {
 }
 
 pub(crate) fn confirm(root: &Path, b: &Value, m: &mut Value, alias: &str) -> Result<()> {
-    if update(root, b, false, Some((alias, None)), &[])?.is_some() {
+    if update(root, b, None, Some((alias, None)), &[])?.is_some() {
         let mut automatic = rows(&m["QuotaLimited"]).to_vec();
         if !automatic.iter().any(|a| a == alias) {
             automatic.push(alias.into())
@@ -268,7 +311,7 @@ pub(crate) fn confirm(root: &Path, b: &Value, m: &mut Value, alias: &str) -> Res
 }
 
 pub(crate) fn clear(root: &Path, b: &Value, previous: &Value) -> Result<()> {
-    update(root, b, false, None, rows(&previous["QuotaLimited"]))?;
+    update(root, b, None, None, rows(&previous["QuotaLimited"]))?;
     Ok(())
 }
 
@@ -286,21 +329,37 @@ mod tests {
             {"usedPercent":100,"resetsAt":"2025-01-03T11:00:00Z"}
         ]}});
         let now = timestamp(&sample["limits"]["checkedAt"]).unwrap();
-        observe(&mut cache, &account, &sample, now);
+        observe(&mut cache, &account, &sample, now, 0.0);
         assert_eq!(cache.blocked[&k].reset, Some(now + 49 * 3600000));
         let stale = json!({"limits":{"checkedAt":"2025-01-01T09:00:00Z","windows":[{"remainingPercent":100}]}});
-        observe(&mut cache, &account, &stale, now);
+        observe(&mut cache, &account, &stale, now, 0.0);
         assert!(cache.blocked.contains_key(&k));
         observe(
             &mut cache,
             &account,
             &json!({"limits":{"unavailable":true}}),
             now,
+            0.0,
         );
         assert!(cache.blocked.contains_key(&k));
         cache.blocked.clear();
-        observe(&mut cache, &account, &sample, now + 49 * 3600000);
+        observe(&mut cache, &account, &sample, now + 49 * 3600000, 0.0);
         assert!(!cache.blocked.contains_key(&k));
+    }
+
+    #[test]
+    fn one_percent_threshold_blocks_at_one_percent() {
+        let account = json!({"Instance":"one","Driver":"codex"});
+        let mut cache = Cache::default();
+        let k = key(&account);
+        let sample = json!({"limits":{"checkedAt":"2025-01-01T10:00:00Z","windows":[
+            {"remainingPercent":1,"resetsAt":"2025-01-01T11:00:00Z"}
+        ]}});
+        let now = timestamp(&sample["limits"]["checkedAt"]).unwrap();
+        observe(&mut cache, &account, &sample, now, 0.0);
+        assert!(!cache.blocked.contains_key(&k));
+        observe(&mut cache, &account, &sample, now, 1.0);
+        assert!(cache.blocked.contains_key(&k));
     }
 
     #[test]

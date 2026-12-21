@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const GUARD: &str = r"(?i)^(?:never|no\b|don't|do not|avoid|without|must not|cannot|should not|only use|use only|keep\b|preserve\b|constraints?\b|limits?\b|requirements?\s*:|important\b|make sure|ensure\b|unless\b|if\b|do nothing|skip\b|except\b)";
-const READ_ONLY: &str = r"(?i)\b(?:read[- ]only|review only|analysis only|plan only|planning only|no (?:code |file )?(?:edits?|changes?|implementation)|(?:do not|don't|never|without) (?:edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|implement(?:ing)?|writ(?:e|ing) (?:code|files)|touch(?:ing)? files))\b";
+const READ_ONLY: &str = r"(?im)\b(?:read[- ]only|review only|analysis only|plan only|planning only|no (?:code |file )?(?:edits?|changes?|implementation)(?:\s*[,.;]|\s*$)|(?:do not|don't|never|without) (?:edit(?:ing)?|modif(?:y|ying)|chang(?:e|ing)|implement(?:ing)?|writ(?:e|ing)|touch(?:ing)?)(?:\s+(?:any(?:thing)?|the|existing|project|source|code|files))*(?:[ \t]*(?:[,;]|\.(?:[ \t]|$)|\band\b|\bor\b|$)))";
 const NO_TESTS: &str = r"(?i)\b(?:skip (?:the )?tests?|no tests?|no testing|(?:don't|do not|never|without) (?:run(?:ning)? (?:any |the )?(?:commands?|tests?)|test(?:ing)?))\b";
 
 #[derive(serde::Deserialize)]

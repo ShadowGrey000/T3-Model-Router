@@ -41,16 +41,25 @@ try {
     if ($T3App) {
         $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
         Assert (Test-Path "$folder\router-composer.js") 'patched frontend'
+        Assert (Test-Path "$folder\router-submission.mjs") 'submission hook installed'
         $bridge = Read-Json "$(Split-Path $folder)\bridge.json"
         $answer = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/panel" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"status"}'
         Assert ($answer.mode.autoRoute -eq $false) 'bridge answers'
+        $submit = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/submission" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"enabled"}'
+        Assert ($submit.enabled -eq $false) 'submission reads Router switch'
     }
 
     # An update keeps the settings.
     & "$app\RouterCli.exe" --root $app mode --auto-route true --json | Out-Null
     Invoke-Installed $options
     Assert ((Read-Json "$app\bindings.local.json").AutoRoute -eq $true) 'settings survive an update'
-    if ($T3App) { Assert (@(Get-ChildItem "$app\Control Center" -Directory).Count -eq 1) 'old extension removed' }
+    if ($T3App) {
+        Assert (@(Get-ChildItem "$app\Control Center" -Directory).Count -eq 1) 'old extension removed'
+        $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
+        $bridge = Read-Json "$(Split-Path $folder)\bridge.json"
+        $submit = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/submission" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"enabled"}'
+        Assert ($submit.enabled -eq $true) 'updated submission reads existing Router switch'
+    }
 
     Invoke-Installed '-Uninstall', '-Yes'
     $settings = Read-Json "$userdata\settings.json"

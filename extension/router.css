@@ -131,43 +131,61 @@
 .t3-router-chat b[data-running="true"]::before { opacity: 1; animation: t3-router-pulse 1.6s ease-in-out infinite; }
 @media (max-width: 720px) { .t3-router-chat i { display: none; } }
 
-/* Composer controls */
+/* Compact icon-based composer controls (main chat + side chats) */
 /* T3 can recreate the paperclip after the controls. Keep it first either way. */
 :has(> .t3-router-tools) { display: flex; flex: none; align-items: center; }
-.t3-router-tools { order: 1; }
 .t3-router-tools {
+  order: 1;
   display: inline-flex;
   align-items: center;
   flex: none;
   min-width: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--router-soft);
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1;
 }
 .t3-router-tools > :not(:first-child) { border-inline-start: 1px solid var(--router-line); }
+.t3-router-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--router-dim);
+  pointer-events: none;
+}
 .t3-router-switch {
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 7px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 8px 0 0 8px;
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 7px 0 0 7px;
   color: inherit;
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
 }
-.t3-router-switch:hover, .t3-router-launch:hover, .t3-router-profile:hover { background: var(--router-hover); }
+.t3-router-switch[aria-checked="true"] .t3-router-icon { color: var(--router-accent); }
+.t3-router-switch[data-error="true"] .t3-router-icon { color: #ef6666; }
+.t3-router-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--router-accent);
+}
+.t3-router-badge[hidden] { display: none; }
+.t3-router-switch:hover, .t3-router-launch:hover, .t3-router-profile:hover, .t3-router-cancel:hover, .t3-router-enhance:hover { background: var(--router-hover); }
 .t3-router-switch:disabled { opacity: .55; cursor: wait; }
-.t3-router-track { position: relative; width: 26px; height: 15px; border-radius: 8px; background: color-mix(in srgb, currentColor 32%, transparent); transition: background .15s; }
-.t3-router-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: white; transition: transform .15s; }
+.t3-router-track { position: relative; width: 20px; height: 12px; border-radius: 6px; background: color-mix(in srgb, currentColor 32%, transparent); transition: background .15s; }
+.t3-router-track::after { content: ""; position: absolute; top: 1.5px; left: 1.5px; width: 9px; height: 9px; border-radius: 50%; background: white; transition: transform .15s; }
 .t3-router-switch[aria-checked="true"] .t3-router-track { background: #22866e; }
-.t3-router-switch[aria-checked="true"] .t3-router-track::after { transform: translateX(11px); }
+.t3-router-switch[aria-checked="true"] .t3-router-track::after { transform: translateX(8px); }
 .t3-router-profile {
-  height: 26px;
-  max-width: clamp(84px, 11vw, 150px);
-  padding-inline: 7px 3px;
+  height: 22px;
+  max-width: clamp(56px, 9vw, 108px);
+  padding-inline: 3px 2px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -179,16 +197,47 @@
 }
 .t3-router-profile:disabled { opacity: .55; }
 .t3-router-profile[hidden] { display: none; }
-.t3-router-preset { display: inline-flex; align-items: center; padding-inline-start: 8px; white-space: nowrap; }
-.t3-router-preset span { color: var(--router-dim); }
-.t3-router-launch { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 26px; padding: 0; border-radius: 0 8px 8px 0; background: transparent; color: inherit; cursor: pointer; }
+.t3-router-preset { display: inline-flex; align-items: center; gap: 2px; padding-inline-start: 5px; white-space: nowrap; }
+.t3-router-launch, .t3-router-cancel, .t3-router-enhance {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.t3-router-launch { border-radius: 0 7px 7px 0; }
 .t3-router-launch:disabled { opacity: .45; }
 .t3-router-launch[data-error="true"] { color: #ef6666; }
-/* Leave room for the model picker. The hidden choices are in the desktop app. */
+.t3-router-cancel[hidden] { display: none; }
+.t3-router-enhance[hidden] { display: none; }
+.t3-router-enhance:disabled { opacity: .5; cursor: wait; }
+.t3-router-enhance-dialog {
+  /* T3's reset removes the margin that centers a dialog. */
+  margin: auto;
+  width: min(760px, calc(100vw - 2rem)); max-height: 80vh; overflow: auto;
+  padding: 1rem; border: 1px solid var(--border); border-radius: .7rem;
+  background: var(--popover); color: var(--popover-foreground);
+  box-shadow: 0 12px 35px #0007;
+}
+.t3-router-enhance-dialog::backdrop { background: #0008; }
+.t3-router-enhance-dialog h2 { margin: 0 0 .8rem; font-size: 1.1rem; font-weight: 650; }
+.t3-router-enhance-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.t3-router-enhance-columns section { min-width: 0; }
+.t3-router-enhance-columns pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 48vh; overflow: auto; margin: .4rem 0; padding: .8rem; border: 1px solid var(--border); border-radius: .5rem; font: inherit; }
+.t3-router-enhance-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .8rem; }
+.t3-router-enhance-actions button { padding: .4rem .7rem; border: 1px solid var(--border); border-radius: .4rem; }
+@media (max-width: 600px) { .t3-router-enhance-columns { grid-template-columns: 1fr; } }
+/* Leave room for the model picker, including narrow side-chat panes. */
 [data-chat-composer-footer]:has(.t3-router-tools) { container: router-footer / inline-size; }
-@container router-footer (max-width: 860px) { .t3-router-tools > [data-names] { display: none; } }
-@container router-footer (max-width: 680px) { .t3-router-tools > .t3-router-preset { display: none; } }
-@container router-footer (max-width: 420px) { .t3-router-tools > select { display: none; } }
+/* A routed request shows its progress here. Its presets are already chosen, so they make way. */
+@container router-footer (max-width: 960px) { .t3-router-tools:has(> .t3-router-submission-status:not([hidden])) > .t3-router-preset:not(.t3-router-account) { display: none; } }
+@container router-footer (max-width: 720px) { .t3-router-tools > [data-names] { display: none; } }
+@container router-footer (max-width: 520px) { .t3-router-tools > .t3-router-preset:not(.t3-router-account):not(.t3-router-mode) { display: none; } }
+@container router-footer (max-width: 360px) { .t3-router-tools > .t3-router-mode { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   .t3-router-track, .t3-router-track::after { transition: none; }
 }
@@ -204,3 +253,39 @@
 /* Lowest remaining limit in the model picker */
 [data-model-picker-provider] .t3-account-button { flex-direction: column; gap: 5px; height: 46px; min-height: 46px; padding: 2px 0; aspect-ratio: auto; }
 .t3-account-limit { display: block; font: 600 10px/12px var(--font-mono, monospace); font-variant-numeric: tabular-nums; letter-spacing: -.3px; white-space: nowrap; pointer-events: none; }
+.t3-router-submission-status {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  max-width: 20ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-router-approval {
+  position: fixed;
+  inset: auto 1rem 5rem auto;
+  z-index: 1000;
+  max-width: min(460px, calc(100vw - 2rem));
+  max-height: 65vh;
+  overflow: auto;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 8px 26px #0005;
+}
+.t3-router-approval p {
+  white-space: pre-wrap;
+  margin: 0.6rem 0;
+}
+.t3-router-approval > div {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: flex-end;
+}
+.t3-router-approval button {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+}

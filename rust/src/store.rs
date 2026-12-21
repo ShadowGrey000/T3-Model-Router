@@ -1,4 +1,4 @@
-use crate::engine;
+use crate::{activity::{self, ActivityStore, EventSource, IdentitySource, RequestId, RequestRecord, RouterUpdate, Scope}, engine};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
@@ -48,7 +48,7 @@ fn summary(m: &V) -> V {
     json!({"at":m["PlannedAt"],"workspace":s(&m["WorkspaceKey"]),"objective":prompt(m),"improved":improved,
         "mode":m["RoutingMode"].as_str().unwrap_or("Mission"),"profile":m["MissionProfile"],"tasks":tasks})
 }
-fn plain(p: &Path) -> Result<()> {
+pub(crate) fn plain(p: &Path) -> Result<()> {
     match fs::symlink_metadata(p) {
         Ok(m) => {
             #[cfg(windows)]
@@ -68,12 +68,15 @@ fn plain(p: &Path) -> Result<()> {
     Ok(())
 }
 pub fn read(p: &Path) -> Result<V> {
+    read_with_limit(p, 1024 * 1024)
+}
+pub(crate) fn read_with_limit(p: &Path, limit: usize) -> Result<V> {
     plain(p)?;
     ensure!(
         p.metadata()
             .with_context(|| format!("Cannot open {}", p.display()))?
             .len()
-            < 1024 * 1024,
+            < limit as u64,
         "Oversized file"
     );
     let bytes = fs::read_to_string(p)?;
@@ -81,13 +84,24 @@ pub fn read(p: &Path) -> Result<V> {
         .with_context(|| format!("Invalid JSON in {}", p.display()))
 }
 pub fn atomic(p: &Path, val: &V) -> Result<()> {
+    atomic_with_limit(p, val, 1024 * 1024)
+}
+pub(crate) fn atomic_with_limit(p: &Path, val: &V, limit: usize) -> Result<()> {
     plain(p)?;
     let data = serde_json::to_vec_pretty(val)?;
     ensure!(
-        data.len() + 1 < 1024 * 1024,
+        data.len() + 1 < limit,
         "File exceeds router size limit"
     );
-    let mut tmp = tempfile::NamedTempFile::new_in(p.parent().context("Missing parent")?)?;
+    let parent = p.parent().context("Missing parent")?;
+    // Replacing a file fails past 260 characters unless Windows gets the extended form
+    // of the path, which canonicalize returns. Records add about 175 to the root.
+    let long = (p.as_os_str().len() > 200)
+        .then(|| parent.canonicalize().ok())
+        .flatten();
+    let parent = long.as_deref().unwrap_or(parent);
+    let p = &parent.join(p.file_name().context("Missing file name")?);
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(&data)?;
     tmp.write_all(b"\n")?;
     tmp.as_file().sync_all()?;
@@ -105,24 +119,24 @@ pub fn atomic(p: &Path, val: &V) -> Result<()> {
         }
     }
 }
-fn lock(p: &Path) -> Result<File> {
+fn open_lock(p: &Path) -> Result<File> {
     plain(p)?;
-    let mut opts = OpenOptions::new();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.share_mode(0);
-    }
-    let f = opts
+    Ok(OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(p)
-        .context("Router busy. Wait for the current operation to finish.")?;
-    #[cfg(not(windows))]
-    f.try_lock()?;
-    Ok(f)
+        .open(p)?)
+}
+fn lock(p: &Path) -> Result<File> {
+    let file = open_lock(p)?;
+    file.try_lock().context("Router busy. Wait for the current operation to finish.")?;
+    Ok(file)
+}
+pub(crate) fn wait_lock(p: &Path) -> Result<File> {
+    let file = open_lock(p)?;
+    file.lock().context("Cannot acquire router transaction lock")?;
+    Ok(file)
 }
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -130,6 +144,9 @@ pub struct Store {
     pub key: String,
     pub file: PathBuf,
     lock: PathBuf,
+    scope: Scope,
+    bound_request: Option<RequestId>,
+    desktop_submission: bool,
 }
 impl Store {
     pub fn new(root: &Path, workspace: &str) -> Result<Self> {
@@ -154,9 +171,12 @@ impl Store {
         {
             return Ok(Self {
                 file: root.join("mission.local.json"),
-                lock: root.join(".router.lock"),
+                lock: root.join(".mission.lock"),
                 key: String::new(),
                 root,
+                scope: Scope::default(),
+                bound_request: None,
+                desktop_submission: false,
             });
         }
         let low = key.to_lowercase();
@@ -178,12 +198,105 @@ impl Store {
         let dir = root.join("missions");
         plain(&dir)?;
         fs::create_dir_all(&dir)?;
+        let scope = Scope { workspace: key.clone(), ..Scope::default() };
         Ok(Self {
             root,
             key,
             file: dir.join(format!("{tag}.json")),
             lock: dir.join(format!("{tag}.lock")),
+            scope,
+            bound_request: None,
+            desktop_submission: false,
         })
+    }
+    /// Isolate the desktop plan without replacing the real workspace key.
+    pub(crate) fn for_thread(mut self, environment: &str, thread: &str) -> Result<Self> {
+        self = self.with_t3_scope(Some(environment), None, thread)?;
+        self.desktop_submission = true;
+        Ok(self)
+    }
+    /// Scope a tool caller by metadata supplied by the T3 runtime.
+    pub fn with_t3_scope(mut self, environment: Option<&str>, project: Option<&str>, thread: &str) -> Result<Self> {
+        let environment = environment.filter(|x| activity::valid_external_id(x));
+        let project = project.filter(|x| activity::valid_external_id(x));
+        ensure!(activity::valid_external_id(thread), "Invalid T3 thread ID");
+        let environment_key = environment.unwrap_or("");
+        let tag = format!("{:x}", Sha256::digest(format!("{environment_key}\0{thread}")));
+        let folder = self.root.join("missions");
+        plain(&folder)?;
+        fs::create_dir_all(&folder)?;
+        self.file = folder.join(format!("chat-{tag}.json"));
+        self.lock = folder.join(format!("chat-{tag}.lock"));
+        self.scope.environment_id = environment.map(str::to_owned);
+        self.scope.project_id = project.map(str::to_owned);
+        self.scope.thread_id = Some(thread.into());
+        self.scope.identity_source = IdentitySource::TrustedT3;
+        Ok(self)
+    }
+    pub(crate) fn with_project(mut self, project: Option<&str>) -> Self {
+        self.scope.project_id = project.filter(|id| activity::valid_external_id(id)).map(str::to_owned);
+        self
+    }
+    pub fn for_request(mut self, id: RequestId) -> Self {
+        self.bound_request = Some(id);
+        self
+    }
+    fn activity(&self) -> ActivityStore {
+        ActivityStore::new(&self.root)
+    }
+    fn request_id(&self) -> Result<Option<RequestId>> {
+        if let Some(id) = &self.bound_request {
+            return Ok(Some(id.clone()));
+        }
+        let pointer = self.activity().scope_pointer(&self.file)?;
+        if pointer.try_exists()? {
+            let value = read(&pointer)?;
+            ensure!(value["version"] == 2, "Unsupported mission scope pointer");
+            Ok(Some(s(&value["requestId"]).parse()?))
+        } else {
+            Ok(None)
+        }
+    }
+    fn point_to(&self, id: &RequestId) -> Result<()> {
+        if self.bound_request.is_none() {
+            let activity = self.activity();
+            activity.folder("scopes")?;
+            atomic(&activity.scope_pointer(&self.file)?, &json!({"version":2,"requestId":id}))?;
+        }
+        Ok(())
+    }
+    fn checked_request(&self, id: &RequestId) -> Result<Option<RequestRecord>> {
+        let record = self.activity().request(id)?;
+        if let Some(r) = &record {
+            let scope = r.routing_scope.as_ref().unwrap_or(&r.scope);
+            ensure!(
+                scope.workspace.eq_ignore_ascii_case(&self.key)
+                    && scope.environment_id == self.scope.environment_id
+                    && scope.thread_id == self.scope.thread_id
+                    && (self.scope.project_id.is_none() || scope.project_id == self.scope.project_id),
+                "Request belongs to a different scope"
+            );
+        }
+        Ok(record)
+    }
+    fn execution_request(&self, latest: Option<RequestId>) -> Result<Option<RequestId>> {
+        let mut current = latest;
+        if self.bound_request.is_some() {
+            return Ok(current);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = &current {
+            ensure!(seen.insert(id.clone()), "Invalid planning request chain");
+            let Some(request) = self.checked_request(id)? else { break; };
+            if request.choice_revision.is_none() {
+                break;
+            }
+            if request.planning_legacy {
+                return Ok(None);
+            }
+            current = request.planning_parent;
+        }
+        Ok(current)
     }
     pub(crate) fn project(&self) -> crate::project::Project {
         crate::project::Project::scan(if self.key.is_empty() {
@@ -195,6 +308,106 @@ impl Store {
     pub fn acquire(&self) -> Result<File> {
         lock(&self.lock)
     }
+    pub(crate) fn pin_request(&self) -> Result<Self> {
+        let _scope = self.acquire()?;
+        if let Some(id) = self.execution_request(self.request_id()?)? {
+            return Ok(self.clone().for_request(id));
+        }
+        let mission = self.legacy_mission()?;
+        ensure!(mission.is_object(), "Plan a mission first");
+        let id = self.activity().new_id();
+        let pinned = self.clone().for_request(id.clone());
+        pinned.save(&mission)?;
+        self.point_to(&id)?;
+        Ok(pinned)
+    }
+
+    pub(crate) fn save_attachment(&self, before: &V, mission: V, thread: &crate::live::ThreadObservation) -> Result<()> {
+        let _scope = self.acquire()?;
+        ensure!(self.mission()? == *before, "Request changed while selecting the T3 chat");
+        let _root = self.global_lock()?;
+        let activity = self.activity();
+        let latest = self.request_id()?;
+        let id = self.execution_request(latest.clone())?.unwrap_or_else(|| activity.new_id());
+        let _guard = activity.guard(&id)?;
+        let keep = activity.keep_history()?;
+        let mut record = self.checked_request(&id)?
+            .unwrap_or_else(|| RequestRecord::new(id.clone(), self.scope.clone(), keep));
+        ensure!(!record.sealed, "Request is already closed");
+        record.routing_scope = Some(self.scope.clone());
+        record.scope.environment_id = thread.environment_id.clone();
+        record.scope.project_id = Some(thread.project_id.clone());
+        record.scope.thread_id = Some(thread.thread_id.clone());
+        record.scope.identity_source = IdentitySource::TrustedT3;
+        record.parent_thread_id = thread.parent_thread_id.clone();
+        record.chat_title = thread.title.clone();
+        let mut mission = mission;
+        mission["RequestId"] = json!(id);
+        activity::seal_task_ids(&mut mission);
+        record.sync_mission(mission);
+        if !keep || !record.history_eligible {
+            record.restrict();
+        }
+        record.revision += 1;
+        activity.save_live(&record)?;
+        if latest.is_none() {
+            self.point_to(&id)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replace_mission(&self, expected: &V, next: &V) -> Result<()> {
+        let _scope = self.acquire()?;
+        ensure!(self.mission()? == *expected, "Request changed while waiting for T3");
+        self.save(next)
+    }
+    pub(crate) fn reserve_native(&self, expected: &V, next: &V, thread: &crate::live::ThreadObservation) -> Result<()> {
+        let _scope = self.acquire()?;
+        let _root = self.global_lock()?;
+        ensure!(self.mission()? == *expected, "Request changed before reserving the T3 turn");
+        let environment = thread.environment_id.as_deref();
+        let id = &thread.thread_id;
+        ensure!(
+            !self.activity().native_pending(environment, id)? && !self.desktop_owns_in("", Some(id), environment),
+            "Another router turn is pending in this chat"
+        );
+        self.save(next)
+    }
+    /// Prefer the thread ID supplied by the T3 provider runtime. Older clients
+    /// can still recognize the exact request text within its workspace.
+    pub fn desktop_owns(&self, prompt: &str, thread: Option<&str>) -> bool {
+        self.desktop_owns_in(prompt, thread, None)
+    }
+    pub fn desktop_owns_in(&self, prompt: &str, thread: Option<&str>, environment: Option<&str>) -> bool {
+        crate::submission::desktop_owns(self, prompt, thread, environment)
+    }
+    pub(crate) fn global_lock(&self) -> Result<File> {
+        wait_lock(&self.root.join(".router.lock"))
+    }
+
+    pub(crate) fn submission_activity(&self, name: &str, data: V) -> Result<()> {
+        self.record_activity(name, data, EventSource::DesktopSubmission)
+    }
+
+    pub(crate) fn record_activity(&self, name: &str, data: V, source: EventSource) -> Result<()> {
+        let _global = self.global_lock()?;
+        let activity = self.activity();
+        let keep = activity.keep_history()?;
+        let id = self.request_id()?.context("Missing submission request ID")?;
+        let _request = activity.guard(&id)?;
+        let mut record = self.checked_request(&id)?
+            .unwrap_or_else(|| RequestRecord::new(id, self.scope.clone(), keep));
+        if record.sealed {
+            return Ok(());
+        }
+        record.record(RouterUpdate {
+            name, args: &V::Null, result: &Ok(data), source,
+        })?;
+        if !keep || !record.history_eligible {
+            record.restrict();
+        }
+        activity.finish(&mut record, keep)
+    }
     pub fn config(&self) -> Result<(V, V)> {
         let mut b = read(&self.root.join("bindings.local.json"))?;
         crate::claude::upgrade_all(&mut b);
@@ -203,14 +416,50 @@ impl Store {
         Ok((b, r))
     }
     pub fn mission(&self) -> Result<V> {
+        if let Some(id) = self.execution_request(self.request_id()?)? {
+            return Ok(self.checked_request(&id)?.map_or(V::Null, |record| record.mission));
+        }
+        self.legacy_mission()
+    }
+    fn legacy_mission(&self) -> Result<V> {
         if self.file.try_exists()? {
             read(&self.file)
         } else {
             Ok(V::Null)
         }
     }
+    fn legacy_planning_state(&self) -> Result<V> {
+        let mission = self.legacy_mission()?;
+        if mission["NoHistory"] == true {
+            Ok(engine::routing_context(&mission))
+        } else {
+            Ok(mission)
+        }
+    }
     pub fn save(&self, m: &V) -> Result<()> {
-        atomic(&self.file, m)
+        let activity = self.activity();
+        let latest = self.request_id()?;
+        let id = self.execution_request(latest.clone())?.unwrap_or_else(|| activity.new_id());
+        let _request = activity.guard(&id)?;
+        let keep = activity.keep_history()?;
+        let mut record = self.checked_request(&id)?
+            .unwrap_or_else(|| RequestRecord::new(id.clone(), self.scope.clone(), keep));
+        ensure!(!record.sealed, "Request is already closed");
+        let mut mission = m.clone();
+        activity::seal_task_ids(&mut mission);
+        if mission.is_object() {
+            mission["RequestId"] = json!(id);
+        }
+        record.sync_mission(mission);
+        record.revision += 1;
+        if !keep || !record.history_eligible {
+            record.restrict();
+        }
+        activity.save_live(&record)?;
+        if latest.is_none() {
+            self.point_to(&id)?;
+        }
+        Ok(())
     }
     pub fn settings(&self, old: &(V, V), b: &V, r: &V) -> Result<()> {
         self.settings_for_mission(old, b, r, None)
@@ -222,7 +471,7 @@ impl Store {
         r: &V,
         expected: Option<&V>,
     ) -> Result<()> {
-        let _workspace = if expected.is_some() && !self.key.is_empty() {
+        let _workspace = if expected.is_some() {
             Some(self.acquire()?)
         } else {
             None
@@ -255,11 +504,15 @@ impl Store {
                 m == *expected,
                 "Mission changed. Reload before switching workflows."
             );
+            ensure!(m["NativeReservation"].is_null(), "Check the pending T3 turn before editing this request");
             if engine::update_workflow(old, b, r, &mut m, &self.key)? {
                 next = Some(m);
             }
         }
         let bp = self.root.join("bindings.local.json");
+        if keeps_history(&old.0) && !keeps_history(b) {
+            self.activity().exclude_active_history()?;
+        }
         if b != &old.0 {
             atomic(&bp, b)?;
         }
@@ -284,36 +537,46 @@ impl Store {
         }
         Ok(())
     }
+    pub(crate) fn refresh_limits(&self) -> Result<()> {
+        let (b, _) = self.config()?;
+        crate::availability::refresh(&self.root, &b)
+    }
+
     /// Read T3's limits now, and drop limits that have reset from the saved request.
     pub fn sync_limits(&self) -> Result<()> {
-        let _guard = self.acquire()?;
-        let _global = if self.key.is_empty() {
-            None
-        } else {
-            Some(lock(&self.root.join(".router.lock"))?)
-        };
+        self.refresh_limits()?;
+        let _scope = self.acquire()?;
+        let _root = self.global_lock()?;
         let (b, _) = self.config()?;
         let Some(blocked) = crate::availability::snapshot(&self.root, &b)? else {
             return Ok(());
         };
+        if let Some(id) = self.execution_request(self.request_id()?)?
+            && self.checked_request(&id)?.is_some_and(|request| request.sealed)
+        {
+            return Ok(());
+        }
         let mut m = self.mission()?;
         if m.is_object() && crate::availability::sync(&mut m, &blocked) {
             self.save(&m)?;
         }
         Ok(())
     }
-    // The live runner already owns the workspace lock during a send.
+
     pub(crate) fn planning_limit(&self,b:&V,m:&mut V,alias:&str) -> Result<()> {
-        let _global = if self.key.is_empty() {None} else {Some(lock(&self.root.join(".router.lock"))?)};
+        let _root = self.global_lock()?;
         crate::availability::confirm(&self.root,b,m,alias)
     }
 
     pub fn call(&self, name: &str, a: V) -> Result<V> {
-        let _guard = self.acquire()?;
+        if matches!(name, "router_plan" | "router_next_dispatch" | "router_thinking") {
+            self.refresh_limits()?;
+        }
+        let _scope = self.acquire()?;
         self.locked(name, a, None)
     }
     pub fn edit(&self, expected: &V, name: &str, a: V) -> Result<V> {
-        let _guard = self.acquire()?;
+        let _scope = self.acquire()?;
         ensure!(
             self.mission()? == *expected,
             "This mission changed. Check the latest steps before retrying."
@@ -323,112 +586,219 @@ impl Store {
     pub(crate) fn locked(&self, name: &str, mut a: V, state: Option<V>) -> Result<V> {
         ensure!(a.is_object(), "Expected an argument object");
         a["workspace"] = json!(self.key);
-        let _global = if !self.key.is_empty() {
-            Some(lock(&self.root.join(".router.lock"))?)
-        } else {
-            None
-        };
-        let result = self.run(name, &a, state);
-        // The Live view follows this. A failed write never fails the call.
-        crate::activity::record(self, name, &a, &result);
-        result
-    }
-    /// The caller holds the workspace lock and the root lock.
-    fn run(&self, name: &str, a: &V, state: Option<V>) -> Result<V> {
-        let (mut b, r) = self.config()?;
+        let project = matches!(name, "router_plan" | "router_record_result").then(|| self.project());
+        let _root = self.global_lock()?;
+        let (mut b, routes) = self.config()?;
+        let original = b.clone();
+        let bp = self.root.join("bindings.local.json");
+        let activity = self.activity();
         ensure!(
-            name != "router_mode"
-                || a.get("profileOverrides").is_none()
-                || b.get("MissionProfiles").is_none(),
+            name != "router_mode" || a.get("profileOverrides").is_none() || b.get("MissionProfiles").is_none(),
             "Edit mission profiles in the T3 Model Router desktop app."
         );
-        let bp = self.root.join("bindings.local.json");
-        let orig = b.clone();
-        let mut m = if let Some(state) = state {
-            state
-        } else if matches!(name, "router_mode" | "router_accounts" | "router_thinking") {
-            V::Null
-        } else {
-            self.mission()?
-        };
-        let before = m.clone();
-        let project =
-            matches!(name, "router_plan" | "router_record_result").then(|| self.project());
         let blocked = if matches!(name, "router_plan" | "router_next_dispatch" | "router_thinking") {
             crate::availability::snapshot(&self.root, &b)?
         } else {
             None
         };
-        let mut result = engine::call_available(name, a, &mut b, &r, &mut m, project, blocked.as_deref())?;
-        if result["action"] == "choose_routes" {
-            // Added after the revision, so a new reading never makes a choice stale.
-            let left = crate::availability::left(&self.root, &b);
-            for account in result["accounts"].as_array_mut().into_iter().flatten() {
-                if let Some(n) = left.get(s(&account["account"])) {
-                    account["quotaLeftPercent"] = json!(n.round() as i64);
+        if matches!(name, "router_mode" | "router_accounts" | "router_thinking") {
+            let result = engine::call_available(name, &a, &mut b, &routes, &mut V::Null, project, blocked.as_deref())?;
+            if b != original {
+                engine::validate(&b, &routes)?;
+                if keeps_history(&original) && !keeps_history(&b) {
+                    activity.exclude_active_history()?;
+                }
+                atomic(&bp, &b)?;
+            }
+            return Ok(result);
+        }
+
+        // Lock order is scope, root, request. No T3 transport calls occur here.
+        let latest = self.request_id()?;
+        let new_plan = self.bound_request.is_none() && name == "router_plan" && a["aiDecision"].is_null();
+        // The opaque revision carries the request ID even when a caller has
+        // omitted requestId from an AI continuation.
+        let decision = a["aiDecision"]["revision"].as_str().and_then(|revision| revision.split_once('~'));
+        let decision_id: Option<RequestId> = decision.map(|(id, _)| id.parse()).transpose()?;
+        if let Some(id) = &decision_id {
+            ensure!(self.bound_request.as_ref().is_none_or(|bound| bound == id), "AI decision belongs to a different request");
+        }
+        if let Some((_, engine_revision)) = decision {
+            a["aiDecision"]["revision"] = json!(engine_revision);
+        }
+        let selected = if name == "router_plan" { latest.clone() } else { self.execution_request(latest.clone())? };
+        let id = decision_id.clone().or_else(|| selected.clone().filter(|_| !new_plan)).unwrap_or_else(|| activity.new_id());
+        let _request = activity.guard(&id)?;
+        let existing = self.checked_request(&id)?;
+        let mut record = existing.clone().unwrap_or_else(|| RequestRecord::new(id.clone(), self.scope.clone(), keeps_history(&b)));
+        if self.bound_request.is_some() && name == "router_plan" && a["aiDecision"].is_null() {
+            ensure!(record.mission.is_null() && record.choice_revision.is_none() && !record.sealed, "Request was already planned");
+        }
+        if name == "router_plan" && a["aiDecision"].is_object() {
+            ensure!(record.choice_revision.as_deref() == a["aiDecision"]["revision"].as_str() && record.choice_revision.is_some(),
+                "The pending AI choice changed or was already decided");
+        }
+        let legacy = selected.is_none() && self.bound_request.is_none();
+        let pending = existing.as_ref().and_then(|r| r.mission["NativeReservation"].as_str());
+        if !new_plan && !matches!(name, "router_show") && let Some(pending) = pending {
+            ensure!(a["nativeReservation"] == pending && state.is_some(), "Review the pending T3 turn before continuing");
+        }
+        if name == "router_record_result" {
+            let run = a["runId"].as_str().filter(|id| !id.is_empty());
+            if let Some(run) = run {
+                for (index, task) in record.tasks.iter().enumerate() {
+                    if let Some(attempt) = task.attempts.iter().find(|attempt| attempt.run_id.as_deref() == Some(run)) {
+                        ensure!(a["step"].as_u64() == Some(index as u64 + 1), "Run belongs to a different task");
+                        ensure!(!attempt.result_recorded, "Run receipt was already recorded");
+                        ensure!(attempt.account.as_deref().is_none_or(|account| a["account"] == account), "Run belongs to a different account");
+                    }
                 }
             }
+            if let Some(id) = a["taskId"].as_str() {
+                let expected = a["step"].as_u64().and_then(|step| step.checked_sub(1)).and_then(|i| record.tasks.get(i as usize));
+                ensure!(expected.is_some_and(|task| task.task_id.as_str() == id), "Receipt belongs to a different task");
+            }
         }
-        if name == "router_record_result" && s(&a["outcome"]).eq_ignore_ascii_case("limit") {
-            crate::availability::confirm(&self.root, &b, &mut m, s(&a["account"]))?;
-        }
-        if name == "router_policy" && a["clearLimited"] == true {
-            crate::availability::clear(&self.root, &b, &before)?;
-        }
-        if b != orig {
-            engine::validate(&b, &r)?;
-            atomic(&bp, &b)?;
-        }
-        // A request made while history is off must stay out of the archive
-        // even if saving is on again by the time the next prompt arrives.
-        if !keeps_history(&b) && m.is_object() && m != before {
-            m["NoHistory"] = json!(true);
-        }
-        if m != before {
-            m["WorkspaceKey"] = json!(self.key);
-            if name == "router_plan" {
-                m["PlannedAt"] = json!(chrono::Local::now().to_rfc3339());
-                if keeps_history(&b) && before["NoHistory"] != true {
-                    self.archive(&before, &m);
+        let mut previous_unavailable = false;
+        let mut before = if let Some(state) = state {
+            state
+        } else if new_plan {
+            let previous = self.execution_request(latest.clone()).and_then(|current| {
+                if let Some(parent) = current {
+                    record.planning_parent = Some(parent.clone());
+                    self.checked_request(&parent).map(|r| r.map_or(V::Null, planning_state))
+                } else {
+                    record.planning_legacy = self.file.try_exists()?;
+                    self.legacy_planning_state()
+                }
+            });
+            match previous {
+                Ok(mission) => mission,
+                Err(_) => {
+                    // Report policy carry-over failure while keeping the old
+                    // request isolated from the fresh request's storage.
+                    previous_unavailable = true;
+                    record.planning_parent = None;
+                    record.planning_legacy = false;
+                    V::Null
                 }
             }
-            if let Err(e) = self.save(&m) {
-                if b != orig {
-                    atomic(&bp, &orig)?;
-                }
-                return Err(e);
+        } else if name == "router_plan" && record.choice_revision.is_some() {
+            if let Some(parent) = &record.planning_parent {
+                self.checked_request(parent)?.map_or(V::Null, planning_state)
+            } else if record.planning_legacy {
+                self.legacy_planning_state()?
+            } else {
+                V::Null
             }
-        }
-        if name == "router_record_result" && keeps_history(&b) && m["NoHistory"] != true {
-            self.log_result(a, &result);
-        }
-        Ok(result)
-    }
-    /// Keep a replaced request for History. A repeated plan of the same prompt
-    /// that never ran is not a separate request.
-    fn archive(&self, old: &V, new: &V) {
-        let ran = rows(&old["Tasks"])
-            .iter()
-            .any(|t| t["Attempted"] == true || matches!(s(&t["State"]), "Done" | "Review"));
-        if old.is_null() || !ran && prompt(old) == prompt(new) {
-            return;
-        }
-        let path = self.root.join("missions").join(REQUESTS);
-        let log = || -> Result<()> {
-            fs::create_dir_all(self.root.join("missions"))?;
-            let mut list = if path.exists() { read(&path)? } else { json!([]) };
-            let entries = list.as_array_mut().context("Invalid request history")?;
-            entries.push(summary(old));
-            entries.drain(..entries.len().saturating_sub(50));
-            // Long prompts can reach the shared file size limit before 50 entries.
-            while entries.len() > 1 && serde_json::to_vec_pretty(entries)?.len() > 900_000 {
-                entries.remove(0);
-            }
-            atomic(&path, &list)
+        } else if legacy {
+            self.legacy_mission()?
+        } else {
+            record.mission.clone()
         };
-        if let Err(e) = log() {
-            eprintln!("Request history unavailable: {e}");
+        if before["NoHistory"] == true && !new_plan {
+            record.history_eligible = false;
         }
+        if record.sealed {
+            ensure!(matches!(name, "router_show" | "router_next_dispatch"), "This request is already closed");
+            if name == "router_next_dispatch" && record.status == activity::ObservedStatus::Completed {
+                return Ok(json!({"finished":true,"requestId":id}));
+            }
+        }
+
+        let mut mission = before.clone();
+        let mut result = engine::call_available(name, &a, &mut b, &routes, &mut mission, project, blocked.as_deref());
+        if let Ok(value) = &mut result {
+            if value["action"] == "choose_routes" {
+                let left = crate::availability::left(&self.root, &b);
+                for account in value["accounts"].as_array_mut().into_iter().flatten() {
+                    if let Some(n) = left.get(s(&account["account"])) {
+                        account["quotaLeftPercent"] = json!(n.round() as i64);
+                    }
+                }
+            }
+            if name == "router_record_result" && s(&a["outcome"]).eq_ignore_ascii_case("limit") {
+                crate::availability::confirm(&self.root, &b, &mut mission, s(&a["account"]))?;
+            }
+            if name == "router_policy" && a["clearLimited"] == true {
+                crate::availability::clear(&self.root, &b, &before)?;
+            }
+            if b != original {
+                engine::validate(&b, &routes)?;
+                atomic(&bp, &b)?;
+            }
+            if value.is_object() && (existing.is_some() || activity::tracks(name) || mission != before) {
+                value["requestId"] = json!(id);
+                if previous_unavailable {
+                    value["previousRequestUnavailable"] = json!(true);
+                }
+            }
+        }
+
+        let changed = result.is_ok() && mission != before;
+        let observe = !record.sealed && a["deferActivity"] != true && activity::tracks(name)
+            && (result.is_ok() || name == "router_plan");
+        if !changed && !observe {
+            return result;
+        }
+        if changed || (existing.is_none() && !new_plan && result.is_ok() && before.is_object()) {
+            if !changed {
+                mission = std::mem::take(&mut before);
+            }
+            mission["WorkspaceKey"] = json!(self.key);
+            mission["RequestId"] = json!(id);
+            if let Some(thread) = &self.scope.thread_id {
+                mission["ThreadId"] = json!(thread);
+            }
+            if name == "router_plan" {
+                mission["PlannedAt"] = json!(record.started_at);
+                record.planning_parent = None;
+                record.planning_legacy = false;
+            }
+            if !record.history_eligible || !keeps_history(&b) {
+                mission["NoHistory"] = json!(true);
+            }
+            activity::seal_task_ids(&mut mission);
+            record.sync_mission(mission);
+            record.revision += 1;
+        }
+        if observe {
+            record.record(RouterUpdate {
+                name, args: &a, result: &result,
+                source: if self.desktop_submission { EventSource::DesktopSubmission } else { EventSource::Router },
+            })?;
+        }
+        if let Ok(value) = &mut result
+            && value["action"] == "choose_routes"
+            && let Some(revision) = record.choice_revision.as_deref()
+        {
+            value["revision"] = json!(format!("{id}~{revision}"));
+        }
+        if name == "router_next_dispatch" && let Ok(value) = &mut result
+            && let Some(index) = value["step"].as_u64().and_then(|step| step.checked_sub(1))
+            && let Some(task) = record.tasks.get(index as usize)
+        {
+            value["taskId"] = json!(task.task_id);
+            if observe && let Some(attempt) = task.attempts.last() {
+                value["attemptId"] = json!(attempt.attempt_id);
+            }
+        }
+        if record.status == activity::ObservedStatus::Blocked && self.desktop_submission {
+            record.sealed = true;
+        }
+        if !record.history_eligible || !keeps_history(&b) {
+            record.restrict();
+        }
+        if let Err(error) = activity.finish(&mut record, keeps_history(&b)) {
+            if b != original {
+                atomic(&bp, &original)?;
+            }
+            return Err(error);
+        }
+        if (new_plan && result.is_ok()) || latest.is_none() || latest.as_ref() == Some(&id) {
+            self.point_to(&id)?;
+        }
+        result
     }
     /// Past requests for every project, newest first, plus the latest saved
     /// request of each project other than this one.
@@ -460,17 +830,63 @@ impl Store {
             }
             list.push(entry);
         }
+        let activity = self.activity().snapshot();
+        let mut workspaces = std::collections::BTreeSet::new();
+        list.extend(activity.history.iter().chain(
+            activity.live.iter().filter(|r| {
+                !r.scope.workspace.eq_ignore_ascii_case(&self.key)
+                    && r.history_eligible && r.mission.is_object()
+                    && workspaces.insert(r.scope.workspace.to_lowercase())
+            })
+        ).filter(|r| r.history_eligible && r.mission.is_object()).map(|r| summary(&r.mission)));
         let time = |v: &V| chrono::DateTime::parse_from_rfc3339(s(&v["at"])).ok();
         list.sort_by_key(|v| std::cmp::Reverse(time(v)));
         list
     }
     /// How many replaced requests are saved.
     pub fn past_requests(&self) -> usize {
-        read(&self.root.join("missions").join(REQUESTS)).map_or(0, |v| rows(&v).len())
+        self.activity().snapshot().history.len()
+            + read(&self.root.join("missions").join(REQUESTS)).map_or(0, |v| rows(&v).len())
+    }
+    /// Compatibility data for the existing per-project history panel.
+    pub fn result_history(&self) -> Vec<V> {
+        let legacy = self.root.join("missions").join("history.local.json");
+        let mut history = read(&legacy).map_or_else(|_| vec![], |v| rows(&v).to_vec());
+        let snapshot = self.activity().snapshot();
+        for request in snapshot.history.iter().chain(&snapshot.live).filter(|r| r.history_eligible) {
+            for (step, task) in request.tasks.iter().enumerate() {
+                for attempt in task.attempts.iter().filter(|attempt| attempt.result_recorded) {
+                    use activity::{ObservedStatus, UsageKind};
+                    let at = request.events.iter().rev().find(|e| e.attempt_id.as_ref() == Some(&attempt.attempt_id))
+                        .map_or(attempt.started_at, |e| e.at);
+                    let fallback = request.fallbacks.iter().find(|change|
+                        change.task_id == task.task_id && change.attempt_id.as_ref() == Some(&attempt.attempt_id));
+                    let outcome = attempt.outcome.as_deref().unwrap_or(match attempt.status {
+                        ObservedStatus::Completed => "done",
+                        ObservedStatus::Blocked => "blocked",
+                        ObservedStatus::Failed if fallback.is_some() => "limit",
+                        _ => "error",
+                    });
+                    let next = fallback.map(|decision| &decision.next_account);
+                    let usage = attempt.usage;
+                    history.push(json!({
+                        "at":at,"workspace":request.scope.workspace,"step":step+1,"account":attempt.account,
+                        "outcome":outcome,"next":next,"tokens":usage.map(|u| u.tokens),
+                        "action":attempt.result_action,
+                        "estimatedTokens":usage.filter(|u| u.kind == UsageKind::Estimated).map(|u| u.tokens),
+                        "reportedTokens":usage.filter(|u| u.kind == UsageKind::Actual).map(|u| u.tokens),
+                    }));
+                }
+            }
+        }
+        history.sort_by_key(|event| chrono::DateTime::parse_from_rfc3339(s(&event["at"])).ok());
+        history.drain(..history.len().saturating_sub(500));
+        history
     }
     /// Delete past requests and results. Each project keeps its latest request.
     pub fn clear_history(&self) -> Result<()> {
-        let _l = lock(&self.root.join(".router.lock"))?;
+        let _l = self.global_lock()?;
+        self.activity().clear_archive()?;
         for name in [REQUESTS, "history.local.json"] {
             let path = self.root.join("missions").join(name);
             plain(&path)?;
@@ -481,29 +897,36 @@ impl Store {
         }
         Ok(())
     }
-    fn log_result(&self, a: &V, result: &V) {
-        let path = self.root.join("missions").join("history.local.json");
-        let log = || -> Result<()> {
-            plain(path.parent().unwrap())?;
-            fs::create_dir_all(path.parent().unwrap())?;
-            let mut history = if path.exists() {
-                read(&path)?
-            } else {
-                json!([])
-            };
-            let entries = history.as_array_mut().context("Invalid event history")?;
-            entries.push(json!({"at":chrono::Local::now().to_rfc3339(),"workspace":self.key,"step":a["step"],"account":a["account"],"outcome":a["outcome"],"action":result["action"],"next":result["nextAccount"],"tokens":result["recordedTokens"],"estimatedTokens":result["estimatedTokens"],"reportedTokens":result["reportedTokens"]}));
-            entries.drain(..entries.len().saturating_sub(500));
-            atomic(&path, &history)
-        };
-        if let Err(e) = log() {
-            eprintln!("History unavailable: {e}");
-        }
+}
+
+fn planning_state(record: RequestRecord) -> V {
+    if record.mission.is_null() {
+        record.routing_context
+    } else if !record.history_eligible {
+        engine::routing_context(&record.mission)
+    } else {
+        record.mission
     }
+}
+
+pub(crate) fn submission_fingerprint(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.trim().as_bytes()))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saves_and_replaces_files_in_very_deep_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("a".repeat(120)).join("b".repeat(120));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("record.json");
+        for n in 1..=2 {
+            atomic(&file, &json!({"n": n})).unwrap();
+            assert_eq!(read(&file).unwrap()["n"], n);
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
     #[test]
     fn legacy_path() {
         let d = tempfile::tempdir().unwrap();
@@ -511,41 +934,51 @@ mod tests {
         assert_eq!(st.file.file_name().unwrap(), "rust-d20c9d3cd43d.json");
     }
     #[test]
-    fn saving_off_keeps_only_the_current_request() {
+    fn history_exclusion_survives_reenable_and_scrubs_terminal_content() {
         let d = tempfile::tempdir().unwrap();
         let mut b: V = serde_json::from_str(include_str!("../../bindings.example.json")).unwrap();
         b["AccountOrder"] = json!(["personal"]);
+        b["QuotaRerouting"] = json!(false);
         atomic(&d.path().join("bindings.local.json"), &b).unwrap();
         fs::write(d.path().join("routes.json"), include_str!("../../routes.json")).unwrap();
         let st = Store::new(d.path(), "").unwrap();
-        let request = |text: &str| {
-            st.call("router_plan", json!({"mission":text,"routingMode":"Prompt"})).unwrap();
-            let run = st.call("router_next_dispatch", json!({})).unwrap();
-            let result = json!({"step":1,"outcome":"done","account":run["account"],"handoff":text});
-            st.call("router_record_result", result).unwrap();
+        let plan = |text| {
+            st.call("router_plan", json!({"mission":text,"routingMode":"Prompt","aiRouting":false}))
+                .unwrap()["requestId"].as_str().unwrap().parse::<RequestId>().unwrap()
         };
-        let saved = || {
-            let files = fs::read_dir(d.path().join("missions")).unwrap().flatten();
-            let text: String = files.map(|f| fs::read_to_string(f.path()).unwrap()).collect();
-            text + &fs::read_to_string(&st.file).unwrap()
+        let finish = |id: &RequestId, handoff| {
+            let request = st.clone().for_request(id.clone());
+            let run = request.call("router_next_dispatch", json!({})).unwrap();
+            request.call("router_record_result", json!({
+                "step":1,"outcome":"done","account":run["account"],"handoff":handoff
+            })).unwrap();
         };
         st.call("router_mode", json!({"keepHistory":false})).unwrap();
-        request("Explain the first");
-        request("Explain the second");
-        assert!(!saved().contains("first") && saved().contains("second"));
-        assert_eq!((st.past_requests(), st.requests().len()), (0, 0));
+        let first = plan("Private creation");
         st.call("router_mode", json!({"keepHistory":true})).unwrap();
-        let other = Store::new(d.path(), "other").unwrap();
-        assert!(other.requests().is_empty());
-        request("Explain the third");
-        assert!(!saved().contains("second"));
-        assert_eq!(st.past_requests(), 0);
-        assert_eq!(other.requests().len(), 1);
-        request("Explain the fourth");
-        assert!(saved().contains("third"));
+        finish(&first, "Private first handoff");
+        let second = plan("Private after switching");
+        st.call("router_mode", json!({"keepHistory":false})).unwrap();
+        st.call("router_mode", json!({"keepHistory":true})).unwrap();
+        finish(&second, "Private second handoff");
+        assert_eq!((st.past_requests(), st.requests().len()), (0, 0));
+        for id in [&first, &second] {
+            let record = st.activity().request(id).unwrap().unwrap();
+            assert!(record.mission.is_null() && record.prompt.is_none() && !record.history_eligible);
+            assert!(record.tasks.is_empty() && record.events.is_empty());
+        }
+        let third = plan("Public third request");
+        let carried = st.clone().for_request(third.clone()).mission().unwrap();
+        assert!(carried["SessionTokens"].as_object().is_some_and(|t| !t.is_empty()));
+        assert!(!carried.to_string().contains("Private"));
+        finish(&third, "Public third handoff");
         assert_eq!(st.past_requests(), 1);
+        assert_eq!(st.activity().snapshot().history[0].request_id, third);
+        let fourth = plan("Fourth is still active");
         st.clear_history().unwrap();
-        assert!(!saved().contains("third") && saved().contains("fourth"));
+        let snapshot = st.activity().snapshot();
+        assert!(snapshot.history.is_empty());
+        assert_eq!(snapshot.live[0].request_id, fourth);
     }
     #[test]
     fn a_write_waits_for_a_reader() {

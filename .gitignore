@@ -2,6 +2,7 @@
 *.local.json*
 /missions/
 /.router.lock
+/.mission.lock
 
 # Build output
 /release/

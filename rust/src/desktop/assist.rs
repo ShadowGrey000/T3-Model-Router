@@ -43,6 +43,14 @@ fn guidance(ui: &mut Ui, settings: &mut V, group: &str, hint: &str) {
     }
 }
 
+/// Save one prompt improvement choice. An empty value equals a missing one.
+fn set_choice(bindings: &mut V, key: &str, value: &str) {
+    let saved = bindings.get("Enhance").and_then(|e| e.get(key));
+    if s(saved.unwrap_or(&V::Null)) != value {
+        bindings["Enhance"][key] = json!(value);
+    }
+}
+
 impl App {
     /// Which parts the chat AI picks, and what it goes by.
     pub(super) fn ai_picker(&mut self, ui: &mut Ui) {
@@ -190,6 +198,11 @@ impl App {
         });
     }
 
+    /// Drawing the page must not edit the settings, so a choice that was never made is left out.
+    fn set_enhance(&mut self, key: &str, value: &str) {
+        set_choice(&mut self.b, key, value);
+    }
+
     /// Whether and how the AI improves each prompt, with a trial on the example.
     pub(super) fn improve_settings(&mut self, ui: &mut Ui, sample: &str) {
         let on = self.b["Enhance"]["On"] == true;
@@ -202,7 +215,60 @@ impl App {
         };
         if map::switch(ui, "Improve prompts with AI", effect, on) {
             self.b["Enhance"]["On"] = json!(!on);
+            if !on { self.b["Enhance"]["Manual"] = json!(false); }
         }
+        let manual = self.b["Enhance"]["Manual"] == true;
+        if map::switch(ui, "Enhance manually", "Show an Enhance prompt button in T3 Code. Improve only when you press it.", manual) {
+            self.b["Enhance"]["Manual"] = json!(!manual);
+            if !manual { self.b["Enhance"]["On"] = json!(false); }
+        }
+        let auto_accept = self.b["Enhance"]["AutoAccept"] == true;
+        let accept_effect = if auto_accept {
+            "Automatically accept and send the enhanced prompt without showing a confirmation in T3 Code."
+        } else {
+            "After AI enhances a prompt, T3 Code shows it so you can agree or disagree before sending."
+        };
+        if !manual && map::switch(ui, "Automatically accept enhanced prompts", accept_effect, auto_accept) {
+            self.b["Enhance"]["AutoAccept"] = json!(!auto_accept);
+        }
+        let accounts: Vec<_> = rows(&self.b["Accounts"])
+            .iter()
+            .filter(|a| rows(&self.b["AccountOrder"]).contains(&a["Alias"]))
+            .cloned()
+            .collect();
+        let mut alias = s(&self.b["Enhance"]["Account"]).to_owned();
+        ui.horizontal_wrapped(|ui| {
+            combo("enhance-account").width(190.)
+                .selected_text(if alias.is_empty() { "Automatic".to_owned() } else { self.label(&alias) })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut alias, String::new(), "Automatic account");
+                    for account in &accounts {
+                        ui.selectable_value(&mut alias, s(&account["Alias"]).to_owned(), s(&account["Label"]));
+                    }
+                });
+            self.set_enhance("Account", &alias);
+            if let Some(account) = accounts.iter().find(|a| a["Alias"] == alias) {
+                if let Some(models) = account["Models"].as_object() {
+                    let mut model = s(&self.b["Enhance"]["Model"]).to_owned();
+                    if !models.contains_key(&model) { model = models.keys().next().cloned().unwrap_or_default(); }
+                    if let Some(picked) = model_menu(ui, "enhance", &model, models.keys(), &self.names,
+                        account["DefaultModel"].as_str(), 230.) { model = picked; }
+                    self.set_enhance("Model", &model);
+                    let levels = rows(&models[&model]);
+                    let mut effort = s(&self.b["Enhance"]["Effort"]).to_owned();
+                    combo("enhance-effort").width(150.)
+                        .selected_text(if effort.is_empty() { "Automatic effort" } else { &effort })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut effort, String::new(), "Automatic effort");
+                            for level in levels { ui.selectable_value(&mut effort, s(level).to_owned(), s(level)); }
+                        });
+                    self.set_enhance("Effort", &effort);
+                }
+            } else {
+                self.set_enhance("Model", "");
+                self.set_enhance("Effort", "");
+            }
+        });
         let styles: Vec<Style> = rows(&self.b["Enhance"]["Styles"])
             .iter()
             .filter_map(|v| serde_json::from_value(v.clone()).ok())
@@ -234,7 +300,7 @@ impl App {
             let label = if self.enhancer.busy { "Improving…" } else { "Improve this prompt now" };
             if ui
                 .add_enabled(!self.enhancer.busy && !project.is_empty(), Button::new(label))
-                .on_hover_text("Runs once in a T3 chat named Prompt enhancer, on the Tool thinking account and model. Uses that account's quota.")
+                .on_hover_text("Uses the prompt improvement account, model and effort. Uses that account's quota.")
                 .clicked()
             {
                 self.improve(project, sample.to_owned());
@@ -291,5 +357,25 @@ impl App {
             }
             Err(e) => self.error(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_the_account_picker_leaves_untouched_settings_alone() {
+        let mut fresh = json!({ "AutoRoute": false });
+        let before = fresh.clone();
+        for key in ["Account", "Model", "Effort"] {
+            set_choice(&mut fresh, key, "");
+        }
+        assert_eq!(fresh, before);
+
+        set_choice(&mut fresh, "Account", "work");
+        assert_eq!(fresh["Enhance"]["Account"], "work");
+        set_choice(&mut fresh, "Account", "");
+        assert_eq!(fresh["Enhance"]["Account"], "");
     }
 }

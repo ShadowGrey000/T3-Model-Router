@@ -35,7 +35,9 @@ struct Selection {
 
 fn allowed(settings: &Settings, plan: &Mission, alias: &str) -> Result<bool> {
     Ok(plan.order.iter().any(|a| a == alias)
+        && !settings.local.excluded_accounts.iter().any(|e| e == alias)
         && !plan.limited.iter().any(|a| a == alias)
+        && plan.host_accepts(settings.account(alias)?)
         && (plan.policy.allow_provider_change
             || settings.account(alias)?.driver == settings.account(&plan.order[0])?.driver))
 }
@@ -145,7 +147,7 @@ fn request(settings: &Settings, plan: &Mission, previous: &Value) -> Result<Valu
             }
             // A model the AI may not pick is no guide for it.
             let open = split && !rules.ai_model() || plan.fixed_model || picker.allows(a, model);
-            if open && a.supports(model, effort) {
+            if open && a.supports(model, effort) && plan.host_supports(a, model) {
                 pairs.insert(&p.name, json!([model, effort]));
             }
         }
@@ -170,11 +172,13 @@ fn request(settings: &Settings, plan: &Mission, previous: &Value) -> Result<Valu
             };
             json!({ (pair[0].as_str().unwrap_or_default()): [pair[1]] })
         } else {
-            json!(a.models.iter().filter(|(id, _)| picker.allows(a, id)).collect::<BTreeMap<_, _>>())
+            json!(a.models.iter().filter(|(id, _)| picker.allows(a, id) && plan.host_supports(a, id)).collect::<BTreeMap<_, _>>())
         };
+        let light_to_strong: Vec<_> = ranking(settings, a).into_iter()
+            .filter(|model| models.get(*model).is_some()).collect();
         accounts.push(
             json!({"account":alias,"label":a.label,"priority":a.priority,"provider":a.driver,"models":models,
-            "lightToStrong":ranking(settings, a),
+            "lightToStrong":light_to_strong,
             "profileDefaults":pairs,"remainingLocalTokens":remaining(a,plan)}),
         );
     }
@@ -376,7 +380,7 @@ pub(super) fn route(
             (s.model, s.effort) = (model.to_owned(), effort.to_owned());
         }
         ensure!(
-            account.supports(&s.model, &s.effort),
+            account.supports(&s.model, &s.effort) && plan.host_supports(account, &s.model),
             "Unsupported AI model or effort at step {n}."
         );
         let overridden = plan.scripted

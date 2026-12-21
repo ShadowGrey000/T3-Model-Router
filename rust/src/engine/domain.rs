@@ -81,9 +81,21 @@ pub(super) struct Bindings {
     pub ai_picker: super::assist::AiPicker,
     #[serde(default)]
     pub enhance: super::assist::Enhance,
+    #[serde(default)]
+    pub rotation_loop: bool,
+    #[serde(default = "default_rotation_check_seconds")]
+    pub rotation_check_seconds: u64,
+    #[serde(default)]
+    pub excluded_accounts: Vec<String>,
+    #[serde(default)]
+    pub fallback_at_one_percent: bool,
     #[serde(flatten)]
     pub policy: Policy,
     pub accounts: Vec<Account>,
+}
+
+fn default_rotation_check_seconds() -> u64 {
+    15
 }
 
 impl Bindings {
@@ -615,6 +627,21 @@ impl Default for Policy {
 }
 
 impl Mission {
+    pub fn host_supports(&self, account: &Account, model: &str) -> bool {
+        self.extra.get("HostTargets").is_none_or(|targets| {
+            targets[&account.instance].as_array().is_some_and(|models| {
+                models.iter().any(|entry| entry == model)
+            })
+        })
+    }
+
+    pub fn host_accepts(&self, account: &Account) -> bool {
+        self.extra.get("HostTargets").is_none_or(|targets| {
+            targets[&account.instance].as_array().is_some_and(|models| !models.is_empty())
+        }) && (self.policy.allow_provider_change
+            || self.extra.get("HostDriver").is_none_or(|driver| driver == &account.driver))
+    }
+
     pub fn create(settings: &Settings, objective: String, workspace_key: String) -> Result<Self> {
         ensure!(
             valid_text(&objective, 24_000),

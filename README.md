@@ -5,9 +5,9 @@
 
 T3 Model Router sits between your prompt and [T3 Code](https://t3.codes). It splits a request into tasks, then picks an account, a model and a reasoning effort for each one. When an account runs out, its work can move to the next account.
 
-It has a Windows desktop app, a command line tool, an MCP server for T3 chats, and an extension that puts the controls inside T3 Code.
+It has a Windows desktop app, a command line tool, an MCP server for manual routing, and an extension that routes regular T3 Code desktop submissions before a model starts.
 
-[Install](#install) · [What it does](#what-it-does) · [Features](#features) · [App structure](#structure-of-the-application) · [Extension structure](#structure-of-the-t3-code-extension) · [Guide](docs/GUIDE.md)
+[Install](#install) · [T3 Code version](#t3-code-version) · [What it does](#what-it-does) · [Features](#features) · [App structure](#structure-of-the-application) · [Extension structure](#structure-of-the-t3-code-extension) · [Guide](docs/GUIDE.md)
 
 ![The General page. A map shows one prompt split into three tasks, the account and model step for each, your approval, and the results. The settings for each step are beside it.](docs/screenshots/general.png)
 
@@ -32,15 +32,26 @@ The installer:
 5. Asks before it installs the T3 Code extension.
 6. Checks that the router and the MCP server answer.
 
-Then open T3 Code and turn on the **Router** switch beside the paperclip. Automatic routing starts off, and every plan waits for your approval until you change that.
+Then open T3 Code, turn on **Router** beside the paperclip and send a normal message in a new or existing chat. Automatic routing starts off. Plans wait for confirmation until you enable **Run without asking**. With Router off, start a message with `/route` to route it once.
 
 | You need | For |
 | --- | --- |
 | 64-bit Windows | Everything. No administrator access |
 | T3 Code with a signed-in provider | Running work. Previews work without it |
-| T3 Code `0.1.18-nightly.20261220.6533` and Node.js | The extension. On other T3 Code builds the installer skips it and sets up the rest |
+| Node.js | The extension. The installer offers to install it when it is missing |
 
 Run the same command to update. Your settings and history are kept. To remove everything, run `Install-T3-Model-Router.cmd -Uninstall`. The [installation guide](docs/INSTALL.md) covers manual setup and troubleshooting.
+
+## T3 Code version
+
+Router 1.6.0 is made for **T3 Code Nightly [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+
+| Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
+| --- | --- | --- | --- |
+| Nightly `0.1.18-nightly.20261221.6587` | Yes | Yes | Yes |
+| Any other build | Should work, not tested | Should work, not tested | No. The installer skips it and sets up the rest |
+
+The extension changes a copy of T3 Code's own interface, so it fits one build exactly. T3 Code Nightly updates several times a day: **choose View → Restore Bundled Frontend before you update it**, and check the [releases](https://github.com/ShadowGrey000/T3-Model-Router/releases) for a router that supports the new build. Your version is under **Settings** in T3 Code.
 
 ## What it does
 
@@ -63,16 +74,19 @@ The router never talks to a model provider for this. It returns the choices, and
 
 - **Three modes.** *Prompt* sends your text once to one model. *Auto* makes a task of each separate action. *Mission* runs an ordered script whose prompts you write.
 - **AI or rules.** The model in your current chat can plan the request, or local keyword rules can. You choose separately for accounts, models and effort.
-- **Process map.** Preview the path of a prompt as you change settings, or switch to Real time to follow the current request.
-- **Prompt improvement.** Choose styles and guidance for the chat AI, and try the result in General.
+- **Process map and Real time dashboard.** Preview a prompt's route, or track requests across projects and T3 Code chats. Filter Live and History, pin requests, and expand several execution maps independently.
+- **Prompt improvement.** Rewrite every prompt automatically, or press ✨ in T3 Code and compare both versions first. Choose the styles, account and model.
 
-[![Real time map following a running request](docs/screenshots/real-time.png)](docs/screenshots/real-time.png)
+| Real time dashboard | Execution map |
+| --- | --- |
+| [![Real time dashboard with two running requests and one waiting for confirmation, from three projects](docs/screenshots/real-time.png)](docs/screenshots/real-time.png) | [![One request expanded into its map: the original prompt, the improved prompt and four tasks with their accounts and models](docs/screenshots/execution-map.png)](docs/screenshots/execution-map.png) |
 
 **Accounts**
 
 - **Several accounts and providers.** Codex, Claude, Antigravity and gateways such as OpenRouter, read from T3 Code.
 - **Priority and custom order.** Set High, Medium or Low for each account, or a different order for each kind of task.
-- **Limits.** Skip accounts that are out of quota, switch when a limit hits, and return when it resets.
+- **Limits.** Skip accounts that are out of quota, switch when a limit hits, and return when it resets. Switch at 1% left instead of 0%, or keep checking until an account is free again.
+- **Exclude an account** from routing without removing it.
 
 **Models**
 
@@ -82,7 +96,7 @@ The router never talks to a model provider for this. It returns the choices, and
 **Tracking**
 
 - **Usage.** Remaining provider limits with their reset times, and soft token budgets.
-- **History.** Your last 50 requests with their tasks, results and notes. Turn saving off or delete saved history.
+- **History.** Browse saved requests, task results and account fallbacks in Real time. Turn **Save history** off to exclude active and future requests from the archive, or delete saved history from the History page.
 - **Dry run.** See the exact prompt and target of each task before anything is sent.
 
 | Accounts | Models |
@@ -122,9 +136,13 @@ flowchart LR
 
 ## Structure of the T3 Code extension
 
-![Running now in the top right of a sample chat, the prompt list open at prompt 6 of 7, and router controls beside the paperclip](docs/screenshots/extension.png)
+![A routed request running in T3 Code. Thread Details shows the account, model and effort, the prompt list is open, and the router controls are beside the paperclip](docs/screenshots/extension.png)
 
-*The extension in a test interface with sample data.*
+| Approve the plan | Improve a prompt with ✨ |
+| --- | --- |
+| [![Approve router plan: three tasks, each with its account, model and effort, above the message box](docs/screenshots/extension-plan.png)](docs/screenshots/extension-plan.png) | [![Enhance prompt: the original and the improved text side by side](docs/screenshots/extension-enhance.png)](docs/screenshots/extension-enhance.png) |
+
+*The extension running in T3 Code, with a sample project and a stand-in provider.*
 
 T3 Code can load its interface from a folder you choose. The extension uses that: the installer copies the interface from your T3 Code, patches the copy, and selects it. Your T3 Code installation is not modified.
 
@@ -144,16 +162,18 @@ flowchart LR
 | It adds | Where |
 | --- | --- |
 | Account, model and effort that are running, or come next | First line of the message box, and a card beside the conversation or in Thread Details |
-| Router switch, routing mode, workflow, model preset, effort preset, open app | Beside the paperclip |
+| Router switch, ✨ Enhance prompt, account, routing mode, workflow, model preset, effort preset, open app | Beside the paperclip |
+| Plan approval and routing progress | Beside the message box |
 | Lowest remaining limit of each account | Model picker |
 | Limit bars for Codex, Claude and Antigravity | Thread Details |
 | Prompt indicator and navigation | Conversation |
 
-The patches fit one T3 Code build and refuse any other. **Before you update T3 Code**, choose **View → Restore Bundled Frontend** in T3 Code. Routing through the MCP server keeps working either way. More in the [extension README](extension/README.md).
+The patches fit one T3 Code build and refuse any other. **Before you update T3 Code**, choose **View → Restore Bundled Frontend** in T3 Code. If the bridge stops or T3 Code changes, the custom interface can refuse to send messages until you restore it. The MCP server keeps working either way. More in the [extension README](extension/README.md).
 
 ## Privacy
 
 - Settings, plans and history stay in the router folder on your PC. The router has no telemetry.
+- With **Save history** off, the router keeps live state as needed to run a request and removes prompt and result content from its activity record when it closes. History settings apply to the router's files. T3 Code keeps its own conversations.
 - It reads account names, models and limits from T3 Code. It does not read or store sign-in tokens.
 - The bridge listens on `127.0.0.1` only and requires a token made for each install.
 - Token budgets are local estimates. They are not provider balances.
@@ -186,5 +206,5 @@ The script runs the tests, builds the programs into `rust\dist`, checks the pack
 - [User guide: desktop app, presets, CLI and MCP](docs/GUIDE.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [T3 Code extension](extension/README.md)
-- [Optional rule for automatic routing](docs/AGENT_RULE.md)
+- [Optional manual MCP instructions](docs/AGENT_RULE.md)
 - [Changelog](CHANGELOG.md)

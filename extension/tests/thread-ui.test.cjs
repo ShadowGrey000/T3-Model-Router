@@ -8,12 +8,12 @@ const { React, runtime, mount } = require('./tiny-react.cjs');
 
 // The places in Nightly's two files that the patch looks for, and nothing else.
 const nightly = {
-  'ChatView-a.js': ['modelLabel:Qd,effortLabel:$d', '(0,$.jsx)(a2,{driverKind:', 'projectedSubagents:_p,', 'childSubagentShells:wp,',
-    'runs:Ev,latestRun:xi', 'My as on,', '(0,$.jsx)(w3,{value:Ku,children:(0,$.jsx)(sP,', 'activeThreadId:la,', 'className:`group/details-items`,children:[',
-    'Xv=Gd?(0,$.jsx)(MM,{', 'activeThreadId:S,activeThread:C,', 'let ka=Oa,Aa=Vi,', 'ref:h4(l,n),className:`tabular-nums`}),(0,$.jsx)(k9,', 'usage:n.usage?(0,$.jsx)(eI,{...e.usage,'],
-  'ReadOnlyThreadTimeline-b.js': ['className:m,children:[h,g]})}),t[14]=m,t[15]=h,t[16]=g,t[17]=_', 'historyControls:Ve}=e,',
-    't[468]!==_i||t[469]!==Ii||t[470]!==Tr||', '(0,Z.jsx)(r1,{ref:Ri,scrollNode:ii,items:Tr,hasPersistentGutter:_i,',
-    'N.current?.scrollToIndex({index:e.rowIndex,', 't[468]=_i,t[469]=Ii,t[470]=Tr,'],
+  'ChatView-a.js': ['modelLabel:$d,effortLabel:tf', '(0,$.jsx)(fg,{driverKind:', 'projectedSubagents:vp,', 'childSubagentShells:Op,',
+    'runs:Ov,latestRun:ji', 'Mk as rn,', '(0,$.jsx)(E3,{value:Ku,children:(0,$.jsx)(dP,', 'activeThreadId:Sa,', 'className:`group/details-items`,children:[',
+    'Jv=Yd?(0,$.jsx)(IM,{', 'activeThreadId:b,activeThread:x,', 'let ja=Aa,Na=Bi,', 'ref:e4(l,n,e.locale),className:`tabular-nums`}),(0,$.jsx)(F9,', 'usage:n.usage?(0,$.jsx)(iI,{...e.usage,'],
+  'ReadOnlyThreadTimeline-b.js': ['className:m,children:[h,g]})}),t[14]=m,t[15]=h,t[16]=g,t[17]=_', 'historyControls:Be}=e,',
+    't[471]!==N||t[472]!==yi||t[473]!==zi||t[474]!==Dr||', '(0,Z.jsx)(b1,{ref:Vi,scrollNode:oi,items:Dr,hasPersistentGutter:yi,',
+    'N.current?.scrollToIndex({index:e.rowIndex,', 't[471]=N,t[472]=yi,t[473]=zi,t[474]=Dr,'],
 };
 function patched(files = nightly) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 't3-router-ui-'));
@@ -39,7 +39,7 @@ function chat({ pane = 1244, side = 254, box = true } = {}) {
   };
   const localStorage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) };
   class ResizeObserver { constructor(run) { this.run = run; } observe(element) { watched.set(element, this.run); } disconnect() { watched.clear(); } }
-  const code = Function('Z', '$', 'routerEffortLabel', 'a2', 'w3', 'MM', 'RouterTargetContext', 'localStorage', 'ResizeObserver',
+  const code = Function('Z', '$', 'routerEffortLabel', 'fg', 'E3', 'IM', 'RouterTargetContext', 'localStorage', 'ResizeObserver',
     added + '\nreturn { RouterCard, RouterComposer, RouterRunning, RouterThread, useRouterPick };')(
     React, runtime, selection => selection.options?.[0]?.value, 'icon', 'provider', 'message-box', 'context', localStorage, ResizeObserver);
   const shown = [];
@@ -66,17 +66,17 @@ const toggle = card => card.find(node => node.type === 'button')[0].props.onClic
 
 test('the patch needs every place it changes exactly once', () => {
   const [chatView, timeline] = patched();
-  assert.match(chatView, /routerPick=useRouterPick\(S,ka\)/);
+  assert.match(chatView, /routerPick=useRouterPick\(b,ja\)/);
   // The rail is drawn again when T3's list of unloaded turns changes.
-  assert.match(timeline, /\(RouterPrompts,\{ref:Ri,scrollNode:ii,items:Tr,history:Ve,/);
-  assert.match(timeline, /t\[468\]!==Ve/);
-  assert.match(timeline, /t\[468\]=Ve,/);
+  assert.match(timeline, /\(RouterPrompts,\{ref:Vi,scrollNode:oi,items:Dr,history:Be,/);
+  assert.match(timeline, /t\[472\]!==Be/);
+  assert.match(timeline, /t\[472\]=Be,/);
   // Row numbers change while T3 loads earlier turns, so a jump follows the prompt's key.
   assert.match(timeline, /N\.current\?\.scrollToKey\(\{key:e\.id,/);
   for (const [name, places] of Object.entries(nightly)) places.forEach((place, i) => {
     assert.throws(() => patched({ ...nightly, [name]: places.toSpliced(i, 1) }), /Unsupported Nightly/, place);
   });
-  assert.throws(() => patched({ ...nightly, 'ChatView-a.js': [...nightly['ChatView-a.js'], 'My as on,'] }), /Unsupported Nightly/);
+  assert.throws(() => patched({ ...nightly, 'ChatView-a.js': [...nightly['ChatView-a.js'], 'Mk as rn,'] }), /Unsupported Nightly/);
 });
 
 test('the card names the account, model and effort of the running chat', () => {

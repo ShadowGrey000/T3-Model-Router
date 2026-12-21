@@ -10,7 +10,7 @@
 .PARAMETER Directory
   Where to install. Defaults to %LOCALAPPDATA%\T3 Model Router.
 .PARAMETER Version
-  A release tag such as v1.5.0. Defaults to the latest release.
+  A release tag such as v1.6.0. Defaults to the latest release.
 .PARAMETER Package
   Use a downloaded T3-Model-Router-Windows-x64.zip instead of downloading one.
 .PARAMETER SkipExtension
@@ -114,7 +114,7 @@ param(
         }
         # Never delete personal data without a typed yes, even with -Yes.
         if (!$Yes -and (Confirm-Choice 'Also delete your router settings and history?' $false)) {
-            foreach ($name in 'missions', 'routes.json', '.router.lock') {
+            foreach ($name in 'missions', 'routes.json', '.router.lock', '.mission.lock') {
                 $path = Join-Path $Directory $name
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
             }

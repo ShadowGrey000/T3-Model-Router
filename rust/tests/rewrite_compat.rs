@@ -45,8 +45,13 @@ impl Fixture {
         serde_json::from_slice(&self.bytes(relative)).unwrap()
     }
 
+    fn mission(&self, workspace: &str) -> Value {
+        Store::new(self.0.path(), workspace).unwrap().mission().unwrap()
+    }
+
     fn run(&self, exe: &str, args: &[&str], input: &str) -> Output {
         let mut command = Command::new(exe);
+        command.env_remove("T3CODE_THREAD_ID").env_remove("T3CODE_ENVIRONMENT_ID").env_remove("T3CODE_PROJECT_ID");
         let fake = self.path("quota.cmd");
         if fake.exists() {
             command.env("T3_ROUTER_CLI", fake);
@@ -332,7 +337,7 @@ fn mcp_dispatch_fallback_and_handoff_survive_restart() {
             .unwrap()
             .contains("Project only.")
     );
-    let rejected = f.bytes(WORKSPACE_MISSION);
+    let rejected = f.mission(WORKSPACE);
     f.tool_error(
         "router_record_result",
         json!({
@@ -341,7 +346,7 @@ fn mcp_dispatch_fallback_and_handoff_survive_restart() {
         }),
         "confirmed provider usage limit",
     );
-    assert_eq!(f.bytes(WORKSPACE_MISSION), rejected);
+    assert_eq!(f.mission(WORKSPACE), rejected);
 
     let retry = f.tool(
         "router_record_result",
@@ -372,7 +377,7 @@ fn mcp_dispatch_fallback_and_handoff_survive_restart() {
             .contains("Checked the settings panel.")
     );
 
-    let stored = f.json(WORKSPACE_MISSION);
+    let stored = f.mission(WORKSPACE);
     assert_eq!(stored["Limited"], json!(["personal"]));
     assert_eq!(stored["SessionTokens"]["backup_codex"], 2500);
     assert_eq!(stored["Tasks"][0]["State"], "Done");
@@ -404,12 +409,12 @@ fn workspace_policy_isolation_and_failed_changes_leave_both_files_intact() {
         )["objective"],
         "Inspect the UI."
     );
-    assert_eq!(f.json(WORKSPACE_MISSION)["WorkspaceKey"], WORKSPACE);
+    assert_eq!(f.mission(WORKSPACE)["WorkspaceKey"], WORKSPACE);
     assert_eq!(
-        f.json("missions/other-workspace-5b54853dffd3.json")["Objective"],
+        f.mission("Other Workspace")["Objective"],
         "Write a summary."
     );
-    assert_eq!(f.json(LOCAL_MISSION)["WorkspaceKey"], "");
+    assert_eq!(f.mission("")["WorkspaceKey"], "");
 
     let prior_bindings = f.bytes(BINDINGS);
     let policy = f.tool(
@@ -433,12 +438,12 @@ fn workspace_policy_isolation_and_failed_changes_leave_both_files_intact() {
     assert_eq!(f.json(BINDINGS)["Fallback"], "Automatic");
     assert_eq!(f.json(BINDINGS)["AllowProviderChange"], true);
     assert_eq!(
-        f.json("missions/other-workspace-5b54853dffd3.json")["Fallback"],
+        f.mission("Other Workspace")["Fallback"],
         "Off"
     );
-    assert_eq!(f.json(LOCAL_MISSION)["Fallback"], "Off");
+    assert_eq!(f.mission("")["Fallback"], "Off");
 
-    let mission = f.bytes(WORKSPACE_MISSION);
+    let mission = f.mission(WORKSPACE);
     let bindings = f.bytes(BINDINGS);
     f.tool_error("router_policy", json!({
         "workspace": WORKSPACE, "fallback": "Off", "saveAsDefault": true, "notes": "x".repeat(4001)
@@ -448,7 +453,7 @@ fn workspace_policy_isolation_and_failed_changes_leave_both_files_intact() {
         json!({"order": ["personal", "personal"]}),
         "Duplicate",
     );
-    assert_eq!(f.bytes(WORKSPACE_MISSION), mission);
+    assert_eq!(f.mission(WORKSPACE), mission);
     assert_eq!(f.bytes(BINDINGS), bindings);
 }
 
@@ -488,7 +493,7 @@ fn cli_and_preview_keep_legacy_json_fields_and_preview_is_read_only() {
     assert_eq!(route["instance"], "codex");
     assert_eq!(route["effort"], "low");
 
-    let mission = f.bytes(LOCAL_MISSION);
+    let mission = f.mission("");
     let dry = f.cli(&["dry-run", "--all", "--json"]);
     assert_eq!(dry["dryRun"], true);
     assert_eq!(dry["steps"].as_array().unwrap().len(), 2);
@@ -514,7 +519,7 @@ fn cli_and_preview_keep_legacy_json_fields_and_preview_is_read_only() {
     assert_eq!(bad_preview.status.code(), Some(2));
     assert!(bad_preview.stdout.is_empty());
     assert!(!bad_preview.stderr.is_empty());
-    assert_eq!(f.bytes(LOCAL_MISSION), mission);
+    assert_eq!(f.mission(""), mission);
     assert_eq!(f.bytes(BINDINGS), bindings);
 }
 
@@ -555,7 +560,8 @@ fn cli_reads_csharp_bom_and_pascal_case_mission_without_migration() {
         "--json",
         "Inspect another view.",
     ]);
-    let saved = f.json(WORKSPACE_MISSION);
+    let saved = f.mission(WORKSPACE);
+    assert_eq!(f.bytes(WORKSPACE_MISSION), before);
     assert_eq!(saved["ThreadId"], legacy["ThreadId"]);
     assert_eq!(saved["LastRun"], legacy["LastRun"]);
     assert_eq!(saved["SessionTokens"], legacy["SessionTokens"]);
@@ -574,7 +580,7 @@ fn cli_errors_keep_mission_intact_and_workspace_lock_is_exclusive() {
     assert!(before_plan.stdout.is_empty());
     assert!(String::from_utf8_lossy(&before_plan.stderr).contains("No saved mission"));
     f.cli(&[scoped.as_slice(), &["plan", "Inspect the UI."]].concat());
-    let before = f.bytes(WORKSPACE_MISSION);
+    let before = f.mission(WORKSPACE);
     let invalid = f.run(
         CLI,
         &[scoped.as_slice(), &["override", "99", "--state", "Done"]].concat(),
@@ -590,7 +596,7 @@ fn cli_errors_keep_mission_intact_and_workspace_lock_is_exclusive() {
     let busy = f.run(CLI, &edit, "");
     assert_eq!(busy.status.code(), Some(2));
     assert!(busy.stdout.is_empty());
-    assert_eq!(f.bytes(WORKSPACE_MISSION), before);
+    assert_eq!(f.mission(WORKSPACE), before);
     f.cli(&["plan", "Fix a typo in README", "--json"]);
     drop(lock);
     assert_eq!(f.cli(&edit)["tasks"][0]["state"], "Review");
@@ -658,9 +664,9 @@ fn desktop_profiles_round_trip_and_chat_can_only_select() {
     f.tool("router_mode", json!({"autoRoute":true}));
     f.tool("router_plan", json!({"mission":"Explain routing"}));
     f.tool("router_override", json!({"step":1,"profile":"Build"}));
-    let before = f.bytes(LOCAL_MISSION);
+    let before = f.mission("");
     output_json(select("Fast", &normal["profiles"]["revision"]));
-    assert_eq!(before, f.bytes(LOCAL_MISSION));
+    assert_eq!(before, f.mission(""));
     assert_eq!(db.config().unwrap().1, r);
     assert_eq!(db.config().unwrap().0["AutoRoute"], true);
     let next = f.tool("router_next_dispatch", json!({}));
@@ -825,17 +831,17 @@ fn three_modes_round_trip_through_mcp_cli_and_desktop_profiles() {
     f.cli(&["mode", "--routing-mode", "Auto", "--json"]);
     let view = f.tool("router_plan", json!({"mission":text}));
     assert_eq!(view["tasks"].as_array().unwrap().len(), 2);
-    let original = f.bytes(LOCAL_MISSION);
+    let original = f.mission("");
     let preview = output_json(f.run(PREVIEW, &["--routing-mode", "Prompt", "--json", text], ""));
     assert_eq!(preview["tasks"].as_array().unwrap().len(), 1);
-    assert_eq!(original, f.bytes(LOCAL_MISSION));
+    assert_eq!(original, f.mission(""));
     let script = f.tool(
         "router_plan",
         json!({"mission":text,"routingMode":"Mission"}),
     );
     assert_eq!(script["missionProfile"], "My script");
     assert_eq!(script["tasks"].as_array().unwrap().len(), 3);
-    let before = f.bytes(LOCAL_MISSION);
+    let before = f.mission("");
     assert_eq!(
         f.cli(&["dry-run", "--all", "--json"])["steps"]
             .as_array()
@@ -845,7 +851,7 @@ fn three_modes_round_trip_through_mcp_cli_and_desktop_profiles() {
     );
     assert_eq!(f.tool("router_mode", json!({}))["routingMode"], "Auto");
     f.tool("router_mode", json!({"routingMode":"Prompt"}));
-    assert_eq!(before, f.bytes(LOCAL_MISSION));
+    assert_eq!(before, f.mission(""));
     f.cli(&["plan", text, "--json"]);
     assert_eq!(f.tool("router_next_dispatch", json!({}))["prompt"], text);
     f.tool_error(
@@ -874,9 +880,9 @@ fn chat_ai_selection_survives_mcp_restart_and_preview_is_local() {
     let args = json!({"mission":text,"workspace":WORKSPACE,"aiDecision":{"revision":req["revision"],"tasks":[task]}});
     let plan = f.tool("router_plan", args.clone());
     assert_eq!(plan["aiRouting"], true);
-    let before = f.bytes(WORKSPACE_MISSION);
+    let before = f.mission(WORKSPACE);
     f.tool_error("router_plan", args, "changed");
-    assert_eq!(before, f.bytes(WORKSPACE_MISSION));
+    assert_eq!(before, f.mission(WORKSPACE));
     let dispatch = f.tool("router_next_dispatch", json!({"workspace":WORKSPACE}));
     assert_eq!(dispatch["delegateTarget"]["model"], "gpt-6.3-astra");
     assert_eq!(dispatch["prompt"], text);
@@ -948,7 +954,7 @@ fn limits_are_shared_by_instance_and_rechecked_before_dispatch() {
         f.tool("router_next_dispatch", json!({}))["account"],
         "personal"
     );
-    assert_eq!(f.json(LOCAL_MISSION)["Limited"], json!(["backup_codex"]));
+    assert_eq!(f.mission("")["Limited"], json!(["backup_codex"]));
     f.tool("router_policy", json!({"clearLimited":true}));
     assert_eq!(
         f.tool("router_next_dispatch", json!({"workspace":WORKSPACE}))["fallbacks"][0]["account"],
@@ -1044,7 +1050,7 @@ fn replaced_requests_stay_in_history() {
     let account = shown["tasks"][0]["primary"]["account"].clone();
     f.tool("router_record_result",
         json!({"step":1,"account":account,"outcome":"done","handoff":"It stores quota."}));
-    // Planning a prompt again before it runs does not add another entry.
+    // Both unstarted prompts stay live, apart from the archived result.
     f.tool("router_plan", json!({"mission":"Explain the parser."}));
     f.tool("router_plan", json!({"mission":"Explain the parser."}));
     f.tool("router_plan", json!({"mission":"Explain the other project.","workspace":WORKSPACE}));

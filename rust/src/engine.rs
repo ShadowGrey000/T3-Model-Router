@@ -71,15 +71,44 @@ pub(crate) fn update_workflow(
     let Ok(original) = Planner::new(&previous)?.split(objective.into(), workspace.into()) else {
         return Ok(false);
     };
-    if mission["Tasks"] != json!(original.tasks) {
+    let prior_tasks = mission["Tasks"].clone();
+    let mut untagged = prior_tasks.clone();
+    for task in untagged.as_array_mut().into_iter().flatten() {
+        if let Some(fields) = task.as_object_mut() {
+            fields.remove("TaskId");
+        }
+    }
+    if untagged != json!(original.tasks) {
         return Ok(false);
     }
     let settings = Settings::parse(bindings, routes)?;
     let plan = Planner::new(&settings)?.split(objective.into(), workspace.into())?;
-    mission["Tasks"] = json!(plan.tasks);
+    let mut tasks = json!(plan.tasks);
+    for task in tasks.as_array_mut().into_iter().flatten() {
+        if let Some(index) = untagged.as_array().and_then(|previous| previous.iter().position(|v| v == task))
+            && let Some(id) = prior_tasks[index]["TaskId"].as_str()
+        {
+            task["TaskId"] = json!(id);
+            untagged[index] = Value::Null;
+        }
+    }
+    mission["Tasks"] = tasks;
     mission["MissionProfile"] = json!(crate::mission_profiles::Kind::Mission.active(bindings));
     Mission::parse(mission, &settings, workspace)?;
     Ok(true)
+}
+
+/// Carry forward only routing state after a request's content was discarded.
+pub(crate) fn routing_context(mission: &Value) -> Value {
+    let mut context = json!({"RoutingContextOnly": true});
+    for key in ["WorkspaceKey", "Order", "Fallback", "AllowProviderChange", "AutoRoute",
+        "AutoExecute", "OwnPolicy", "Limited", "QuotaLimited", "SessionTokens",
+        "Calibration", "ThreadId", "LastRun"] {
+        if let Some(value) = mission.get(key) {
+            context[key] = value.clone();
+        }
+    }
+    context
 }
 
 /// Preview a saved step without changing its state or fabricating earlier handoffs.
@@ -151,6 +180,11 @@ pub(crate) fn call_available(
             let model_routing = args.boolean("modelRouting")?;
             let quota_rerouting = args.boolean("quotaRerouting")?;
             let improve = args.boolean("improvePrompts")?;
+            let auto_accept_enhanced = args.boolean("autoAcceptEnhanced")?;
+            let rotation_loop = args.boolean("rotationLoop")?;
+            let rotation_check_seconds = args.int("rotationCheckSeconds")?;
+            let excluded_accounts = args.get("excludedAccounts");
+            let fallback_at_one_percent = args.boolean("fallbackAtOnePercent")?;
             let history = args.boolean("keepHistory")?;
             let preset = args.string("modelPreset")?.map(|name| {
                 ModelPreset::ALL.into_iter().find(|p| p.label() == name).context("Unknown model preset.")
@@ -163,7 +197,8 @@ pub(crate) fn call_available(
             }).transpose()?;
             let class_order = args.get("classOrder");
             if patch.changed() || account_routing.is_some() || class_order.is_some() || effort_preset.is_some() || priorities.is_some() || overrides.is_some() || mode.is_some() || ai.is_some() || preset.is_some()
-                || model_routing.is_some() || quota_rerouting.is_some() || improve.is_some() || history.is_some() {
+                || model_routing.is_some() || quota_rerouting.is_some() || improve.is_some() || auto_accept_enhanced.is_some()
+                || rotation_loop.is_some() || rotation_check_seconds.is_some() || excluded_accounts.is_some() || fallback_at_one_percent.is_some() || history.is_some() {
                 let mut candidate = bindings.clone();
                 if let Some(changes) = priorities {
                     let accounts = candidate["Accounts"].as_array_mut().context("Missing accounts")?;
@@ -196,6 +231,28 @@ pub(crate) fn call_available(
                 }
                 if let Some(on) = improve {
                     candidate["Enhance"]["On"] = json!(on);
+                    if on { candidate["Enhance"]["Manual"] = json!(false); }
+                }
+                if let Some(auto_accept) = auto_accept_enhanced {
+                    candidate["Enhance"]["AutoAccept"] = json!(auto_accept);
+                }
+                if let Some(loop_on) = rotation_loop {
+                    candidate["RotationLoop"] = json!(loop_on);
+                }
+                if let Some(secs) = rotation_check_seconds {
+                    ensure!((5..=3600).contains(&secs), "rotationCheckSeconds must be between 5 and 3600.");
+                    candidate["RotationCheckSeconds"] = json!(secs as u64);
+                }
+                if let Some(excluded) = excluded_accounts {
+                    let list: Vec<String> = serde_json::from_value(excluded.clone())
+                        .context("Parameter 'excludedAccounts' must be an array of account aliases.")?;
+                    for alias in &list {
+                        settings.account(alias)?;
+                    }
+                    candidate["ExcludedAccounts"] = json!(list);
+                }
+                if let Some(one_pct) = fallback_at_one_percent {
+                    candidate["FallbackAtOnePercent"] = json!(one_pct);
                 }
                 for (key, value) in [("ModelRouting", model_routing), ("QuotaRerouting", quota_rerouting), ("KeepHistory", history)] {
                     if let Some(enabled) = value {
@@ -263,10 +320,29 @@ pub(crate) fn call_available(
             Planner::new(&settings)?.plan(mode, bindings, objective, workspace)?
         };
         planned.project = project.unwrap_or_default();
+        if let Some(targets) = args.get("hostTargets") {
+            let hosts = targets.as_object().context("Expected host model catalog")?;
+            ensure!(hosts.len() <= 150 && hosts.values().all(|models| {
+                models.as_array().is_some_and(|models| {
+                    models.len() <= 600 && models.iter().all(Value::is_string)
+                })
+            }), "Invalid host model catalog");
+            planned.extra.insert("HostTargets".into(), targets.clone());
+            if let Some(driver) = args.string("hostDriver")?.filter(|driver| !driver.is_empty()) {
+                planned.extra.insert("HostDriver".into(), json!(driver));
+            }
+        }
         planned.calibration =
             serde_json::from_value(mission["Calibration"].clone()).unwrap_or_default();
         if !mission.is_null() && preserve {
-            planned.preserve_policy(Mission::parse(mission, &settings, workspace)?);
+            let previous = if mission["RoutingContextOnly"] == true {
+                let context: Mission = serde_json::from_value(mission.clone()).context("Invalid saved routing context")?;
+                settings.validate_policy(&context.policy, &context.order)?;
+                context
+            } else {
+                Mission::parse(mission, &settings, workspace)?
+            };
+            planned.preserve_policy(previous);
         }
         if let Some(blocked) = blocked {
             planned.sync_quota(blocked);
@@ -692,6 +768,12 @@ fn mode_view(settings: &Settings, bindings: &Value) -> Value {
         "modelRouting": local.model_routing,
         "quotaRerouting": crate::availability::rerouting(bindings),
         "improvePrompts": local.enhance.on,
+        "manualEnhance": local.enhance.manual,
+        "autoAcceptEnhanced": local.enhance.auto_accept,
+        "rotationLoop": local.rotation_loop,
+        "rotationCheckSeconds": local.rotation_check_seconds.clamp(5, 3600),
+        "excludedAccounts": local.excluded_accounts,
+        "fallbackAtOnePercent": local.fallback_at_one_percent,
         "aiPicker": {"favor":local.ai_picker.favor,"notes":local.ai_picker.notes,"skip":local.ai_picker.skip},
         "keepHistory": crate::store::keeps_history(bindings),
         "modelPreset": local.model_preset,
@@ -1072,6 +1154,18 @@ fn limit_result(
     }
 
     let pin = &mission.tasks[index].pin;
+    if mission.policy.fallback != "Off" && pin.is_empty() && settings.local.rotation_loop {
+        let secs = settings.local.rotation_check_seconds.clamp(5, 3600);
+        return Ok(json!({
+            "action": "wait_and_retry",
+            "step": step,
+            "limitedAccount": alias,
+            "limited": mission.limited,
+            "rotationLoop": true,
+            "retryAfterSeconds": secs,
+            "message": format!("All accounts are currently limited. Rotation loop will re-check availability in {secs}s.")
+        }));
+    }
     let reason = if mission.policy.fallback == "Off" {
         "Fallback is Off.".into()
     } else if !pin.is_empty() {

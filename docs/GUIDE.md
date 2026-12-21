@@ -8,11 +8,17 @@ The desktop app, the CLI and T3 chats share the same settings. Click **Save chan
 
 General draws what happens to a prompt, with the settings of each step beside it. The map redraws as you change a setting, before you save. Violet dashed boxes are choices the AI makes, green ones follow your settings, and gold ones wait for you or show what happens on a limit. Type your own example prompt to see its path. The example uses local rules, so the AI may split a real request differently.
 
-Switch to **Real time** to follow a routed prompt, the tasks it becomes and the account, model and effort for each task. Pick a project to follow it, or use **Latest activity**. The map updates as the router receives calls. When T3 identifies the active chat, you can also see its latest assistant message. **Default** returns to the preview.
+Switch to **Real time** to track routed requests across projects and chats. **All activity** opens with **Live** requests. **By project** groups cards by project. **By chat** follows a selected conversation across requests. **Latest activity** shows the most recently updated matching request. **Focus mode** opens a single request. **Default** returns to the preview.
 
-Use **Improve prompts with AI** to rewrite new requests automatically. Choose styles and add your own guidance. In Prompt mode, the worker receives the rewritten text. In Auto and Mission, your original wording takes priority if the two differ.
+Select **Live**, **History** or **Both**. Click a summary counter to filter by that metric. Search project names and paths, chat names, prompts, task descriptions, accounts and models. Open **Filters** to narrow results by project, chat, account, provider, model, effort, routing mode, execution status, request state or time. Sort, pin requests or freeze their order while they update. **Reset filters** clears the selected filters and search.
 
-**Improve this prompt now** tries the example once, even with automatic improvement off. If asked, enter a T3 project folder or ID. This sends the example to a separate **Prompt enhancer** chat using the Tool thinking selection and consumes quota. Choose **Copy** to reuse the result. **Clear** removes the preview from the app. T3 keeps its own chat.
+Choose **Compact** or **Detailed** and expand the cards you want to compare. Each card has its own execution map, task details and execution history. Token usage is marked as reported, estimated or unavailable. The dashboard remembers its view, filters, layout, pins and expanded cards. Search text stays in memory while **Save history** is off.
+
+**Open T3 Code chat** uses the canonical link for the matching chat when the T3 CLI supplies one. Otherwise, the dashboard shows the project and chat ID for manual navigation. A local request without trusted chat metadata displays **Local identity / chat association unavailable**. The dashboard tracks router requests and can reconcile matching T3 runs. Lost observations can leave a request marked **Stale**.
+
+Use **Improve prompts with AI** to rewrite new requests automatically. Choose its account, model, effort, styles and guidance. With automatic acceptance off, review the original and improved text before sending. Choose **Enhance manually** to turn automatic improvement off and show an Enhance prompt button beside the paperclip in T3 Code. The button uses the same settings, previews both versions and replaces only the draft text when you choose Replace draft; it does not send the message or remove attachments. In Prompt mode, an automatically improved prompt is sent to the worker. In Auto and Mission, your original wording takes priority if the two differ.
+
+**Improve this prompt now** tries the example once, even with automatic improvement off. If asked, enter a T3 project folder or ID. This sends the example to a separate chat named **Router internal: Prompt enhancer**, hidden in the sidebar, using the Tool thinking selection and consumes quota. Choose **Copy** to reuse the result. **Clear** removes the preview from the app. T3 keeps its own chat.
 
 ### How requests run
 
@@ -29,7 +35,7 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose st
 | **Route between accounts** | The AI picks between accounts of the same priority | Each kind of task follows your order in **Models → Custom** | Tasks start on the first free account |
 | **Route between models** | The AI picks the model and effort | Presets, or your own table in **Models → Custom** | One model for each account |
 
-**AI decides** uses the model in your current T3 chat. It reads the request and the eligible choices, and the router checks its answer before saving. This uses some of that chat's context and tokens. It does not start a separate planning run. When the AI picks an account, model or effort, it also splits the prompt.
+**AI decides** in automatic desktop routing uses a separate conversation named **Router internal: Prompt planning**, hidden in the sidebar, with the configured initial thinking policy. When prompt improvement is enabled, the same classification request uses the tool thinking policy. The router validates the JSON decision through the Rust engine before the original chat starts a turn. Local rules perform the same preflight without a model call. In manual MCP routing, the chat model still supplies the decision.
 
 **Local rules** use task keywords, risk terms and the length of the request. They can miss implied actions. Use Mission when you need a fixed sequence.
 
@@ -42,7 +48,11 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose st
 | **Account switching** | Work can move to another account when one hits its limit | The task stops |
 | **Ask before switching** | You confirm each move | Moves happen by themselves |
 | **Quota rerouting** | Accounts that T3 reports as out of quota are skipped | Reports are ignored. A limit that stopped a run still counts |
+| **Fallback at 1% limit** | An account counts as used up at 1% left | It counts as used up at 0% left |
+| **Unlimited rotation loop** | With every account at its limit, the router keeps checking until one resets | The router stops when every eligible account has hit its limit |
 | **Provider change** | Tasks can move to another provider | Tasks stay with the first account's provider |
+
+**Rotation check interval** sets how often limits and resets are checked, from 5 to 3600 seconds.
 
 ## Accounts
 
@@ -50,6 +60,7 @@ The app lists the accounts enabled in T3 Code. Choose **Add to priority** beside
 
 - **Priority.** New tasks try High first, then Medium, then Low. Drag a row or use its arrows to order accounts within a tier.
 - **Budget.** The number is a soft token budget. Work prefers an account with room. Zero turns it off.
+- **In routing / Excluded.** Click the label to keep an account out of automatic routing and rotation, and click again to bring it back. Its place and settings stay.
 - **Remove.** The minus button takes an account out of priority and keeps its settings.
 - **Models.** Accounts get the models T3 Code lists. OpenRouter and other gateways use the custom models set in T3 Code. The app asks for a model ID only when T3 Code lists none.
 
@@ -98,7 +109,9 @@ Token counts and budgets are local estimates. They improve as finished runs repo
 
 ## History
 
-Turn **Save history** off and click **Save changes** to stop archiving prompts and results. Each project keeps its current request and live activity so you can resume work. Switching saving back on leaves requests made while it was off out of the archive. **Delete saved history** removes the router's saved past prompts and results. It leaves T3 chats alone.
+With **Save history** on, the Real time **History** view retains terminal requests with their execution maps, task results and fallback attempts. Use **By project** or **By chat** to browse the archive.
+
+Turn **Save history** off and click **Save changes** to exclude active and new requests from the archive. The router keeps the plan needed for active execution and scrubs excluded prompts, task results and event details when the request closes. Turning saving back on applies to new requests. **Delete saved history** removes the router's existing request and result archives. T3 Code manages its own chat history.
 
 **Edit, preview and run** can add, change or reorder tasks, change the request's policy, clear limits, and preview each task with **Dry run**.
 
@@ -108,12 +121,9 @@ Turn **Save history** off and click **Save changes** to stop archiving prompts a
 
 Use the arrows on the right of a chat to jump between prompts, or point at the counter to pick a prompt from the list. A **+** means more prompts are available through **Load earlier prompts**. The **Running now** card shows the active account, model and effort. Click the compact card to expand it in a narrow window.
 
-With automatic routing on, send a request as usual. You can also ask for one thing at a time:
+With the custom frontend active and **Router** on, send a request as usual from an idle conversation or new draft. The submission uses your saved mode. With Router off, use `/route <request>` or start with “Use t3-model-router” for one submission. ConfirmFirst shows the plan before execution. Router planning, account switches and recovery are shown beside the composer.
 
-- “Plan this with the model router, but don't run it.”
-- “Use Mission mode for this one.”
-- “Show my routing settings.”
-- “Run step 2 on the Studio account.”
+Prompt and single-task Auto use the existing T3 turn and retain the original message context. Mission and multi-task Auto run each step in order in that conversation. Attached messages require a compatible target. If T3 cannot establish compatibility, the composer keeps the draft and explains the issue. For T3 clients without the extension, or for direct planner controls, explicitly ask the chat to use the MCP tools.
 
 | Tool | Use |
 | --- | --- |

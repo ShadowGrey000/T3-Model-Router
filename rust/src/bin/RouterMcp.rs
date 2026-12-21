@@ -9,7 +9,7 @@ fn call(root: &Path, tools: &V, p: &V) -> Result<V> {
         .iter()
         .find(|t| t["name"] == name)
         .context("Unknown tool")?["inputSchema"];
-    let args = p.get("arguments").cloned().unwrap_or(json!({}));
+    let mut args = p.get("arguments").cloned().unwrap_or(json!({}));
     for key in rows(&schema["required"]) {
         ensure!(args.get(s(key)).is_some(), "Missing {key}");
     }
@@ -31,7 +31,23 @@ fn call(root: &Path, tools: &V, p: &V) -> Result<V> {
             ensure!(list.contains(value), "Unknown {key}");
         }
     }
-    Store::new(root, s(&args["workspace"]))?.call(name, args)
+    let mut store = Store::new(root, s(&args["workspace"]))?;
+    let thread = std::env::var("T3CODE_THREAD_ID").ok()
+        .filter(|value| router::activity::valid_external_id(value));
+    let environment = std::env::var("T3CODE_ENVIRONMENT_ID").ok();
+    let project = std::env::var("T3CODE_PROJECT_ID").ok();
+    ensure!(
+        name != "router_plan" || !store.desktop_owns_in(s(&args["mission"]), thread.as_deref(), environment.as_deref()),
+        "T3 Code already routed this submission. Continue the task directly in this conversation."
+    );
+    if let Some(thread) = thread {
+        store = store.with_t3_scope(environment.as_deref(), project.as_deref(), &thread)?;
+    }
+    if let Some(request) = args.as_object_mut().and_then(|obj| obj.remove("requestId")) {
+        ensure!(name != "router_plan" || args["aiDecision"].is_object(), "A new plan gets a fresh request ID");
+        store = store.for_request(s(&request).parse()?);
+    }
+    store.call(name, args)
 }
 fn handle(root: &Path, tools: &V, msg: &V) -> Option<V> {
     let id = &msg["id"];
@@ -79,6 +95,22 @@ fn main() -> Result<()> {
     };
     let root = store::root(path)?;
     let mut tools: V = serde_json::from_str(include_str!("../tools.json"))?;
+    for tool in tools.as_array_mut().context("Missing tools")? {
+        if tool["name"] == "router_record_result" {
+            tool["inputSchema"]["properties"]["taskId"] = json!({
+                "type":"string","description":"Optional stable task ID returned by router_next_dispatch."
+            });
+        }
+        match s(&tool["name"]) {
+            "router_plan" | "router_show" | "router_next_dispatch" | "router_record_result" |
+            "router_override" | "router_task_edit" | "router_policy" => {
+                tool["inputSchema"]["properties"]["requestId"] = json!({
+                    "type":"string","description":"Optional router request ID from a previous call. Use for follow-up calls when requests overlap."
+                });
+            }
+            _ => {}
+        }
+    }
     if store::read(&root.join("bindings.local.json"))
         .is_ok_and(|b| b.get("MissionProfiles").is_some())
     {

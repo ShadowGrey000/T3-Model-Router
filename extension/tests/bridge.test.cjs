@@ -10,6 +10,8 @@ test('panel switches map to router mode flags', () => {
   assert.deepEqual(feature('fallback', 'Ask'), ['mode', '--fallback', 'Ask']);
   assert.deepEqual(modeCommand({ action: 'autoRoute', enabled: false }), ['mode', '--auto-route', 'false']);
   assert.deepEqual(modeCommand({ action: 'routingMode', routingMode: 'Auto' }), ['mode', '--routing-mode', 'Auto']);
+  assert.deepEqual(modeCommand({ action: 'accountRouting', accountRouting: 'Ai' }), ['mode', '--account-routing', 'Ai']);
+  assert.deepEqual(modeCommand({ action: 'primaryAccount', order: ['codex_2', 'codex'] }), ['mode', '--account-routing', 'Off', '--order', 'codex_2,codex']);
   assert.deepEqual(modeCommand({ action: 'modelPreset', modelPreset: 'High' }), ['mode', '--model-preset', 'High']);
   assert.deepEqual(modeCommand({ action: 'effortPreset', effortPreset: 'Higher' }), ['mode', '--effort-preset', 'Higher']);
   for (const name of ['Auto', 'Custom']) {

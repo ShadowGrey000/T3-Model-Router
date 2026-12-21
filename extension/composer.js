@@ -1,4 +1,22 @@
-// Router controls beside the paperclip. The installer prepends the bridge address.
+// Compact icon-based Router controls beside the paperclip in main chats and side chats.
+import { gateway } from './router-gateway.mjs';
+
+const ICONS = {
+  router: '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6h7M6 8.5v3.5a6 6 0 0 0 6 6h3.5"/></svg>',
+  account: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>',
+  mode: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"/><path d="m17 15 3 3-3 3"/></svg>',
+  model: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+  effort: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
+  settings: '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M10 2h4l.7 2.6 1.8 1 2.6-.7 2 3.5-1.9 1.9v3.4l1.9 1.9-2 3.5-2.6-.7-1.8 1L14 22h-4l-.7-2.6-1.8-1-2.6.7-2-3.5 1.9-1.9v-3.4L2.9 8.4l2-3.5 2.6.7 1.8-1Z"/><circle cx="12" cy="12" r="3.5"/></svg>',
+  cancel: '<svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+};
+
+const MODES = {
+  Prompt: 'Send the original prompt once to one account and model.',
+  Auto: 'Route each requested task separately when the prompt contains multiple actions.',
+  Mission: 'Use the selected ordered script or workflow.',
+};
+
 function node(tag, value, parent) {
   const element = document.createElement(tag);
   if (value) element.textContent = value;
@@ -6,210 +24,463 @@ function node(tag, value, parent) {
   return element;
 }
 
-function button(parent, title, action) {
-  const control = node('button', title, parent);
-  control.type = 'button';
-  control.addEventListener('click', action);
-  return control;
+function iconBox(svg, parent) {
+  const span = node('span', '', parent);
+  span.className = 't3-router-icon';
+  span.innerHTML = svg;
+  return span;
+}
+
+function composerDraft(root) {
+  const sideThread = root.closest('[data-side-chat-pane]')?.getAttribute('data-side-chat-pane');
+  const route = location.hash.startsWith('#/') ? location.hash.slice(1).split('?')[0] : location.pathname;
+  const thread = decodeURIComponent(sideThread || route.split('/').filter(Boolean).at(-1) || '');
+  const entries = window.__routerDrafts || [];
+  return [...entries].reverse().find(entry => entry.thread === thread)
+    || (!sideThread && [...entries].reverse().find(entry => !entry.thread));
+}
+
+function reviewEnhancement(draft, original, improved) {
+  const dialog = node('dialog');
+  dialog.className = 't3-router-enhance-dialog';
+  node('h2', 'Enhance prompt', dialog);
+  const columns = node('div', '', dialog);
+  columns.className = 't3-router-enhance-columns';
+  for (const [label, value] of [['Original', original], ['Improved', improved]]) {
+    const column = node('section', '', columns);
+    node('strong', label, column);
+    node('pre', value, column);
+  }
+  const message = node('p', '', dialog);
+  const actions = node('div', '', dialog);
+  actions.className = 't3-router-enhance-actions';
+  const keep = node('button', 'Keep original', actions);
+  const replace = node('button', 'Replace draft', actions);
+  keep.type = replace.type = 'button';
+  keep.addEventListener('click', () => dialog.close());
+  replace.addEventListener('click', () => {
+    if (draft.read() !== original) {
+      message.textContent = 'The draft changed while the prompt was being improved. Review it and try again.';
+      replace.disabled = true;
+      return;
+    }
+    try { draft.replace(improved); dialog.close(); }
+    catch (error) { message.textContent = error.message || 'Could not replace the draft.'; }
+  });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function showEnhanceError(message) {
+  const dialog = node('dialog');
+  dialog.className = 't3-router-enhance-dialog';
+  node('h2', 'Could not enhance prompt', dialog);
+  node('p', message, dialog);
+  const actions = node('div', '', dialog);
+  actions.className = 't3-router-enhance-actions';
+  const close = node('button', 'Close', actions);
+  close.type = 'button';
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 let snapshot;
+let lastError;
 let pending = false;
 let queued;
-const routerSwitch = button(null, '', () => {
-  if (snapshot) request('autoRoute', {enabled: !snapshot.mode.autoRoute});
-});
-routerSwitch.className = 't3-router-switch';
-routerSwitch.setAttribute('role', 'switch');
-routerSwitch.setAttribute('aria-label', 'Automatic T3 Model Router for all projects');
-const switchLabel = node('span', 'Router', routerSwitch);
-node('span', '', routerSwitch).className = 't3-router-track';
-function showMode(value, error) {
-  routerSwitch.disabled = typeof value !== 'boolean';
-  routerSwitch.setAttribute('aria-checked', String(value === true));
-  const ai = snapshot?.mode?.aiRouting === true;
-  switchLabel.textContent = error ? 'Router !' : ai ? 'Router · AI' : 'Router';
-  routerSwitch.title = error || (routerSwitch.disabled ? 'Connecting to T3 Model Router' :
-    `Automatic routing ${value ? 'on' : 'off'} for new tasks in all projects. ${ai ? 'Chat AI chooses accounts and models.' : 'Local rules choose accounts and models.'} Change this in the desktop app.`);
-}
-showMode();
+const submissions = new Map();
+const toolbars = new Set();
 
-const chatTools = node('span');
-chatTools.className = 't3-router-tools';
-chatTools.append(routerSwitch);
-const modePicker = node('select', '', chatTools);
-modePicker.className = 't3-router-profile';
-modePicker.disabled = true;
-modePicker.setAttribute('aria-label', 'Routing mode for new requests in all projects');
-const modes = {
-  Prompt: 'Send the original prompt once to one account and model.',
-  Auto: 'Route each requested task separately when the prompt contains multiple actions.',
-  Mission: 'Use the selected ordered script or workflow.'
-};
-for (const [mode, description] of Object.entries(modes)) {
-  const option = new Option(mode, mode);
-  option.title = description;
-  modePicker.add(option);
-}
-modePicker.addEventListener('change', () => {
-  if (snapshot) request('routingMode', {routingMode: modePicker.value});
-});
-const chooser = node('select', '', chatTools);
-chooser.className = 't3-router-profile';
-chooser.disabled = true;
-chooser.setAttribute('aria-label', 'Mission profile for all projects');
-node('option', 'Default', chooser);
-chooser.addEventListener('change', () => {
-  if (snapshot) request('selectProfile', {name: chooser.value, profileRevision: snapshot.profiles.revision});
-});
+function makeToolbar() {
+  const root = node('span');
+  root.className = 't3-router-tools';
+  root.dataset.routerToolbar = 'true';
 
-/** A preset picker. `field` names the current value in the router mode, `list` its choices. */
-function presetPicker(title, field, list) {
-  const label = node('label', '', chatTools);
-  label.className = 't3-router-preset';
-  node('span', title, label);
-  const picker = node('select', '', label);
-  picker.className = 't3-router-profile';
-  picker.disabled = true;
-  picker.setAttribute('aria-label', `${title} preset for new requests in all projects`);
-  picker.addEventListener('change', () => {
-    if (snapshot) request(field, {[field]: picker.value});
+  const routerSwitch = node('button', '', root);
+  routerSwitch.type = 'button';
+  routerSwitch.className = 't3-router-switch';
+  routerSwitch.setAttribute('role', 'switch');
+  routerSwitch.setAttribute('aria-label', 'Automatic T3 Model Router for all projects');
+  iconBox(ICONS.router, routerSwitch);
+  const aiDot = node('span', 'AI', routerSwitch);
+  aiDot.className = 't3-router-badge';
+  aiDot.hidden = true;
+  node('span', '', routerSwitch).className = 't3-router-track';
+  routerSwitch.addEventListener('click', () => {
+    if (snapshot) request('autoRoute', { enabled: !snapshot.mode.autoRoute });
   });
-  let shown;
-  picker.show = mode => {
-    // Medium only ever changed effort, which has its own preset now.
-    const choices = (mode[list] || []).filter(item => field !== 'modelPreset' || item.name !== 'Medium' || mode[field] === 'Medium');
-    const key = JSON.stringify(choices);
-    if (shown !== key) {
-      picker.replaceChildren(...choices.map(({name, hint}) => {
-        const option = new Option(name, name);
-        option.title = hint;
-        return option;
-      }));
-      shown = key;
+
+  const enhance = node('button', '✨', root);
+  enhance.type = 'button';
+  enhance.className = 't3-router-enhance';
+  enhance.title = 'Enhance prompt';
+  enhance.setAttribute('aria-label', 'Enhance prompt');
+  enhance.hidden = true;
+  enhance.addEventListener('click', async () => {
+    const draft = composerDraft(root);
+    const original = draft?.read();
+    if (!draft?.project || !original?.trim()) {
+      showEnhanceError('Enter a prompt in this chat first.');
+      return;
     }
-    const current = choices.find(item => item.name === mode[field]);
-    picker.value = current?.name || '';
-    picker.disabled = !current;
-    label.title = picker.title = current
-      ? `${title} preset · ${current.name}. ${current.hint} Applies to new requests in all projects.`
-      : 'Run the T3 Model Router installer again to update the router.';
-  };
-  return picker;
-}
-const presets = [
-  presetPicker('Models', 'modelPreset', 'modelPresets'),
-  presetPicker('Effort', 'effortPreset', 'effortPresets')
-];
-const controls = [routerSwitch, modePicker, chooser, ...presets];
+    enhance.disabled = true;
+    enhance.title = 'Improving prompt…';
+    try {
+      const response = await fetch(`http://127.0.0.1:${gateway.port}/enhance`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${gateway.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'enhance', workspace: snapshot.workspace, project: draft.project, text: original }),
+        signal: AbortSignal.timeout(185000),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.text) throw Error(result.error || 'Prompt enhancement failed');
+      reviewEnhancement(draft, original, result.text);
+      enhance.title = 'Enhance prompt';
+    } catch (error) {
+      enhance.title = error.message || 'Prompt enhancement failed';
+      showEnhanceError(enhance.title);
+    }
+    finally { enhance.disabled = false; }
+  });
 
-function displayProfiles(profiles) {
-  for (const picker of presets) picker.show(snapshot.mode);
-  const mode = snapshot.mode.routingMode;
-  modePicker.value = mode || 'Mission';
-  modePicker.title = modes[mode] || 'Update RouterCli to switch modes.';
-  modePicker.disabled = !modes[mode];
-  chooser.hidden = modePicker.value !== 'Mission';
-  const key = JSON.stringify(profiles.names);
-  if (chooser.dataset.names !== key) {
-    chooser.replaceChildren(...profiles.names.map(name => new Option(name, name)));
-    chooser.dataset.names = key;
+  const submissionStatus = node('span', '', root);
+  submissionStatus.className = 't3-router-submission-status';
+  submissionStatus.setAttribute('role', 'status');
+  submissionStatus.hidden = true;
+
+  let cancelCurrent;
+  const cancelBtn = node('button', '', root);
+  cancelBtn.type = 'button';
+  cancelBtn.className = 't3-router-cancel';
+  cancelBtn.title = 'Cancel routing';
+  cancelBtn.setAttribute('aria-label', 'Cancel routing');
+  cancelBtn.innerHTML = ICONS.cancel;
+  cancelBtn.hidden = true;
+  cancelBtn.addEventListener('click', () => cancelCurrent?.());
+
+  // Account selector (AI / Custom / specific account)
+  const accountWrap = node('label', '', root);
+  accountWrap.className = 't3-router-preset t3-router-account';
+  iconBox(ICONS.account, accountWrap);
+  const accountPicker = node('select', '', accountWrap);
+  accountPicker.className = 't3-router-profile';
+  accountPicker.disabled = true;
+  accountPicker.setAttribute('aria-label', 'Account routing or primary account');
+  accountPicker.addEventListener('change', () => {
+    if (!snapshot) return;
+    const val = accountPicker.value;
+    if (val === '__ai__') {
+      request('accountRouting', { accountRouting: 'Ai' });
+    } else if (val === '__custom__') {
+      request('accountRouting', { accountRouting: 'Custom' });
+    } else if (val.startsWith('acct:')) {
+      const alias = val.slice(5);
+      const currentOrder = Array.isArray(snapshot.mode?.order) ? snapshot.mode.order : [];
+      const nextOrder = [alias, ...currentOrder.filter(a => a !== alias)];
+      request('primaryAccount', { order: nextOrder });
+    }
+  });
+
+  // Mode selector (Prompt / Auto / Mission)
+  const modeWrap = node('label', '', root);
+  modeWrap.className = 't3-router-preset t3-router-mode';
+  iconBox(ICONS.mode, modeWrap);
+  const modePicker = node('select', '', modeWrap);
+  modePicker.className = 't3-router-profile';
+  modePicker.disabled = true;
+  modePicker.setAttribute('aria-label', 'Routing mode for new requests in all projects');
+  for (const [mode, description] of Object.entries(MODES)) {
+    const option = new Option(mode, mode);
+    option.title = description;
+    modePicker.add(option);
   }
-  chooser.value = profiles.active;
-  chooser.title = profiles.active + ' · Script or workflow for new missions. Edit in the desktop app.';
-  chooser.disabled = false;
-}
-const launch = button(chatTools, '', async () => {
-  launch.disabled = true;
-  try {
-    const response = await fetch(`http://127.0.0.1:${gateway.port}/panel`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${gateway.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({action: 'openApp', workspace: snapshot.workspace}),
-      signal: AbortSignal.timeout(10000)
+  modePicker.addEventListener('change', () => {
+    if (snapshot) request('routingMode', { routingMode: modePicker.value });
+  });
+
+  // Mission profile chooser (only in Mission mode)
+  const chooser = node('select', '', root);
+  chooser.className = 't3-router-profile';
+  chooser.disabled = true;
+  chooser.hidden = true;
+  chooser.setAttribute('aria-label', 'Mission profile for all projects');
+  node('option', 'Default', chooser);
+  chooser.addEventListener('change', () => {
+    if (snapshot) request('selectProfile', { name: chooser.value, profileRevision: snapshot.profiles.revision });
+  });
+
+  // Compact icon-labeled preset pickers (Model & Effort)
+  function presetPicker(iconSvg, title, field, list) {
+    const label = node('label', '', root);
+    label.className = 't3-router-preset';
+    iconBox(iconSvg, label);
+    const picker = node('select', '', label);
+    picker.className = 't3-router-profile';
+    picker.disabled = true;
+    picker.setAttribute('aria-label', `${title} preset for new requests in all projects`);
+    picker.addEventListener('change', () => {
+      if (snapshot) request(field, { [field]: picker.value });
     });
-    const data = await response.json();
-    if (!data.opened) throw Error(data.error || 'Unable to open the router app');
-    launch.title = 'Open T3 Model Router settings';
-    launch.removeAttribute('data-error');
-  } catch (error) {
-    launch.title = error.message;
-    launch.dataset.error = 'true';
-  } finally {
-    launch.disabled = false;
+    let shown;
+    picker.show = mode => {
+      const choices = (mode[list] || []).filter(item => field !== 'modelPreset' || item.name !== 'Medium' || mode[field] === 'Medium');
+      const key = JSON.stringify(choices);
+      if (shown !== key) {
+        picker.replaceChildren(...choices.map(({ name, hint }) => {
+          const option = new Option(name, name);
+          option.title = hint;
+          return option;
+        }));
+        shown = key;
+      }
+      const current = choices.find(item => item.name === mode[field]);
+      picker.value = current?.name || '';
+      picker.disabled = !current;
+      label.title = picker.title = current
+        ? `${title}: ${current.name}. ${current.hint}`
+        : 'Run the T3 Model Router installer again to update the router.';
+    };
+    return picker;
   }
-});
-launch.disabled = true;
-launch.title = 'Open T3 Model Router settings';
-launch.setAttribute('aria-label', launch.title);
-launch.className = 't3-router-launch';
-launch.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M10 2h4l.7 2.6 1.8 1 2.6-.7 2 3.5-1.9 1.9v3.4l1.9 1.9-2 3.5-2.6-.7-1.8 1L14 22h-4l-.7-2.6-1.8-1-2.6.7-2-3.5 1.9-1.9v-3.4L2.9 8.4l2-3.5 2.6.7 1.8-1Z"/><circle cx="12" cy="12" r="3.5"/></svg>';
 
-// Find the paperclip by its place, first in the footer of the message box. Its name
-// changes with what it can add, such as a folder or a secret, and is translated.
-function mountSwitch() {
-  const attach = [...document.querySelectorAll('[data-chat-composer-footer] > :first-child:not([data-chat-composer-actions]) > button')]
-    .find(el => !el.closest('[inert]') && el.getBoundingClientRect().width);
-  if (attach && attach.nextElementSibling !== chatTools) attach.after(chatTools);
+  const modelPicker = presetPicker(ICONS.model, 'Models', 'modelPreset', 'modelPresets');
+  const effortPicker = presetPicker(ICONS.effort, 'Effort', 'effortPreset', 'effortPresets');
+
+  const launch = node('button', '', root);
+  launch.type = 'button';
+  launch.disabled = true;
+  launch.title = 'Open T3 Model Router settings';
+  launch.setAttribute('aria-label', launch.title);
+  launch.className = 't3-router-launch';
+  launch.innerHTML = ICONS.settings;
+  launch.addEventListener('click', async () => {
+    launch.disabled = true;
+    try {
+      const response = await fetch(`http://127.0.0.1:${gateway.port}/panel`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${gateway.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'openApp', workspace: snapshot.workspace }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await response.json();
+      if (!data.opened) throw Error(data.error || 'Unable to open the router app');
+      launch.title = 'Open T3 Model Router settings';
+      launch.removeAttribute('data-error');
+    } catch (error) {
+      launch.title = error.message;
+      launch.dataset.error = 'true';
+    } finally {
+      launch.disabled = false;
+    }
+  });
+
+  const controls = [routerSwitch, accountPicker, modePicker, chooser, modelPicker, effortPicker];
+  let accountKey = '';
+
+  const bar = {
+    root,
+    setBusy(busy) {
+      for (const control of controls) control.disabled = busy;
+    },
+    render() {
+      const failed = lastError;
+      const value = failed ? undefined : snapshot?.mode?.autoRoute;
+      routerSwitch.disabled = typeof value !== 'boolean';
+      routerSwitch.setAttribute('aria-checked', String(value === true));
+      routerSwitch.dataset.error = failed ? 'true' : 'false';
+      const ai = snapshot?.mode?.aiRouting === true;
+      aiDot.hidden = Boolean(failed) || !ai;
+      routerSwitch.title = failed || (routerSwitch.disabled
+        ? 'Connecting to T3 Model Router'
+        : `Router ${value ? 'ON' : 'OFF'}${ai ? ' · AI' : ''}. Click to toggle automatic routing for all projects.`);
+      enhance.hidden = Boolean(failed) || snapshot?.mode?.manualEnhance !== true;
+
+      if (snapshot && !failed) {
+        launch.disabled = false;
+        modelPicker.show(snapshot.mode);
+        effortPicker.show(snapshot.mode);
+
+        // Populate account picker
+        const accounts = Array.isArray(snapshot.accounts?.accounts) ? snapshot.accounts.accounts : [];
+        const excluded = new Set(Array.isArray(snapshot.mode?.excludedAccounts) ? snapshot.mode.excludedAccounts : []);
+        const order = Array.isArray(snapshot.mode?.order) ? snapshot.mode.order : [];
+        const ordered = [
+          ...order.map(alias => accounts.find(a => a.alias === alias)).filter(Boolean),
+          ...accounts.filter(a => !order.includes(a.alias)),
+        ];
+        const nextKey = JSON.stringify(ordered.map(a => [a.alias, a.label, excluded.has(a.alias)]));
+        if (accountKey !== nextKey) {
+          accountPicker.replaceChildren(
+            new Option('AI', '__ai__'),
+            new Option('Custom', '__custom__'),
+            ...ordered.map(a => {
+              const name = (a.label || a.alias) + (excluded.has(a.alias) ? ' (off)' : '');
+              const opt = new Option(name, 'acct:' + a.alias);
+              opt.title = excluded.has(a.alias) ? `${a.label || a.alias} (excluded from routing)` : `Use ${a.label || a.alias} first`;
+              return opt;
+            }),
+          );
+          accountKey = nextKey;
+        }
+        const acctMode = snapshot.mode?.accountRouting;
+        if (acctMode === 'Ai') {
+          accountPicker.value = '__ai__';
+          accountWrap.title = accountPicker.title = 'Account: AI selects best account';
+        } else if (acctMode === 'Custom') {
+          accountPicker.value = '__custom__';
+          accountWrap.title = accountPicker.title = 'Account: Custom order per task class';
+        } else if (order[0]) {
+          accountPicker.value = 'acct:' + order[0];
+          const first = ordered.find(a => a.alias === order[0]);
+          accountWrap.title = accountPicker.title = `Primary account: ${first?.label || order[0]}`;
+        }
+        accountPicker.disabled = false;
+
+        const mode = snapshot.mode.routingMode;
+        modePicker.value = mode || 'Mission';
+        modeWrap.title = modePicker.title = `Mode: ${mode || 'Mission'} · ${MODES[mode] || ''}`;
+        modePicker.disabled = !MODES[mode];
+
+        const profiles = snapshot.profiles;
+        chooser.hidden = modePicker.value !== 'Mission';
+        if (profiles) {
+          const pKey = JSON.stringify(profiles.names);
+          if (chooser.dataset.names !== pKey) {
+            chooser.replaceChildren(...profiles.names.map(name => new Option(name, name)));
+            chooser.dataset.names = pKey;
+          }
+          chooser.value = profiles.active;
+          chooser.title = `${profiles.active} · Mission workflow`;
+          chooser.disabled = false;
+        }
+      } else if (failed) {
+        for (const control of controls) control.disabled = true;
+        for (const control of controls.slice(1)) control.title = failed;
+      }
+
+      // Update submission status scoped to this pane (side-chat or main thread)
+      const sidePane = root.closest('[data-side-chat-pane]');
+      const sideThread = sidePane?.getAttribute('data-side-chat-pane');
+      const path = location.pathname;
+      const thread = sideThread || path.split('/').at(-1);
+      const current = [...submissions.values()].findLast(({ detail, expires }) =>
+        expires > Date.now() && (
+          sideThread
+            ? (detail.thread === sideThread || encodeURIComponent(detail.thread) === sideThread)
+            : (detail.path === path || encodeURIComponent(detail.thread) === thread || detail.thread === thread)
+        ));
+      submissionStatus.hidden = !current;
+      if (current && submissionStatus.textContent !== current.detail.text) {
+        submissionStatus.textContent = current.detail.text;
+        submissionStatus.title = current.detail.text;
+      }
+      cancelCurrent = current?.detail.cancel;
+      cancelBtn.hidden = !cancelCurrent;
+    },
+  };
+
+  toolbars.add(bar);
+  bar.render();
+  return bar;
 }
 
+function renderAll() {
+  for (const bar of [...toolbars]) {
+    if (!bar.root.isConnected) {
+      toolbars.delete(bar);
+      continue;
+    }
+    bar.render();
+  }
+}
+
+window.addEventListener('t3-router-submission', ({ detail }) => {
+  const entry = { detail, expires: detail.cancel ? Infinity : Date.now() + 12000 };
+  submissions.set(detail.key, entry);
+  if (!detail.cancel) {
+    setTimeout(() => {
+      if (submissions.get(detail.key) === entry) submissions.delete(detail.key);
+      renderAll();
+    }, 12000);
+  }
+  renderAll();
+});
+
+// Mount a compact synchronized toolbar into EVERY visible composer footer (main chat + side chats).
+function mountSwitches() {
+  const anchors = [...document.querySelectorAll('[data-chat-composer-footer] > :first-child:not([data-chat-composer-actions]) > button')]
+    .filter(el => !el.closest('[inert]') && el.getBoundingClientRect().width > 0);
+  for (const attach of anchors) {
+    const existing = attach.parentElement?.querySelector(':scope > .t3-router-tools');
+    if (existing) {
+      if (attach.nextElementSibling !== existing) attach.after(existing);
+      continue;
+    }
+    const bar = makeToolbar();
+    attach.after(bar.root);
+  }
+  renderAll();
+}
 
 async function request(action = 'status', args = {}) {
   const write = action !== 'status';
   if (pending) {
-    // A status poll is running. Send the change as soon as it finishes.
     if (write) {
-      for (const control of controls) control.disabled = true;
-      queued = {action, args};
+      for (const bar of toolbars) bar.setBusy(true);
+      queued = { action, args };
     }
     return;
   }
   pending = true;
-  if (write) for (const control of controls) control.disabled = true;
-  let failed;
+  if (write) for (const bar of toolbars) bar.setBusy(true);
+  lastError = undefined;
   try {
     const response = await fetch(`http://127.0.0.1:${gateway.port}/panel`, {
       method: 'POST',
       headers: { authorization: `Bearer ${gateway.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ action, panelProject: '', workspace: snapshot?.workspace, revision: snapshot?.revision, ...args }),
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.timeout(10000),
     });
     const data = await response.json();
-    // Another window is using the bridge. Keep the last state until the next poll.
     if (response.status === 409 && !write) return;
     if (!response.ok) throw new Error(data.error);
     if (typeof data.mode?.autoRoute !== 'boolean') throw new Error('Router mode unavailable');
-    // A mode change returns only the mode. Other answers are complete.
-    snapshot = data.profiles ? data : {...snapshot, mode: data.mode};
-    launch.disabled = false;
+    snapshot = data.profiles ? data : { ...snapshot, mode: data.mode };
   } catch (error) {
-    failed = error.message || 'Router unavailable';
+    lastError = error.message || 'Router unavailable';
   } finally {
     pending = false;
   }
-  if (snapshot) displayProfiles(snapshot.profiles);
-  if (failed) {
-    for (const control of controls) control.disabled = true;
-    for (const control of controls.slice(1)) control.title = failed;
-  }
-  showMode(failed ? undefined : snapshot?.mode.autoRoute, failed);
+  renderAll();
   const next = queued;
   queued = undefined;
-  if (next && !failed) request(next.action, next.args);
+  if (next && !lastError) request(next.action, next.args);
 }
 
 function refresh() {
-  // Each poll starts the router CLI, so skip it while nobody can see the result.
   if (document.hidden) return;
-  mountSwitch();
-  if (routerSwitch.isConnected) request();
+  mountSwitches();
+  hideInternalThreads();
+  if ([...toolbars].some(b => b.root.isConnected)) request();
+}
+
+function hideInternalThreads() {
+  for (const link of document.querySelectorAll('a[href], button, [role="button"]')) {
+    const label = link.getAttribute('aria-label') || link.textContent.trim();
+    if (/^Router internal: (?:Prompt enhancer|Prompt planning)/.test(label)) {
+      link.style.display = 'none';
+    }
+  }
 }
 
 let frame;
 new MutationObserver(() => {
-  if (frame || routerSwitch.isConnected) return;
-  frame = requestAnimationFrame(() => { frame = 0; mountSwitch(); });
-}).observe(document.body, {childList: true, subtree: true});
+  if (frame) return;
+  frame = requestAnimationFrame(() => { frame = 0; mountSwitches(); hideInternalThreads(); });
+}).observe(document.body, { childList: true, characterData: true, subtree: true });
 setInterval(refresh, 3000);
 document.addEventListener('visibilitychange', refresh);
 refresh();

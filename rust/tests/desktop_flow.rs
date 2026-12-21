@@ -110,7 +110,7 @@ fn simulated_thread_receipts_and_fallback() {
                     json!({"mission":"Explain the workflow","routingMode":"Mission"}),
                 )
                 .unwrap();
-            revision = req["revision"].as_str().unwrap().to_string();
+            revision = req["revision"].as_str().unwrap().split_once('~').unwrap().1.to_string();
         }
         let cli = temp.path().join("mock.cmd");
         let mock = r#"@echo off
@@ -247,7 +247,7 @@ exit /b 2
         };
         assert_eq!(saved["Tasks"][0]["State"], state, "{mode}");
         if mode == "limit" {
-            let history = store::read(&temp.path().join("missions/history.local.json")).unwrap();
+            let history = st.result_history();
             assert_eq!(history[0]["next"], "backup_codex");
             assert_eq!(history[1]["outcome"], "done");
         }

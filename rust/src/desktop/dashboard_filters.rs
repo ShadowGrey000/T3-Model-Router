@@ -1,0 +1,466 @@
+use crate::{BTreeMap, BTreeSet, Ui, combo};
+use chrono::{DateTime, TimeDelta, Utc};
+use router::activity::{
+    DashboardFilters, DashboardMetric, DashboardPreferences, DashboardRequestState, DashboardSort,
+    DashboardSource, DashboardTimeRange, DashboardView, ObservedStatus, RequestId,
+};
+
+use super::dashboard_state::{AccountLabels, Entry, STATUSES, Summary, status_index, status_name};
+
+pub(super) const VIEWS: &[(DashboardView, &str)] = &[
+    (DashboardView::All, "All activity"),
+    (DashboardView::Project, "By project"),
+    (DashboardView::Chat, "By chat"),
+    (DashboardView::Latest, "Latest activity"),
+    (DashboardView::Focus, "Focus mode"),
+];
+
+const SORTS: &[(DashboardSort, &str)] = &[
+    (DashboardSort::Latest, "Latest activity"),
+    (DashboardSort::Oldest, "Oldest activity"),
+    (DashboardSort::Start, "Start time"),
+    (DashboardSort::Elapsed, "Elapsed time"),
+    (DashboardSort::Project, "Project name"),
+    (DashboardSort::Chat, "Chat name"),
+    (DashboardSort::Status, "Execution status"),
+    (DashboardSort::Progress, "Progress"),
+];
+
+const SOURCES: &[(DashboardSource, &str)] = &[
+    (DashboardSource::Live, "Live"),
+    (DashboardSource::History, "History"),
+    (DashboardSource::Both, "Both"),
+];
+
+const STATES: &[(DashboardRequestState, &str)] = &[
+    (DashboardRequestState::All, "All"),
+    (DashboardRequestState::Active, "Active"),
+    (DashboardRequestState::Completed, "Completed"),
+    (DashboardRequestState::Failed, "Failed"),
+];
+
+const TIMES: &[(DashboardTimeRange, &str)] = &[
+    (DashboardTimeRange::Any, "Any time"),
+    (DashboardTimeRange::Hour, "Last hour"),
+    (DashboardTimeRange::Day, "Last 24 hours"),
+    (DashboardTimeRange::Week, "Last 7 days"),
+    (DashboardTimeRange::Month, "Last 30 days"),
+];
+
+pub(super) fn pick<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    title: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) {
+    let text = options
+        .iter()
+        .find(|(option, _)| option == value)
+        .map_or("", |(_, label)| *label);
+    combo(title)
+        .selected_text(format!("{title} · {text}"))
+        .show_ui(ui, |ui| {
+            for &(option, label) in options {
+                ui.selectable_value(value, option, label);
+            }
+        });
+}
+
+type Options = BTreeMap<String, String>;
+
+fn option(label: &str, value: &str, values: &mut Options) {
+    if !value.is_empty() {
+        values.insert(value.to_owned(), label.to_owned());
+    }
+}
+
+fn select(ui: &mut Ui, title: &str, selected: &mut Option<String>, options: &Options) {
+    let label = selected.as_ref().and_then(|key| options.get(key)).map_or(
+        if selected.is_some() {
+            "Unavailable"
+        } else {
+            "Any"
+        },
+        String::as_str,
+    );
+    combo(title)
+        .selected_text(format!("{title} · {}", crate::now::preview(label, 30)))
+        .height(280.)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, None, "Any");
+            let mut list: Vec<_> = options.iter().collect();
+            list.sort_unstable_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0)));
+            for (key, name) in list {
+                if ui
+                    .selectable_label(selected.as_ref() == Some(key), name)
+                    .clicked()
+                {
+                    *selected = Some(key.clone());
+                }
+            }
+        });
+}
+
+pub(super) fn chat_picker(ui: &mut Ui, selected: &mut Option<String>, entries: &[Entry<'_>]) {
+    let mut choices = Options::new();
+    for entry in entries {
+        if let Some(key) = &entry.chat_key {
+            option(
+                &format!("{} · {}", entry.project, entry.chat),
+                key,
+                &mut choices,
+            );
+        }
+    }
+    select(ui, "Conversation", selected, &choices);
+}
+
+pub(super) fn source(ui: &mut Ui, value: &mut DashboardSource) -> bool {
+    let old = *value;
+    for &(source, name) in SOURCES {
+        ui.selectable_value(value, source, name);
+    }
+    old != *value
+}
+
+pub(super) fn sort(ui: &mut Ui, value: &mut DashboardSort) {
+    pick(ui, "Sort", value, SORTS);
+}
+
+pub(super) fn panel(
+    ui: &mut Ui,
+    preferences: &mut DashboardPreferences,
+    entries: &[Entry<'_>],
+    accounts: &AccountLabels,
+) {
+    let mut projects = Options::new();
+    let mut chats = Options::new();
+    let mut aliases = Options::new();
+    let mut providers = Options::new();
+    let mut models = Options::new();
+    let mut efforts = Options::new();
+    let mut routing = Options::new();
+    for entry in entries {
+        let workspace = &entry.record.scope.workspace;
+        let project_label = if workspace.is_empty() {
+            &entry.project
+        } else {
+            workspace
+        };
+        option(project_label, &entry.project_key, &mut projects);
+        if let Some(key) = &entry.chat_key {
+            option(
+                &format!("{} · {}", entry.project, entry.chat),
+                key,
+                &mut chats,
+            );
+        }
+        for route in entry.routes() {
+            let provider = accounts.provider(route);
+            option(accounts.name(route.account), route.account, &mut aliases);
+            option(provider, provider, &mut providers);
+            option(route.model, route.model, &mut models);
+            option(route.effort, route.effort, &mut efforts);
+        }
+        if let Some(mode) = &entry.record.routing_mode {
+            option(mode, mode, &mut routing);
+        }
+    }
+    let f = &mut preferences.filters;
+    ui.horizontal_wrapped(|ui| {
+        select(ui, "Project", &mut f.project, &projects);
+        select(ui, "Chat", &mut f.chat, &chats);
+        select(ui, "Account", &mut f.account, &aliases);
+        select(ui, "Provider", &mut f.provider, &providers);
+        select(ui, "Model", &mut f.model, &models);
+        select(ui, "Reasoning effort", &mut f.effort, &efforts);
+        select(ui, "Routing mode", &mut f.routing, &routing);
+        let statuses = &mut preferences.statuses;
+        let selected = match statuses.as_slice() {
+            [] => "Any".into(),
+            [status] => status_name(*status).into(),
+            _ => format!("{} selected", statuses.len()),
+        };
+        combo("Execution status")
+            .selected_text(format!("Execution status · {selected}"))
+            .height(280.)
+            .show_ui(ui, |ui| {
+                if ui.button("Clear statuses").clicked() {
+                    statuses.clear();
+                }
+                for &(status, label) in STATUSES {
+                    let mut enabled = statuses.contains(&status);
+                    if ui.checkbox(&mut enabled, label).changed() {
+                        if enabled {
+                            statuses.push(status);
+                        } else {
+                            statuses.retain(|v| *v != status);
+                        }
+                    }
+                }
+            });
+        pick(ui, "Request state", &mut f.request_state, STATES);
+        pick(ui, "Time range", &mut f.time_range, TIMES);
+    });
+}
+
+pub(super) fn reset(prefs: &mut DashboardPreferences) {
+    prefs.filters = DashboardFilters::default();
+    prefs.statuses.clear();
+    prefs.project_ids.clear();
+    prefs.thread_ids.clear();
+    prefs.chat_view = None;
+}
+
+pub(super) fn metric_bar(ui: &mut Ui, filter: &mut DashboardFilters, summary: &Summary<'_>) {
+    use DashboardMetric::*;
+    let metrics = [
+        (ActiveProjects, "Active projects", summary.projects.len()),
+        (ActiveChats, "Active chats", summary.chats.len()),
+        (
+            RunningRequests,
+            "Running requests",
+            summary.running_requests,
+        ),
+        (RunningTasks, "Running tasks", summary.running_tasks),
+        (QueuedTasks, "Queued tasks", summary.queued_tasks),
+        (
+            AwaitingConfirmation,
+            "Tasks awaiting confirmation",
+            summary.awaiting,
+        ),
+        (CompletedRequests, "Completed requests", summary.completed),
+        (FailedRequests, "Failed requests", summary.failed),
+        (ActiveAccounts, "Active accounts", summary.accounts.len()),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        for (metric, label, count) in metrics {
+            metric_button(ui, filter, metric, format!("{label} · {count}"));
+        }
+        let mut usage = super::dashboard_cards::usage_text(&summary.usage);
+        if summary.requests_without_attempts > 0 {
+            usage.push_str(&format!(
+                " · {} requests without usage records",
+                summary.requests_without_attempts
+            ));
+        }
+        metric_button(
+            ui,
+            filter,
+            TokenUsage,
+            format!("Current token usage · {usage}"),
+        );
+    });
+}
+
+fn metric_button(
+    ui: &mut Ui,
+    filter: &mut DashboardFilters,
+    metric: DashboardMetric,
+    label: String,
+) {
+    let active = filter.metric == Some(metric);
+    if ui.selectable_label(active, label).clicked() {
+        filter.metric = (!active).then_some(metric);
+        if !active {
+            filter.source = match metric {
+                DashboardMetric::CompletedRequests | DashboardMetric::FailedRequests => {
+                    DashboardSource::Both
+                }
+                _ => DashboardSource::Live,
+            };
+            filter.request_state = DashboardRequestState::All;
+        }
+    }
+}
+
+fn is_selected(wanted: &Option<String>, candidate: Option<&str>) -> bool {
+    wanted
+        .as_deref()
+        .is_none_or(|value| candidate == Some(value))
+}
+
+pub(super) fn visible(
+    entry: &Entry<'_>,
+    prefs: &DashboardPreferences,
+    query: &str,
+    now: DateTime<Utc>,
+    accounts: &AccountLabels,
+) -> bool {
+    let f = &prefs.filters;
+    let state = match f.request_state {
+        DashboardRequestState::All => true,
+        DashboardRequestState::Active => entry.live(),
+        DashboardRequestState::Completed => entry.status == ObservedStatus::Completed,
+        DashboardRequestState::Failed => entry.status == ObservedStatus::Failed,
+    };
+    let max_age = match f.time_range {
+        DashboardTimeRange::Any => None,
+        DashboardTimeRange::Hour => Some(TimeDelta::hours(1)),
+        DashboardTimeRange::Day => Some(TimeDelta::days(1)),
+        DashboardTimeRange::Week => Some(TimeDelta::days(7)),
+        DashboardTimeRange::Month => Some(TimeDelta::days(30)),
+    };
+    if !state
+        || max_age.is_some_and(|age| now - entry.last_activity > age)
+        || f.metric.is_some_and(|metric| !entry.metric(metric))
+        || !match f.source {
+            DashboardSource::Live => !entry.history,
+            DashboardSource::History => entry.history,
+            DashboardSource::Both => true,
+        }
+        || !is_selected(&f.project, Some(&entry.project_key))
+        || !is_selected(&f.chat, entry.chat_key.as_deref())
+        || !is_selected(&f.routing, entry.record.routing_mode.as_deref())
+        || (prefs.view == DashboardView::Chat
+            && (prefs.chat_view.is_none()
+                || !is_selected(&prefs.chat_view, entry.chat_key.as_deref())))
+        || (!prefs.statuses.is_empty() && !prefs.statuses.contains(&entry.status))
+        || (!prefs.project_ids.is_empty()
+            && entry
+                .record
+                .scope
+                .project_id
+                .as_ref()
+                .is_none_or(|id| !prefs.project_ids.contains(id)))
+        || (!prefs.thread_ids.is_empty()
+            && entry
+                .record
+                .scope
+                .thread_id
+                .as_ref()
+                .is_none_or(|id| !prefs.thread_ids.contains(id)))
+    {
+        return false;
+    }
+    if [&f.account, &f.provider, &f.model, &f.effort]
+        .iter()
+        .any(|field| field.is_some())
+        && !entry.routes().any(|route| {
+            is_selected(&f.account, Some(route.account))
+                && is_selected(&f.provider, Some(accounts.provider(route)))
+                && is_selected(&f.model, Some(route.model))
+                && is_selected(&f.effort, Some(route.effort))
+        })
+    {
+        return false;
+    }
+    let contains = |text: &str| text.to_lowercase().contains(query);
+    query.is_empty()
+        || contains(&entry.project)
+        || contains(&entry.record.scope.workspace)
+        || contains(&entry.chat)
+        || entry.record.prompt.as_deref().is_some_and(contains)
+        || entry
+            .record
+            .tasks
+            .iter()
+            .any(|task| task.description.as_deref().is_some_and(contains))
+        || entry.routes().any(|route| {
+            contains(route.account)
+                || contains(accounts.name(route.account))
+                || contains(route.model)
+        })
+}
+
+pub(super) fn order(
+    entries: &[Entry<'_>],
+    indexes: &mut [usize],
+    sort: DashboardSort,
+    pins: &[RequestId],
+    frozen: &BTreeMap<RequestId, usize>,
+) {
+    let pinned: BTreeSet<_> = pins.iter().collect();
+    indexes.sort_by(|&a, &b| {
+        let (a, b) = (&entries[a], &entries[b]);
+        let rank = |entry: &Entry<'_>| frozen.get(entry.id()).copied().unwrap_or(usize::MAX);
+        pinned
+            .contains(b.id())
+            .cmp(&pinned.contains(a.id()))
+            .then_with(|| rank(a).cmp(&rank(b)))
+            .then_with(|| match sort {
+                DashboardSort::Latest => b.last_activity.cmp(&a.last_activity),
+                DashboardSort::Oldest => a.last_activity.cmp(&b.last_activity),
+                DashboardSort::Start => b.record.started_at.cmp(&a.record.started_at),
+                DashboardSort::Elapsed => b.elapsed.cmp(&a.elapsed),
+                DashboardSort::Project => a.project.cmp(&b.project),
+                DashboardSort::Chat => a.chat.cmp(&b.chat),
+                DashboardSort::Status => status_index(a.status).cmp(&status_index(b.status)),
+                DashboardSort::Progress => b.progress().total_cmp(&a.progress()),
+            })
+            .then_with(|| a.id().cmp(b.id()))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui as eg;
+
+    #[test]
+    fn summary_buttons_toggle_the_metric_and_switch_to_the_relevant_source() {
+        use DashboardMetric::*;
+        for metric in [
+            ActiveProjects,
+            ActiveChats,
+            RunningRequests,
+            RunningTasks,
+            QueuedTasks,
+            AwaitingConfirmation,
+            CompletedRequests,
+            FailedRequests,
+            ActiveAccounts,
+            TokenUsage,
+        ] {
+            let ctx = eg::Context::default();
+            let mut filters = DashboardFilters {
+                source: DashboardSource::History,
+                request_state: DashboardRequestState::Active,
+                ..Default::default()
+            };
+            let click_at = eg::pos2(20., 15.);
+            let mut frame = |events| {
+                let _ = ctx.run(
+                    eg::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        eg::CentralPanel::default().show(ctx, |ui| {
+                            metric_button(ui, &mut filters, metric, "Summary metric".into());
+                        });
+                    },
+                );
+                (filters.metric, filters.source, filters.request_state)
+            };
+            frame(vec![]);
+            let click = || {
+                vec![
+                    eg::Event::PointerMoved(click_at),
+                    eg::Event::PointerButton {
+                        pos: click_at,
+                        button: eg::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: eg::Modifiers::NONE,
+                    },
+                    eg::Event::PointerButton {
+                        pos: click_at,
+                        button: eg::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: eg::Modifiers::NONE,
+                    },
+                ]
+            };
+            let source = if matches!(metric, CompletedRequests | FailedRequests) {
+                DashboardSource::Both
+            } else {
+                DashboardSource::Live
+            };
+            assert_eq!(
+                frame(click()),
+                (Some(metric), source, DashboardRequestState::All)
+            );
+            assert_eq!(frame(click()), (None, source, DashboardRequestState::All));
+        }
+    }
+}

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.6.0
+
+Made for T3 Code Nightly [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). On other builds the installer sets up everything except the extension.
+
+### New
+
+- **Routing before the model starts.** With Router on, a normal message in T3 Code is planned, approved and sent to the chosen account and model, and its steps run in the same chat. Before, the chat's model had to call the router first. With Router off, start a message with `/route` to route it once.
+- **Real time dashboard.** Follow requests from several projects and chats at once. Search, filter, sort and pin them, open the execution map of each one, and jump to its T3 Code chat.
+- **Enhance prompt button.** Turn on **Enhance manually**, press ✨ beside the paperclip and compare both versions before replacing your draft. Automatic improvement can ask first too. Choose the account, model and effort it uses.
+- **Account picker in T3 Code.** Choose the first account, AI or your custom order beside the message box. The controls are smaller and also appear in side chats.
+- **Exclude an account** from routing without removing it.
+- **Fallback at 1%** switches accounts before a limit is fully used. **Unlimited rotation loop** keeps checking until an account resets.
+
+### Changed
+
+- Requests are saved one file each, so several chats can be routed at the same time. Older history is still shown.
+- With **Save history** off, prompts and results are also removed from finished requests.
+- Router planning and prompt enhancer chats are hidden in the T3 Code sidebar.
+- Routing works from very deep install folders. Windows used to refuse paths over 260 characters.
+
+### Updating
+
+Run the installer again. If your T3 Code is older, update it first: choose **View → Restore Bundled Frontend**, update T3 Code, then run the installer.
+
 ## 1.5.0
 
 ### New

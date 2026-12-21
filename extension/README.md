@@ -1,10 +1,10 @@
 # T3 Code extension
 
-Shows what each T3 Code chat is running and puts the router's controls beside the message box.
+Routes regular desktop composer submissions and shows what each T3 Code chat is running.
 
 T3 Code has no plugin system for its interface, but it can load the interface from a folder through **View → Use Custom Frontend**. The extension builds that folder from your own T3 Code. The repository and the releases contain no T3 Code files.
 
-**Supported build:** [`0.1.18-nightly.20261220.6533`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261220.6533) (`5ee2fad260e5`). The patches name symbols of that build, so any other build is refused.
+**Supported build:** [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587) (`e6cb4d2b6582`). The patches name symbols of that build, so any other build is refused.
 
 ## What it adds
 
@@ -15,9 +15,20 @@ T3 Code has no plugin system for its interface, but it can load the interface fr
 | Top right of the chat | **Running now** shows the account, model and effort even with Thread Details closed. Click the compact card to expand it in narrow windows |
 | Right edge of the chat | Arrows move to the previous or next prompt. Point at the counter for a list, then pick a prompt or choose **Load earlier prompts** |
 | Model picker | The lowest remaining limit of each account |
-| Beside the paperclip | Router switch, routing mode, workflow (in Mission mode), model preset, effort preset and a button that opens the desktop app |
+| Beside the paperclip | Router switch, ✨ Enhance prompt (with **Enhance manually** on), first account, routing mode, workflow (in Mission mode), model preset, effort preset and a button that opens the desktop app |
+| Beside the message box | Plan approval, routing progress and a cancel button |
 
-The account, model and effort come from T3 Code's live run data, not from the saved plan. When work moves to a delegated task, they follow that task. With several tasks at once, the most recently started one is shown. Changes made with the controls apply to new requests in all projects.
+The account, model and effort come from T3 Code's live run data. When work moves to a different target, the indicators follow that run or delegated task. Changes made with the controls apply to new requests in all projects.
+
+## Automatic submissions
+
+Enable **Router** and send an ordinary message from a new draft or idle chat. When Router is off, `/route <request>` or a leading “Use t3-model-router” enables it for that message. The hook reads the saved setting on each eligible send. **ConfirmFirst** approves the plan and T3 still prompts for its own permissions.
+
+The router picks a target before submitting the original T3 command. The first turn retains the normal message, attachments, file mentions, project, branch, worktree setup and runtime modes. Auto and Mission can add ordered steps to that conversation. A confirmed provider usage failure can switch to another eligible account and continue in the same chat. Uncertain transport outcomes stop and retain the reservation. When the draft is still present, inspect the conversation before sending it again.
+
+The hook covers the regular desktop composer on the pinned build. T3 system messages, provider callbacks, CLI and mobile sends, side-chat and multi-model fan-out controls, queued edits, and approval answers use their existing T3 paths. A regular send into a busy chat can wait for the active turn to finish before it can route. The bundled frontend offers manual MCP routing.
+
+T3 builds this frontend from internal, version-specific assets. A T3 update or a stopped bridge can block sends from the custom frontend until you restart the bridge, install a compatible bundle or restore the bundled frontend. The router passes the original attachment references to T3's native send and permits provider changes when T3 reports that the conversation supports handoff. T3 controls attachment upload and the contents of history handoffs; earlier attachment bytes may be unavailable to a different provider. The target still has to pass T3's availability check.
 
 ## How it is built
 
@@ -31,6 +42,8 @@ The account, model and effort come from T3 Code's live run data, not from the sa
 
 `patches/prompt-rail.cjs` adds prompt navigation. `patches/working-target.cjs` finds the running account and model. `patches/sidebar-usage.cjs` draws the limit bars. Each patch must match its anchor exactly once, or the build stops and the bundle is removed.
 
+`patches/submission.cjs` connects the composer to `submission.mjs` and exposes narrow T3 projection and planning operations through the same environment command host as native sends.
+
 ## The bridge
 
 The page cannot start programs, so the controls call `bridge.cjs`, a small Node.js server that runs `RouterCli.exe`.
@@ -38,6 +51,7 @@ The page cannot start programs, so the controls call `bridge.cjs`, a small Node.
 - It listens on `127.0.0.1` only and accepts requests from T3 Code's own origin.
 - Every request needs a random token made for that install.
 - It accepts a fixed list of actions and values. No request text reaches a command line.
+- The submission endpoint uses the same credentials and origin rules as the panel. It forwards structured requests on stdin.
 - It stops answering when T3 Code's files change.
 
 The account, model and effort line works without the bridge.
@@ -64,3 +78,5 @@ In T3 Code choose **View → Restore Bundled Frontend**. Do this before you upda
 2. Change `supported` in `prepare.cjs`, then run `install.ps1`. An anchor that no longer matches is named in the error.
 3. Update that patch, and check the message box, Thread Details and the model picker in T3 Code.
 4. Run `node --test "tests/*.test.cjs"`.
+
+For the submission integration tests, build RouterCli and set `T3_ROUTER_TEST_CLI` to its absolute path before running Node's tests. The tests use a temporary bridge and settings, the real Rust router, and mocked native T3 projections.

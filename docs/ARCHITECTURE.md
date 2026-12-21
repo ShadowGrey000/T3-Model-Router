@@ -1,6 +1,52 @@
 # Architecture
 
-## One request, start to finish
+## Desktop submission
+
+The original automatic routing switch only saved a setting. A chat still had to discover the MCP server and call it after its first model run had started. The supported Windows desktop frontend now intercepts regular composer submissions before T3 dispatches a turn.
+
+```mermaid
+sequenceDiagram
+    participant Composer as T3 composer
+    participant Router as Loopback bridge and Rust router
+    participant T3 as Native T3 orchestration
+    Composer->>Router: Read latest switch and one-time override
+    alt Router off
+        Composer->>T3: Original native submission
+    else Routed
+        Composer->>Router: Plan with thread, workspace and available models
+        opt AI selection or improvement
+            Composer->>T3: Run separate Router planning turn
+            Composer->>Router: Validate the structured decision
+        end
+        opt ConfirmFirst
+            Composer->>Composer: Ask for confirmation
+        end
+        loop Planned step or confirmed fallback
+            Composer->>Router: Resolve target and reserve command
+            Composer->>T3: Dispatch in original thread with native context
+            T3-->>Composer: Exact message, run, assignment and status
+            Composer->>Router: Report observed run and terminal receipt
+        end
+    end
+```
+
+The bridge accepts a bounded authenticated stdin request to RouterCli. Text, attachment references and model choices never become shell arguments. Rust uses the shared planner, AI validator, dispatch ranking, quota and result handling. The frontend supplies a catalog of ready models from its actual T3 environment so the engine can exclude incompatible targets. T3 owns the upload and execution calls, workspace bootstrap, thread history, runtime modes and approval prompts. Native handoff carries context when switching providers and the current conversation supports it.
+
+The separate thinking turn runs in the current project with plan mode and approval required. It receives the request text and eligible choices. It does not get the original chat's attachment bytes or transcript. Rust validates the decision from the matched run whether T3 provides a structured result or the provider's JSON assistant reply. Local planning and Router off use no classification run. Planning runs in its own conversation, which the extension hides in the sidebar.
+
+Each desktop submission has an independent request ID and journal scoped by environment and thread. A chat may contain several router requests. The journal binds the request and its reserved message ID to the chosen route. Rust records issuance before the frontend calls T3. Native socket retries keep the same command ID. The frontend records an execution after it can match the message to a native run with the chosen provider and model. Reopening an unresolved request can reconcile a matching terminal run. Continuations require a new explicit send after recovery. A per-thread lock serializes phase transitions and prevents overlapping native sends in one chat. Settings and quota writes use the root lock.
+
+Planning turns, continuation steps and fallback attempts use native commands directly and skip the composer hook. When the provider runtime supplies `T3CODE_THREAD_ID`, the MCP server rejects a second plan from an active routed conversation or its planning thread. For runtimes without that variable, it checks the exact active prompt in the same workspace.
+
+## Real time activity
+
+The desktop dashboard builds All activity, By project, By chat, Latest activity and Focus mode from a shared snapshot. Project and chat groups use scoped identities, with the full workspace path as the project fallback. The live feed includes local-only requests when the router lacks trusted chat metadata. Cards, pins, expanded maps and selected details use the request ID.
+
+The background monitor loads snapshots from disk and polls T3 metadata for up to four known projects per batch. Observations must match the request's scope and the recorded attempt run ID. A matching T3 receipt can update an individual attempt. The router's result handling determines the request's terminal state. An aging observation can appear as Stale without changing the saved outcome. Dashboard startup completes interrupted terminal archive moves using the current history setting. Chat opening verifies the CLI's canonical thread link and falls back to the workspace and thread ID when the link is unavailable.
+
+Each v2 request keeps an execution map, stable task and attempt IDs, dependencies, fallback decisions, and an event stream. Event writes deduplicate by event ID and reject older sequence numbers or timestamps for the same target. Terminal records are sealed. Shared mutations acquire the appropriate scope and root locks before the request lock. Individual T3 observations use the request lock. Atomic replacement keeps readers from seeing partially written JSON.
+
+## Manual MCP routing
 
 ```mermaid
 sequenceDiagram
@@ -29,7 +75,7 @@ sequenceDiagram
     end
 ```
 
-The approval step is skipped when **Run without asking** is on. The router picks targets and tracks state. T3 Code starts the runs.
+The approval step is skipped when **Run without asking** is on. The router picks targets and tracks state. Manual workflows start runs through T3's delegation or CLI APIs. The desktop entry point uses native turns instead.
 
 ## How a target is chosen
 
@@ -67,9 +113,12 @@ rust/src/
   bin/RouterCli.rs     command line entry
   bin/Preview.rs       offline preview entry
   desktop/map.rs       the process map on the General page
-  desktop/now.rs       real-time request view
+  desktop/now.rs       Real time dashboard and per-request UI state
+  desktop/activity_sync.rs   background snapshot loading and T3 observation
+  desktop/dashboard_*.rs    cards, filters and display state
   desktop/assist.rs    prompt improvement controls
-  activity.rs          live request activity
+  activity.rs          versioned records and event types
+  activity/            activity storage, event reconciliation and router updates
   desktop/custom.rs    the Custom table on the Models page
   engine.rs            MCP operations as pure functions
   engine/
@@ -82,6 +131,7 @@ rust/src/
     flow.rs            plan preview for the process map
     thinking.rs        targets for separate thinking runs
   store.rs             file locks, atomic saves and history
+  submission.rs        desktop request reservations, execution receipts and recovery
   live.rs              T3 CLI calls and live runs
   providers.rs         accounts, models and limits from T3
   availability.rs      which accounts are at their limit, and until when
@@ -95,6 +145,7 @@ extension/
   install.ps1          builds a bundle, starts the bridge, selects the frontend
   prepare.cjs          copies T3 Code's interface out of its archive and applies the patches
   patches/             the changes to T3 Code's interface
+  submission.mjs       preflight, confirmation and native turn coordination
   composer.js          the controls beside the paperclip
   router.css           their styles
   bridge.cjs           local server between the controls and RouterCli
@@ -110,12 +161,17 @@ All of these are in the router folder and are ignored by git, except `routes.jso
 | --- | --- |
 | `bindings.local.json` | Accounts, order, presets, workflows and switches |
 | `routes.json` | Task rules, class defaults and planning options |
-| `mission.local.json` | The current request of the default project |
-| `missions/` | Current requests of other projects, the last 50 requests and the last 500 results |
-| `missions/live.local.json` | Latest activity for up to 12 projects, with up to 60 events each |
+| `missions/activity/v2/live/` | One JSON record per live request, with its plan and observed execution |
+| `missions/activity/v2/history/` | Terminal activity records eligible for history |
+| `missions/activity/v2/retired/` | Scrubbed terminal records that preserve request identity and routing counters |
+| `missions/activity/v2/scopes/` | Latest request pointers for workspace and chat scopes |
+| `missions/activity/v2/submissions/` | Per-chat folders of per-request journals, including closed receipt state, route metadata and prompt fingerprints |
+| `missions/activity/v2/preferences.json` | View, filters, search policy, layout and request IDs for pins, focus and expanded cards |
+| `mission.local.json`, `missions/chat-*.json` and other project plan files | Legacy plan inputs |
+| `missions/live.local.json`, `missions/requests.local.json`, `missions/history.local.json` and `missions/chat-*.submission` | Legacy activity, archives and submission inputs |
 | `availability.local.json` | Known limits and when they reset |
 
-Turning off history stops new archive entries and result logging. Each project keeps its current plan and latest activity. Requests made with saving off stay out of the archive after saving resumes. Deleting history clears the request and result archives and leaves current plans and live activity in place.
+Turning off history permanently excludes current and new requests from the archive and clears persisted dashboard search text. Excluded requests keep the plan needed for active execution. Terminal cleanup retires a scrubbed record and removes prompt text, task results, fallbacks and events. Re-enabling history applies to new requests. Deleting history removes router request and result archives and any eligible records awaiting an archive move. Live requests and submission journals have separate lifecycles. The dashboard reads older files for compatibility. T3 Code manages its own conversations.
 
 Saves go to a temporary file that replaces the original, so a crash cannot leave half a file. Settings changed elsewhere are detected before saving.
 

@@ -9,4 +9,5 @@ pub mod project;
 pub mod providers;
 pub mod setup;
 pub mod store;
+mod submission;
 pub mod tray;

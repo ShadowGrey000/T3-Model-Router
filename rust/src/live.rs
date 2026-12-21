@@ -1,5 +1,6 @@
 //! Live T3 transport. User prose only travels over stdin. Recheck the target before each send.
 use crate::{
+    activity::{self, ObservedStatus},
     engine,
     store::{Store, rows, s},
 };
@@ -35,6 +36,10 @@ pub fn command(st: &Store, args: &[&str], input: Option<&str>) -> Result<(i32, V
     command_in(&st.root, args, input)
 }
 pub(crate) fn command_in(root: &std::path::Path, args: &[&str], input: Option<&str>) -> Result<(i32,V)> {
+    let seconds = if input.is_some() { 3600 } else if args == ["usage","limits"] { 3 } else { 30 };
+    command_with_timeout(root, args, input, Duration::from_secs(seconds))
+}
+fn command_with_timeout(root: &std::path::Path, args: &[&str], input: Option<&str>, timeout: Duration) -> Result<(i32,V)> {
     ensure!(
         args.iter().all(|v| !v.is_empty()
             && v.len() <= 220
@@ -72,7 +77,7 @@ pub(crate) fn command_in(root: &std::path::Path, args: &[&str], input: Option<&s
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if start.elapsed() > Duration::from_secs(if input.is_some() { 3600 } else if args == ["usage","limits"] { 3 } else { 30 }) {
+        if start.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
             bail!("T3 timed out. Inspect the thread before retrying.")
@@ -152,18 +157,20 @@ fn inspect(st: &Store, b: &V, id: &str) -> Result<V> {
     Ok(show)
 }
 pub fn attach(st: &Store, id: &str) -> Result<V> {
-    let _guard = st.acquire()?;
     let mut m = st.mission()?;
     ensure!(m.is_object(), "Plan a mission first");
+    let before = m.clone();
     let (b, _) = st.config()?;
     let t = inspect(st, &b, id)?;
+    let metadata = observation(&t["thread"]).context("Missing T3 chat identity")?;
     m["ThreadId"] = json!(id);
     m["LastRun"] = t["thread"]["latestRunId"].as_str().unwrap_or("").into();
     m["PlanningSender"] = json!({
         "providerInstanceId":t["thread"]["providerInstanceId"],
         "model":t["thread"]["model"]
     });
-    st.save(&m)?;
+    m.as_object_mut().unwrap().remove("NativeReservation");
+    st.save_attachment(&before, m, &metadata)?;
     Ok(json!({"attached":id}))
 }
 /// The options T3 uses for reasoning effort, by provider.
@@ -247,6 +254,137 @@ pub struct Watch {
     /// The chat that works on the current task, with its latest message.
     pub worker: V,
 }
+/// Metadata returned by a read-only T3 observation. No conversation messages
+/// are requested for dashboard polling.
+#[derive(Clone, Debug)]
+pub struct ThreadObservation {
+    pub environment_id: Option<String>,
+    pub project_id: String,
+    pub thread_id: String,
+    pub parent_thread_id: Option<String>,
+    pub delegated: bool,
+    pub title: Option<String>,
+    pub status: ObservedStatus,
+    pub active_run_id: Option<String>,
+    pub latest_run_id: Option<String>,
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub link: Option<String>,
+}
+
+fn text_field(v: &V) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn observation(row: &V) -> Option<ThreadObservation> {
+    use ObservedStatus::*;
+    let thread_id = text_field(&row["threadId"])?;
+    let project_id = text_field(&row["projectId"])?;
+    let link = text_field(&row["link"]).filter(|link| link_environment(link, &thread_id).is_some());
+    let environment_id = text_field(&row["environmentId"]).or_else(|| {
+        link.as_deref().and_then(|link| link_environment(link, &thread_id)).map(str::to_owned)
+    });
+    let status = match s(&row["status"]) {
+        "queued" | "preparing" | "starting" => Queued,
+        "running" => Executing,
+        "waiting" if row["waitingForInput"] == true || !rows(&row["pendingQuestionRequestIds"]).is_empty() => WaitingForUserInput,
+        "waiting" if row["blockedOnThreadWait"] == true || !rows(&row["pendingBackgroundTasks"]).is_empty() => Delegating,
+        "completed" => Completed,
+        "failed" => Failed,
+        "cancelled" | "interrupted" | "rolled_back" => Canceled,
+        _ => Unknown,
+    };
+    let latest_run_id = text_field(&row["latestRunId"]);
+    // The list projection can omit activeRunId. Its latest run is usable
+    // while the same row explicitly reports a running or waiting thread.
+    let active_run_id = text_field(&row["activeRunId"]).or_else(|| {
+        (row.get("activeRunId").is_none() && matches!(s(&row["status"]), "running" | "waiting"))
+            .then(|| latest_run_id.clone()).flatten()
+    });
+    Some(ThreadObservation {
+        environment_id, project_id, thread_id,
+        parent_thread_id: text_field(&row["parentThreadId"]),
+        delegated: row["relationshipToParent"] == "subagent" || row["delegatedFrom"].is_object(),
+        title: text_field(&row["title"]),
+        status, active_run_id, latest_run_id,
+        updated_at: s(&row["updatedAt"]).parse().ok(),
+        link,
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ObservationBatch {
+    pub threads: Vec<ThreadObservation>,
+    pub unavailable_projects: Vec<String>,
+    pub next_project: usize,
+}
+
+/// Poll at most four distinct projects, concurrently. Pass the returned cursor
+/// to the next poll. Missing records are never interpreted as finished runs.
+pub fn observe_projects(st: &Store, projects: &[String], cursor: usize) -> ObservationBatch {
+    let mut projects: Vec<_> = projects.iter().filter(|p| !p.is_empty() && !p.starts_with('-')).collect();
+    projects.sort_unstable();
+    projects.dedup();
+    if projects.is_empty() {
+        return ObservationBatch::default();
+    }
+    let count = projects.len().min(4);
+    let start = cursor % projects.len();
+    let mut batch = ObservationBatch { next_project: (start + count) % projects.len(), ..ObservationBatch::default() };
+    thread::scope(|scope| {
+        let jobs: Vec<_> = (0..count).map(|offset| {
+            let project = projects[(start + offset) % projects.len()];
+            let query = scope.spawn(move || {
+                command_with_timeout(&st.root, &["thread", "list", "--project", project, "--json"], None, Duration::from_secs(3))
+            });
+            (project, query)
+        }).collect();
+        for (project, job) in jobs {
+            match job.join() {
+                Ok(Ok((0, value))) if value.is_array() => batch.threads.extend(rows(&value).iter().filter_map(observation)),
+                _ => batch.unavailable_projects.push(project.clone()),
+            }
+        }
+    });
+    batch
+}
+
+fn link_environment<'a>(link: &'a str, thread: &str) -> Option<&'a str> {
+    let (environment, id) = link.strip_prefix("https://app.t3.codes/threads/")?.split_once('/')?;
+    (id == thread && activity::valid_external_id(id) && activity::valid_external_id(environment)).then_some(environment)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChatOpenTarget {
+    /// Canonical URL published in the T3 CLI projection.
+    ThreadLink(String),
+    /// The installed CLI can open only the project. Expose the thread ID for manual navigation.
+    ProjectFallback { workspace: String, thread_id: String },
+}
+
+pub fn chat_open_target(scope: &activity::Scope, thread: Option<&ThreadObservation>) -> Result<ChatOpenTarget> {
+    let id = scope.thread_id.as_deref().filter(|id| activity::valid_external_id(id)).context("No verified T3 chat ID")?;
+    if let Some(t) = thread.filter(|t| t.thread_id == id)
+        && scope.project_id.as_ref().is_none_or(|project| &t.project_id == project)
+        && let Some(link) = &t.link
+        && let Some(environment) = link_environment(link, id)
+        && scope.environment_id.as_deref().is_none_or(|known| known == environment)
+    {
+        return Ok(ChatOpenTarget::ThreadLink(link.clone()));
+    }
+    Ok(ChatOpenTarget::ProjectFallback { workspace: scope.workspace.clone(), thread_id: id.into() })
+}
+
+/// Resolve the exact chat the installed CLI reports. The fallback describes
+/// manual navigation when this environment cannot resolve the thread.
+pub fn resolve_chat_open(st: &Store, scope: &activity::Scope) -> Result<ChatOpenTarget> {
+    let id = scope.thread_id.as_deref().filter(|id| activity::valid_external_id(id)).context("No verified T3 chat ID")?;
+    let metadata = match command_with_timeout(&st.root, &["thread", "show", id, "--messages", "0", "--json"], None, Duration::from_secs(3)) {
+        Ok((0, value)) => observation(&value["thread"]),
+        _ => None,
+    };
+    chat_open_target(scope, metadata.as_ref())
+}
+
 /// `target` is where the router sent the current task and when, if one runs.
 pub fn watch(st: &Store, project: &str, target: &V) -> Result<Watch> {
     let list = query(st, &["thread", "list", "--project", project, "--json"])?;
@@ -256,27 +394,19 @@ pub fn watch(st: &Store, project: &str, target: &V) -> Result<Watch> {
         .cloned()
         .collect();
     running.sort_by(|a, b| s(&b["updatedAt"]).cmp(s(&a["updatedAt"])));
-    let time = |v: &V| chrono::DateTime::parse_from_rfc3339(s(v)).ok();
-    // A task runs in a chat of its own, started after the router named its target.
-    let since = time(&target["since"]).map(|t| t - chrono::TimeDelta::seconds(5));
-    let own = running.iter().find(|t| {
-        !t["parentThreadId"].is_null()
-            && t["providerInstanceId"] == target["target"]["providerInstanceId"]
-            && t["model"] == target["target"]["model"]
-            && time(&t["updatedAt"]) >= since
-    });
-    let id = match own {
-        Some(t) => s(&t["threadId"]).to_owned(),
-        // The app's own runner sends every task to the attached chat.
-        None => running
-            .iter()
-            .find(|t| t["threadId"] == target["thread"])
-            .map_or(String::new(), |t| s(&t["threadId"]).to_owned()),
-    };
+    let id = running.iter().find(|t| {
+        target["thread"].is_string() && t["threadId"] == target["thread"]
+            && (!target["id"].is_string() || observation(t).and_then(|row| row.active_run_id).as_deref() == target["id"].as_str())
+    }).map_or("", |t| s(&t["threadId"]));
     let worker = if id.is_empty() || id.starts_with('-') {
         V::Null
     } else {
-        query(st, &["thread", "show", &id, "--messages", "1", "--json"])?
+        let show = query(st, &["thread", "show", id, "--messages", "1", "--json"])?;
+        if target["id"].is_string() && show["thread"]["latestRunId"] != target["id"] {
+            V::Null
+        } else {
+            show
+        }
     };
     Ok(Watch { running, worker })
 }
@@ -296,7 +426,7 @@ pub fn improve(st: &Store, project: &str, text: &str, instruction: &str, chat: O
     );
     let project = project.trim().trim_matches('"');
     ensure!(!project.is_empty() && !project.starts_with('-'), "Enter a T3 project folder or ID.");
-    let thinking = st.call("router_thinking", json!({"purpose":"tool"}))?;
+    let thinking = st.call("router_thinking", json!({"purpose":"enhance"}))?;
     let candidates = rows(&thinking["candidates"]);
     let first = candidates
         .iter()
@@ -314,7 +444,7 @@ pub fn improve(st: &Store, project: &str, text: &str, instruction: &str, chat: O
         // A failed send can still have reached T3. Never send it a second time.
         Some((_, id)) => run(&["thread", "send", id, "-", "--wait", "--json"])?,
         None => {
-            let mut args = vec!["thread", "start", project, "-", "--title", "Prompt enhancer",
+            let mut args = vec!["thread", "start", project, "-", "--title", "Router internal: Prompt enhancer",
                 "--provider", s(&target["providerInstanceId"]), "--model", s(&target["model"])];
             let option = target["options"].as_object().and_then(|o| o.iter().next())
                 .map(|(id, value)| format!("{id}={}", s(value)));
@@ -346,11 +476,10 @@ pub fn recover_chat(st:&Store, request:&V)->Result<V> {
     let run=s(&request["run"]);
     let (id,ordinal)=run.strip_prefix("run:thread:").and_then(|v|v.split_once(":ordinal:")).context("Invalid run")?;
     ensure!(id.len()==36 && id.bytes().all(|c|c.is_ascii_hexdigit()||c==b'-') && ordinal.parse::<u64>().is_ok(),"Invalid thread");
-    let _guard=st.acquire()?;
     let (mut b,_)=st.config()?;
     ensure!(b["AutoRoute"]==true && b["Fallback"]=="Automatic" && b["AutoExecute"]=="Automatic","Automatic recovery is off");
     let marker=st.root.join("chat-recovery.local.json");
-    let mut seen=if marker.exists(){crate::store::read(&marker)?}else{json!({})};
+    let seen=if marker.exists(){crate::store::read(&marker)?}else{json!({})};
     ensure!(seen[id]!=run,"Already handled");
     let show=query(st,&["thread","show",id,"--messages","0","--json"])?;
     let t=&show["thread"];
@@ -360,10 +489,9 @@ pub fn recover_chat(st:&Store, request:&V)->Result<V> {
     ensure!(eligible(t,&b) && t["pendingRequestCount"]==0 && t["archived"]==false,"Thread not idle");
     let current=rows(&b["Accounts"]).iter().find(|a|a["Instance"]==t["providerInstanceId"]).context("Unknown source")?;
     ensure!(rows(&b["AccountOrder"]).contains(&current["Alias"]),"Source not in priority");
-    let choices=st.locked("router_thinking",json!({"sender":{"providerInstanceId":t["providerInstanceId"],"model":t["model"]}}),None)?;
+    let choices=st.call("router_thinking",json!({"sender":{"providerInstanceId":t["providerInstanceId"],"model":t["model"]}}))?;
     let error=show["error"].as_str().unwrap_or(s(&show["error"]["message"]));
     ensure!(rows(&choices["quotaLimited"]).contains(&current["Alias"]) || engine::usage_limit(error) || request["resetAt"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).is_some_and(|v|v>chrono::Utc::now()),"Quota not confirmed");
-    crate::availability::chat_limit(&st.root,&b,s(&current["Alias"]),&request["resetAt"])?;
     let enabled=crate::providers::discover()?;
     let candidate=rows(&choices["candidates"]).iter().find(|c|{
         let dest=&c["delegateTarget"]["providerInstanceId"];
@@ -380,8 +508,14 @@ pub fn recover_chat(st:&Store, request:&V)->Result<V> {
             }
         }
     }
-    seen[id]=json!(run);
-    crate::store::atomic(&marker,&seen)?;
+    {
+        let _root = st.global_lock()?;
+        let mut seen = if marker.exists() { crate::store::read(&marker)? } else { json!({}) };
+        ensure!(seen[id] != run, "Already handled");
+        crate::availability::chat_limit(&st.root,&b,s(&current["Alias"]),&request["resetAt"])?;
+        seen[id]=json!(run);
+        crate::store::atomic(&marker,&seen)?;
+    }
     prepare(st,&b,id,&target,&show)?;
     let (code,_)=command(st,&["thread","send",id,"-","--json"],Some("Continue the interrupted task after the account usage limit. Check existing work and any running operations first. Preserve the user's instructions and do not repeat completed actions."))?;
     ensure!(code==0,"Check the thread before retrying");
@@ -493,7 +627,7 @@ fn suggest(
     let mut prior = inspect(st, b, id)?;
     let sender = json!({"providerInstanceId":prior["thread"]["providerInstanceId"],
         "model":prior["thread"]["model"]});
-    let thinking = st.locked("router_thinking", json!({"sender":sender}), None)?;
+    let thinking = st.call("router_thinking", json!({"sender":sender}))?;
     let mut blocked: Vec<String> = serde_json::from_value(thinking["quotaLimited"].clone())?;
     if m["QuotaLimited"].is_array() {
         let manual: Vec<_> = rows(&m["Limited"]).iter().filter(|a| !rows(&m["QuotaLimited"]).contains(a)).cloned().collect();
@@ -540,7 +674,9 @@ fn suggest(
         let mut args = json!({"workspace":st.key,"mission":request,
             "routingMode":m["RoutingMode"].as_str().unwrap_or("Mission"),"aiRouting":true});
         let (message, schema) = if ai {
-            let req = engine::call_available("router_plan", &args, b, r, &mut m.clone(),None,Some(&blocked))?;
+            let mut input_state = m.clone();
+            input_state.as_object_mut().context("Missing planning state")?.remove("NativeReservation");
+            let req = engine::call_available("router_plan", &args, b, r, &mut input_state,None,Some(&blocked))?;
             ensure!(
                 req["action"] == "choose_routes",
                 "AI routing request unavailable"
@@ -593,6 +729,7 @@ fn suggest(
                 // Keep the receipt even if the AI output is rejected. Recheck
                 // the decision against the exact pre-send workspace snapshot.
                 st.save(m)?;
+                let reservation = previous.as_object_mut().context("Missing planning state")?.remove("NativeReservation");
                 args["aiDecision"] = result["output"].clone();
                 ensure!(args["aiDecision"].is_object(), "Missing AI decision.");
                 let view = engine::call_available(
@@ -611,6 +748,9 @@ fn suggest(
                 previous["LastRun"] = m["LastRun"].clone();
                 previous["PlanningSender"] = sender.clone();
                 previous["PlannedAt"] = m["PlannedAt"].clone();
+                if let Some(reservation) = reservation {
+                    previous["NativeReservation"] = reservation;
+                }
                 if m["NoHistory"] == true || !crate::store::keeps_history(b) {
                     previous["NoHistory"] = json!(true);
                 }
@@ -663,7 +803,8 @@ pub fn run(
     mut ask: impl FnMut(&str) -> bool,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<V> {
-    let _guard = st.acquire()?;
+    let pinned = st.pin_request()?;
+    let st = &pinned;
     let (mut b, r) = st.config()?;
     let plan = action == "suggest-plan";
     let mut m = st.mission()?;
@@ -684,7 +825,22 @@ pub fn run(
                     && m["AiRouting"] != true),
             "Enable Chat AI to reroute this request."
         );
-        return suggest(st, &mut b, &r, &mut m, &id, &mut progress, stop);
+        ensure!(m["NativeReservation"].is_null(), "Review the pending T3 turn before planning again");
+        let previous = m.clone();
+        m["NativeReservation"] = json!(format!("plan-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        let prior = inspect(st, &b, &id)?;
+        let thread = observation(&prior["thread"]).context("Missing T3 chat identity")?;
+        st.reserve_native(&previous, &m, &thread)?;
+        st.record_activity("submission_thinking", V::Null, activity::EventSource::Router)?;
+        let result = suggest(st, &mut b, &r, &mut m, &id, &mut progress, stop);
+        if result.is_ok() {
+            let saved = st.mission()?;
+            let mut next = saved.clone();
+            next.as_object_mut().context("Plan disappeared")?.remove("NativeReservation");
+            st.replace_mission(&saved, &next)?;
+            st.record_activity("submission_approved", V::Null, activity::EventSource::Router)?;
+        }
+        return result;
     }
     let mut tried = std::collections::HashSet::new();
     loop {
@@ -692,7 +848,7 @@ pub fn run(
             !stop.load(std::sync::atomic::Ordering::Relaxed),
             "Stopped between tasks"
         );
-        let d = st.locked("router_next_dispatch", json!({}), None)?;
+        let d = st.call("router_next_dispatch", json!({}))?;
         m = st.mission()?;
         let mut state = m.clone();
         if d["finished"] == true {
@@ -710,24 +866,34 @@ pub fn run(
             s(&target["model"])
         ));
         let prior = inspect(st, &b, &id)?;
+        let thread = observation(&prior["thread"]).context("Missing T3 chat identity")?;
         ensure!(
             s(&m["LastRun"]).is_empty() || prior["thread"]["latestRunId"] == m["LastRun"],
             "Thread advanced. Review and reattach before continuing."
         );
-        prepare(st, &b, &id, target, &prior)?;
         ensure!(
             !stop.load(std::sync::atomic::Ordering::Relaxed),
             "Stopped before sending"
         );
+        let reservation = format!("send-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
         {
             let task = &mut m["Tasks"][step - 1];
             task["Attempted"] = json!(true);
             task["State"] = json!("Review");
             task["Receipt"] = json!(format!("{account} / awaiting T3 receipt"));
-            st.save(&m)?;
+            m["NativeReservation"] = json!(reservation);
+            st.reserve_native(&state, &m, &thread)?;
+        }
+        if let Err(error) = prepare(st, &b, &id, target, &prior) {
+            st.replace_mission(&m, &state)?;
+            return Err(error);
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            st.replace_mission(&m, &state)?;
+            bail!("Stopped before sending");
         }
         let raw = d["routingMode"] == "Prompt";
-        let v = send(
+        let receipt = send(
             st,
             &b,
             &id,
@@ -735,13 +901,22 @@ pub fn run(
             &prior,
             s(&d["prompt"]),
             (!raw).then_some("schemas/handoff.json"),
-        )?;
+        );
+        let v = match receipt {
+            Ok(value) => value,
+            Err(error) => {
+                st.record_activity("submission_review", V::Null, activity::EventSource::Router)?;
+                return Err(error);
+            }
+        };
+        let mut observed = d.clone();
+        observed["runId"] = v["runId"].clone();
+        st.record_activity("router_next_dispatch", observed, activity::EventSource::Router)?;
         let failed = v["status"] == "failed";
-        m["LastRun"] = v["runId"].clone();
         let mut result =
-            json!({"workspace":st.key,"step":step,"account":account,"runId":v["runId"]});
+            json!({"workspace":st.key,"step":step,"account":account,"runId":v["runId"],"nativeReservation":reservation});
         if failed {
-            result["outcome"] = json!("limit");
+            result["outcome"] = json!(if engine::usage_limit(s(&v["error"])) { "limit" } else { "error" });
             result["handoff"] = v["error"].clone();
         } else if raw {
             result["outcome"] = json!("done");
@@ -761,6 +936,8 @@ pub fn run(
         }
         let mut response = {
             // The on-disk task stays in Review until the receipt is validated.
+            let _scope = st.acquire()?;
+            ensure!(st.mission()? == m, "Request changed before recording the T3 receipt");
             state["LastRun"] = v["runId"].clone();
             st.locked("router_record_result", result, Some(state))?
         };
@@ -816,4 +993,26 @@ fn measured_usage_only_comes_from_run_metadata() {
         reported_tokens(&json!({"output":{"tokensUsed":1234},"tokensUsed":0})),
         None
     );
+}
+
+#[test]
+fn t3_chat_open_targets_use_verified_links_and_retain_a_manual_fallback() {
+    let scope = activity::Scope {
+        environment_id: Some("environment".into()),
+        project_id: Some("project".into()),
+        thread_id: Some("chat".into()),
+        workspace: "workspace".into(),
+        identity_source: activity::IdentitySource::TrustedT3,
+    };
+    let metadata = observation(&json!({
+        "threadId":"chat","projectId":"project","status":"waiting","waitingForInput":true,
+        "latestRunId":"run-1","link":"https://app.t3.codes/threads/environment/chat",
+    })).unwrap();
+    assert_eq!(metadata.active_run_id.as_deref(), Some("run-1"));
+    assert_eq!(metadata.status, ObservedStatus::WaitingForUserInput);
+    assert!(!metadata.delegated);
+    assert_eq!(chat_open_target(&scope, Some(&metadata)).unwrap(), ChatOpenTarget::ThreadLink(metadata.link.clone().unwrap()));
+    let wrong = activity::Scope { environment_id: Some("another-environment".into()), ..scope };
+    assert_eq!(chat_open_target(&wrong, Some(&metadata)).unwrap(),
+        ChatOpenTarget::ProjectFallback { workspace:"workspace".into(), thread_id:"chat".into() });
 }

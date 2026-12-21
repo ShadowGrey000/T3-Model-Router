@@ -2,6 +2,8 @@
 
 You need 64-bit Windows. Administrator access is not required.
 
+The extension needs **T3 Code Nightly [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** and Node.js. On another T3 Code build the installer says which version it found, skips the extension and sets up the rest.
+
 ## One command
 
 Close T3 Code, then run this in PowerShell:
@@ -29,20 +31,26 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | --- | --- |
 | `-SkipExtension` | Install the app and MCP server only |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.5.0` | Install a specific release |
+| `-Version v1.6.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
 
 ## After installing
 
-1. Open T3 Code and start a new chat.
-2. Turn on the **Router** switch beside the paperclip. Without the extension, open **T3 Model Router** from the Start menu and turn on **Automatic routing** in **General**.
-3. Send a coding request. The chat shows the plan and waits for your approval.
+1. Open T3 Code with the installed custom frontend. Open an existing idle chat or start a draft.
+2. Turn on **Router** beside the paperclip.
+3. Send a regular request. Confirm the plan if **Run without asking** is off. Check **Running now** in the chat and **General → Real time** in T3 Model Router.
 
-Chats started before the install do not see the MCP server. If a chat does not call the router by itself, ask it to “use the model router”, or add the [optional rule](AGENT_RULE.md).
+With Router off, start the message with `/route` or “Use t3-model-router” for a one-time route. The bundled frontend and clients that send outside the desktop composer can still [invoke MCP manually](AGENT_RULE.md).
+
+### Activate a source build
+
+From the checkout, build with `cargo build --locked --release --bins --manifest-path rust/Cargo.toml`. Close T3 Code before installing an update with the packaged installer. To try the frontend from source, run `extension\install.ps1` with `-Root` pointing to the router settings folder and `-Cli` pointing to the freshly built `RouterCli.exe`. Select the printed directory under **View → Use Custom Frontend**. This command installs and starts the bridge. For the updated desktop activity view and MCP recursion guard, use a package containing the matching `Router.exe` and `RouterMcp.exe`.
 
 ## Update
+
+To update T3 Code too, choose **View → Restore Bundled Frontend** in it first, update it, and close it.
 
 Run the same command again, or `Install-T3-Model-Router.cmd` in the install folder. It keeps your settings, routing rules and history, and replaces the programs and the extension.
 
@@ -80,6 +88,8 @@ T3 chats need no further setup. The live controls in **History**, and `RouterCli
 | “Extension skipped” with a T3 Code version | The extension supports another T3 Code build. Everything else works. Check for a newer router release |
 | “The download does not match its checksum” | Run the command again |
 | T3 Code looks wrong after it updated | Choose **View → Restore Bundled Frontend** in T3 Code, then run the installer again |
-| **Router !** beside the paperclip | Hover over it for the reason. The bridge may be stopped. Sign out and in, or run the installer again |
-| The chat does not use the router | Check that `t3-model-router` is enabled in T3 Code's MCP settings, then start a new chat |
+| Red router icon beside the paperclip | Hover over it for the reason. The bridge may be stopped. Sign out and in, or run the installer again |
+| There is no Router switch | Select the custom frontend. Its submission hook is available on the supported T3 build |
+| A send stops with a routing error | The draft is kept when T3 has not accepted it. Check the bridge, settings and target, then send again |
+| An earlier routed request is unresolved | Open the T3 conversation and inspect the earlier turn. A later send can recover a matching terminal receipt or offer to clear the reservation. Clearing sends nothing |
 | An account shows “Limit reached” after it reset | **Usage → Refresh usage** |

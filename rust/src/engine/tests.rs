@@ -1772,6 +1772,23 @@ fn an_improved_prompt_replaces_the_text_but_keeps_the_original() {
 }
 
 #[test]
+fn manual_enhancement_keeps_presets_without_rewriting_sends() {
+    let mut h = Harness::new();
+    h.bindings["Enhance"] = json!({
+        "On":false,"Manual":true,"Styles":["Checks"],"Notes":"Mention the files",
+        "Account":"personal","Model":"gpt-6.3-astra","Effort":"high"
+    });
+    let mode = h.call("router_mode", json!({})).unwrap();
+    assert_eq!(mode["manualEnhance"], true);
+    assert_eq!(mode["improvePrompts"], false);
+    assert!(h.plan("Fix login")["tasks"].is_array());
+    let instruction = super::enhance_instruction(&h.bindings);
+    assert!(instruction.contains("how to check") && instruction.contains("Mention the files"));
+    h.call("router_mode", json!({"improvePrompts":true})).unwrap();
+    assert_eq!(h.bindings["Enhance"]["Manual"], false);
+}
+
+#[test]
 fn the_ai_picks_only_models_left_on_and_hears_the_users_preference() {
     let mut h = Harness::new();
     h.call("router_mode", json!({"accountRouting":"Ai","modelPreset":"Auto","effortPreset":"Auto","routingMode":"Prompt"})).unwrap();

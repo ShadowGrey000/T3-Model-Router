@@ -19,10 +19,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../desktop/activity_sync.rs"]
+mod activity_sync;
 #[path = "../desktop/assist.rs"]
 mod assist;
 #[path = "../desktop/custom.rs"]
 mod custom;
+#[path = "../desktop/dashboard_cards.rs"]
+mod dashboard_cards;
+#[path = "../desktop/dashboard_filters.rs"]
+mod dashboard_filters;
+#[path = "../desktop/dashboard_state.rs"]
+mod dashboard_state;
 #[path = "../desktop/map.rs"]
 mod map;
 #[path = "../desktop/now.rs"]
@@ -597,7 +605,6 @@ enum Msg {
     Done(Result<V>),
     Threads(Result<Vec<V>>),
     Improved(Result<V>),
-    Watch(Result<live::Watch>),
     Usage(Result<BTreeMap<String, Usage>>),
     Ask(String, mpsc::Sender<bool>),
 }
@@ -668,6 +675,7 @@ impl App {
         }
         let (b, r) = config;
         let (tx, rx) = mpsc::channel();
+        let now = now::Now::new(db.clone(), ctx);
         let mut app = Self {
             original: (b.clone(), r.clone()),
             b,
@@ -693,7 +701,7 @@ impl App {
             usage_accounts: vec![],
             names: BTreeMap::new(),
             synced: Instant::now(),
-            now: now::Now::new(),
+            now,
             enhancer: assist::Enhancer::default(),
             clearing: false,
             manual_models: BTreeMap::new(),
@@ -848,9 +856,8 @@ impl App {
             _ => (),
         }
         self.limited = router::availability::limited(&self.db.root, &self.original.0);
-        self.history =
-            store::read(&self.db.root.join("missions/history.local.json")).unwrap_or_default();
         if full || self.page == HISTORY {
+            self.history = json!(self.db.result_history());
             self.requests = self.db.requests();
             self.past = self.db.past_requests();
         }
@@ -926,7 +933,6 @@ impl App {
                     self.refresh(false)
                 }
                 Msg::Improved(v) => self.improved(v),
-                Msg::Watch(v) => self.now.watched(v),
                 Msg::Usage(v) => {
                     self.reading = false;
                     match v {
@@ -1007,6 +1013,10 @@ impl App {
             else {
                 continue;
             };
+            let alias_str = s(key).to_owned();
+            let excluded = rows(&self.b["ExcludedAccounts"])
+                .iter()
+                .any(|v| v == alias_str.as_str());
             let a = &mut self.b["Accounts"][found];
             let known = self
                 .providers
@@ -1016,6 +1026,7 @@ impl App {
             let rank = ranks.iter().position(|r| *r == i).unwrap_or(i) + 1;
             let mut mv = None;
             let mut remove = false;
+            let mut toggle_excluded = false;
             let row = card()
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
@@ -1135,6 +1146,39 @@ impl App {
                             if priority != before {
                                 a["Priority"] = priority;
                             }
+                            let excl_label = if excluded { "Excluded" } else { "In routing" };
+                            let excl_hint = if excluded {
+                                "Excluded from automatic routing and rotation. Click to include this account again."
+                            } else {
+                                "Included in routing and rotation. Click to exclude this account without removing it."
+                            };
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new(excl_label)
+                                            .size(11.5)
+                                            .color(if excluded { GOLD } else { MINT }),
+                                    )
+                                    .fill(if excluded {
+                                        GOLD.gamma_multiply(0.14)
+                                    } else {
+                                        MINT.gamma_multiply(0.12)
+                                    })
+                                    .stroke(Stroke::new(
+                                        1_f32,
+                                        if excluded {
+                                            GOLD.gamma_multiply(0.6)
+                                        } else {
+                                            MINT.gamma_multiply(0.45)
+                                        },
+                                    ))
+                                    .corner_radius(10),
+                                )
+                                .on_hover_text(excl_hint)
+                                .clicked()
+                            {
+                                toggle_excluded = true;
+                            }
                         });
                     });
                 })
@@ -1156,6 +1200,17 @@ impl App {
             }
             if let Some(j) = mv {
                 reorder(&mut self.b["AccountOrder"], i, j)
+            }
+            if toggle_excluded {
+                let mut list: Vec<V> = rows(&self.b["ExcludedAccounts"])
+                    .iter()
+                    .filter(|v| v.as_str() != Some(alias_str.as_str()))
+                    .cloned()
+                    .collect();
+                if !excluded {
+                    list.push(json!(alias_str));
+                }
+                self.b["ExcludedAccounts"] = json!(list);
             }
             if remove {
                 self.b["AccountOrder"].as_array_mut().unwrap().remove(i);
@@ -1228,6 +1283,47 @@ impl App {
         };
         if switch(ui, "Quota rerouting", effect, on) {
             b["QuotaRerouting"] = json!(!on);
+        }
+        ui.separator();
+        let one_pct = b["FallbackAtOnePercent"] == true;
+        let one_pct_effect = if one_pct {
+            "Fallback to the next account as soon as a quota window hits 1% remaining."
+        } else {
+            "Wait until a quota window reaches 0% remaining before switching."
+        };
+        if switch(ui, "Fallback at 1% limit", one_pct_effect, one_pct) {
+            b["FallbackAtOnePercent"] = json!(!one_pct);
+        }
+        ui.separator();
+        let rot_loop = b["RotationLoop"] == true;
+        let rot_effect = if rot_loop {
+            "When all accounts hit their limits, keep checking and rotating indefinitely until an account resets."
+        } else {
+            "Stop when every eligible account has hit its limit."
+        };
+        if switch(ui, "Unlimited rotation loop", rot_effect, rot_loop) {
+            b["RotationLoop"] = json!(!rot_loop);
+        }
+        ui.separator();
+        let before_secs = b["RotationCheckSeconds"].as_u64().unwrap_or(15).clamp(5, 3600);
+        let mut secs = before_secs;
+        row(
+            ui,
+            "Rotation check interval",
+            "How often (in seconds) to re-check account limits and resets.",
+            |ui| {
+                ui.add_sized(
+                    [96., 28.],
+                    DragValue::new(&mut secs)
+                        .speed(1.)
+                        .range(5..=3600)
+                        .suffix(" s"),
+                )
+                .on_hover_text("Check interval in seconds (5 to 3600).");
+            },
+        );
+        if secs != before_secs {
+            b["RotationCheckSeconds"] = json!(secs);
         }
         ui.separator();
         let on = b["AllowProviderChange"] == true;
@@ -2784,8 +2880,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.now.shutdown();
+    }
+
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
         self.events();
+        self.now.apply_updates(ctx, &self.original.0);
         ctx.request_repaint_after(Duration::from_millis(if self.busy || self.reading {
             150
         } else {
@@ -2951,10 +3052,14 @@ impl eframe::App for App {
                 }
             });
         });ui.add_space(14.);
-        ScrollArea::both().auto_shrink([false,false]).id_salt(self.page).show(ui,|ui|{
-            ui.set_width(ui.available_width().max(727.)-8.);
-            match self.page{GENERAL=>self.general(ui),ACCOUNTS=>self.accounts(ui),MODELS=>self.profiles(ui),MISSION=>self.mission(ui),USAGE=>self.usage(ui),_=>self.history(ui)}
-        });
+        if self.page == GENERAL {
+            self.general(ui);
+        } else {
+            ScrollArea::both().auto_shrink([false,false]).id_salt(self.page).show(ui,|ui|{
+                ui.set_width(ui.available_width().max(727.)-8.);
+                match self.page{ACCOUNTS=>self.accounts(ui),MODELS=>self.profiles(ui),MISSION=>self.mission(ui),USAGE=>self.usage(ui),_=>self.history(ui)}
+            });
+        }
     });
         self.dialogs(ctx);
         if let Some(dir) = &self.capture {

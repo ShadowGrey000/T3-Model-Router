@@ -128,6 +128,11 @@ impl Style {
 #[serde(default, rename_all = "PascalCase")]
 pub(super) struct Enhance {
     pub on: bool,
+    pub manual: bool,
+    pub auto_accept: bool,
+    pub account: String,
+    pub model: String,
+    pub effort: String,
     pub styles: Vec<Style>,
     pub notes: String,
 }

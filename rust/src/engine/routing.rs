@@ -114,7 +114,13 @@ pub(super) fn ranked<'a>(
     let mut order: Vec<_> = mission
         .order
         .iter()
-        .filter(|alias| !pinned || *alias == &task.pin)
+        .filter(|alias| {
+            if pinned {
+                *alias == &task.pin
+            } else {
+                !settings.local.excluded_accounts.iter().any(|e| e == *alias)
+            }
+        })
         .collect();
     let find = |alias: &String| settings.account(alias);
     if !pinned
@@ -130,6 +136,7 @@ pub(super) fn ranked<'a>(
         {
             accounts.retain(|a| a.driver == driver);
         }
+        accounts.retain(|account| mission.host_accepts(account));
         return Ok(accounts);
     }
     let chosen = task.ai_route.as_ref().map(|choice| &choice.account);
@@ -154,6 +161,7 @@ pub(super) fn ranked<'a>(
         accounts.retain(|a| a.driver == *driver);
     }
     accounts.sort_by_key(|account| account.priority);
+    accounts.retain(|account| mission.host_accepts(account));
     Ok(accounts)
 }
 
@@ -244,7 +252,7 @@ pub(super) fn options<'a>(
             continue;
         }
         let (model, effort) = resolve(settings, mission, task, account)?;
-        if !account.supports(model, effort) {
+        if !account.supports(model, effort) || !mission.host_supports(account, model) {
             if !can_fallback || (position == 0 && (!task.model.is_empty() || !task.effort.is_empty())) {
                 break;
             }
