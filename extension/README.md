@@ -52,7 +52,7 @@ The page cannot start programs, so the controls call `bridge.cjs`, a small Node.
 - Every request needs a random token made for that install.
 - It accepts a fixed list of actions and values. No request text reaches a command line.
 - The submission endpoint uses the same credentials and origin rules as the panel. It forwards structured requests on stdin.
-- It stops answering when T3 Code's files change.
+- After a T3 Code archive changes, it verifies the complete frontend again. It continues for an identical frontend and blocks requests for a changed frontend.
 
 The account, model and effort line works without the bridge.
 

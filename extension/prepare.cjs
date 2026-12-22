@@ -3,7 +3,7 @@ const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
 const { createServer } = require('node:net');
 
-// The patches name minified symbols, so only accept explicitly supported builds.
+// Minified symbols require a known adapter; identical complete frontends can reuse it.
 const supported = new Map([
   ['e6cb4d2b6582', '0.1.18-nightly.20261221.6587'],
   ['28f2c2db5c86', '0.1.18-nightly.20261222.6627'],
