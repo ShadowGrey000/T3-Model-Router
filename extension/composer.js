@@ -36,8 +36,12 @@ function composerDraft(root) {
   const route = location.hash.startsWith('#/') ? location.hash.slice(1).split('?')[0] : location.pathname;
   const thread = decodeURIComponent(sideThread || route.split('/').filter(Boolean).at(-1) || '');
   const entries = window.__routerDrafts || [];
-  return [...entries].reverse().find(entry => entry.thread === thread)
-    || (!sideThread && [...entries].reverse().find(entry => !entry.thread));
+  // A new chat has a draft route ID, which differs from its future thread ID.
+  // Match its store key instead of borrowing the last threadless composer.
+  const isDraft = !sideThread && route.startsWith('/draft/');
+  return [...entries].reverse().find(entry => isDraft
+    ? entry.key === thread
+    : entry.thread === thread);
 }
 
 function reviewEnhancement(draft, original, improved) {
@@ -122,8 +126,16 @@ function makeToolbar() {
   enhance.addEventListener('click', async () => {
     const draft = composerDraft(root);
     const original = draft?.read();
-    if (!draft?.project || !original?.trim()) {
+    if (!draft) {
+      showEnhanceError('Could not connect to this chat’s draft. Reload T3 Code and try again.');
+      return;
+    }
+    if (!original?.trim()) {
       showEnhanceError('Enter a prompt in this chat first.');
+      return;
+    }
+    if (!draft.project) {
+      showEnhanceError('Select a project for this chat before enhancing its prompt.');
       return;
     }
     enhance.disabled = true;

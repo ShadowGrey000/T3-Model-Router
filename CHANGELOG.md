@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.2
+
+- Fixed prompt enhancement failing to find existing text in a new chat. Missing draft and project errors now give distinct instructions.
+- Fixed routing new chats on Nightly 6627 trying to load a server thread before it was created.
+- Future T3 Code versions with a byte-identical complete frontend to a supported build can reuse its extension adapter. The bridge checks both T3 archives after an update and continues when the frontend is unchanged.
+- Changed frontends remain blocked until an adapter is verified. The desktop app and MCP server remain available independently of extension compatibility.
+
 ## 1.6.1
 
 - Added extension support for T3 Code Nightly `0.1.18-nightly.20261222.6627` and kept support for `0.1.18-nightly.20261221.6587`.

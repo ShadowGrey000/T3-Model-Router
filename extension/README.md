@@ -4,7 +4,7 @@ Routes regular desktop composer submissions and shows what each T3 Code chat is 
 
 T3 Code has no plugin system for its interface, but it can load the interface from a folder through **View → Use Custom Frontend**. The extension builds that folder from your own T3 Code. The repository and the releases contain no T3 Code files.
 
-**Supported builds** [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) (`28f2c2db5c86`) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587) (`e6cb4d2b6582`). The patches name symbols specific to each build, so any other build is refused.
+**Supported builds** [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) (`28f2c2db5c86`) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587) (`e6cb4d2b6582`). The patches name symbols specific to each build, so changed frontends need a verified adapter. Future builds whose complete frontend matches a recorded supported fingerprint can reuse that adapter. The bridge checks both app.asar and server.asar timestamps and verifies the frontend again after an update; an identical frontend continues automatically. This does not guarantee compatibility with arbitrary future frontend or backend changes.
 
 ## What it adds
 

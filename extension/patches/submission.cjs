@@ -50,6 +50,9 @@ routerClassify:a("router-classify",N("EnvironmentCommands.routerClassify")(funct
   owner.finish();
 
   const chat = patch('ChatView');
+  // These flags moved between builds. Reading the local-draft flag as the
+  // server-thread flag tries to inspect a thread before its first send creates it.
+  chat.expect(`isServerThread:${pick('_', 'g')},isLocalDraftThread:${pick('v', '_')},`);
   const id = pick('gn=hn(Xt.map(XS)),_n=fn(),vn=new Date().toISOString(),yn=k1(',
     'hn=mn(Zt.map(rC)),gn=Pe(),vn=new Date().toISOString(),yn=t_(');
   chat.replace(id, `${id.split(',yn=')[0]};
@@ -65,7 +68,7 @@ if(_t===null && (!/^\\s*\\/(?:compact|clear|new|fork|side|btw|feedback)(?:\\s|$)
   };
   route=await routerPrepare({
     id:${pick('_n', 'gn')},environment:r,thread:${pick('qt', 'Jt')},workspace:${pick('p', 'd')}.workspaceRoot,project:${pick('p', 'd')}.id,path:location.pathname,
-    existing:_,attachments:${pick('Xt', 'Zt')}.length>0,explicit:routerRequested(Je),sender:Mt,
+    existing:${pick('_', 'g')},attachments:${pick('Xt', 'Zt')}.length>0,explicit:routerRequested(Je),sender:Mt,
     prompt:${pick('nn', 'rn')}||"[User attached one or more files without additional text. Respond using the conversation context and the attached files.]",
     unsupported:Kt!==void 0||${pick('je', 'We')}==="steer"||${pick('je', 'We')}==="restart"||pn||${pick('te', 'U')}||${pick('dt', 'ut')}.current.length
       ? "Finish the active turn or pending approval before sending a routed request." : null,

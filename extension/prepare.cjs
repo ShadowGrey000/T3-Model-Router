@@ -9,40 +9,15 @@ const supported = new Map([
   ['28f2c2db5c86', '0.1.18-nightly.20261222.6627'],
 ]);
 
-function openArchive(filename) {
-  const fd = fs.openSync(filename, 'r');
-  const prefix = Buffer.alloc(16);
-  fs.readSync(fd, prefix);
-  const header = Buffer.alloc(prefix.readUInt32LE(12));
-  fs.readSync(fd, header);
-  const tree = JSON.parse(header);
-  const offset = 8 + prefix.readUInt32LE(4);
-  return {
-    lookup(name) {
-      return name.split('/').reduce((entry, part) => entry.files[part], tree);
-    },
-    read(entry) {
-      const contents = Buffer.alloc(entry.size);
-      if (entry.unpacked || fs.readSync(fd, contents, 0, contents.length, offset + Number(entry.offset)) !== contents.length) {
-        throw new Error('Missing packed frontend asset');
-      }
-      if (entry.integrity && createHash('sha256').update(contents).digest('hex') !== entry.integrity.hash) {
-        throw new Error('Frontend asset failed its archive integrity check');
-      }
-      return contents;
-    },
-    close() { fs.closeSync(fd); }
-  };
-}
+const { openArchive, frontendFingerprint, resolveProfile } = require('./compatibility.cjs');
 
 function checkBuild(resources) {
   const app = openArchive(path.join(resources, 'app.asar'));
   try {
     const build = JSON.parse(app.read(app.lookup('package.json')));
-    if (!supported.has(build.t3codeCommitHash)) {
-      throw new Error(`The extension supports T3 Code ${[...supported.values()].join(' or ')}. Found ${build.version || build.t3codeCommitHash}.`);
-    }
-    return build.t3codeCommitHash;
+    return resolveProfile(build, supported,
+      supported.has(build.t3codeCommitHash) ? null : frontendFingerprint(resources),
+      require('./compatibility-fingerprints.json'));
   } finally {
     app.close();
   }
@@ -85,9 +60,10 @@ async function prepare() {
     });
     await new Promise(resolve => slot.close(resolve));
     const token = randomBytes(32).toString('hex');
-    const config = { port, token, root, cli, appPath, appMtime: fs.statSync(appPath).mtimeMs };
+    const config = { port, token, root, cli, appPath, appMtime: fs.statSync(appPath).mtimeMs, frontendFingerprint: frontendFingerprint(resources), serverPath: path.join(resources, 'server.asar'), serverMtime: fs.statSync(path.join(resources, 'server.asar')).mtimeMs };
     fs.writeFileSync(path.join(destination, 'bridge.json'), JSON.stringify(config));
     fs.copyFileSync(path.join(__dirname, 'bridge.cjs'), path.join(destination, 'bridge.cjs'));
+    fs.copyFileSync(path.join(__dirname, 'compatibility.cjs'), path.join(destination, 'compatibility.cjs'));
     fs.writeFileSync(path.join(frontend, 'router-gateway.mjs'), `export const gateway = ${JSON.stringify({port, token})};\n`);
     fs.copyFileSync(path.join(__dirname, 'composer.js'), path.join(frontend, 'router-composer.js'));
     fs.copyFileSync(path.join(__dirname, 'submission.mjs'), path.join(frontend, 'router-submission-core.mjs'));

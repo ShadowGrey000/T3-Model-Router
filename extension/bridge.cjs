@@ -93,7 +93,10 @@ const server = createServer(async (req, res) => {
         return send(409, { error: 'Confirm the router workspace before editing' });
       }
     }
-    if (statSync(config.appPath).mtimeMs !== config.appMtime) {
+    const compatible = config.frontendFingerprint
+      ? require('./compatibility.cjs').installationCompatible(config)
+      : statSync(config.appPath).mtimeMs === config.appMtime;
+    if (!compatible) {
       return send(503, { error: 'T3 Code was updated. Restore its bundled frontend, then run the T3 Model Router installer again.' });
     }
     const modeArgs = submission || enhancement ? undefined : modeCommand(request);
