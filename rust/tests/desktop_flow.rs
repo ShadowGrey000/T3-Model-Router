@@ -102,6 +102,8 @@ fn simulated_thread_receipts_and_fallback() {
         m["ThreadId"] = json!("th");
         st.save(&m).unwrap();
         let mut revision = String::new();
+        let system_temp = temp.path().join("RUNNER~1");
+        fs::create_dir(&system_temp).unwrap();
         if mode == "ai" {
             st.call("router_mode", json!({"aiRouting":true})).unwrap();
             let req = st
@@ -190,6 +192,8 @@ exit /b 2
         fs::write(&cli, mock.replace('\n', "\r\n")).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_RouterCli"))
             .env("T3_ROUTER_CLI", cli)
+            .env("TEMP", &system_temp)
+            .env("TMP", &system_temp)
             .env("CASE", mode)
             .env("ROUTE_REV", revision)
             .env("ACTION", action)
@@ -197,12 +201,6 @@ exit /b 2
             .output()
             .unwrap();
         let saved = st.mission().unwrap();
-        if mode == "ai" {
-            let schema: Value = serde_json::from_slice(&fs::read(temp.path().join("captured-ai-schema.json")).unwrap()).unwrap();
-            let item = &schema["properties"]["tasks"]["items"];
-            assert!(item["required"].as_array().unwrap().contains(&json!("goal")));
-            assert_eq!(item["properties"]["goal"]["minLength"], 1);
-        }
         let retry = mode == "limit" || (action == "suggest-plan" && mode == "auth");
         assert_eq!(
             out.status.success(),
@@ -210,6 +208,17 @@ exit /b 2
             "{mode} {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        if mode == "ai" {
+            let captured = fs::read(temp.path().join("captured-ai-schema.json"))
+                .expect("the mock CLI should capture the AI output schema");
+            let schema: Value = serde_json::from_slice(&captured).unwrap();
+            let item = &schema["properties"]["tasks"]["items"];
+            assert!(item["required"].as_array().unwrap().contains(&json!("goal")));
+            assert_eq!(item["properties"]["goal"]["minLength"], 1);
+            assert!(!fs::read_dir(temp.path()).unwrap().any(|entry| {
+                entry.unwrap().file_name().to_string_lossy().starts_with(".ai-route-")
+            }));
+        }
         if mode == "raw" {
             assert_eq!(
                 fs::read_to_string(temp.path().join("received.txt"))

@@ -34,6 +34,8 @@ jobs:
     if: github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-${{ github.ref }}
     permissions:
       contents: write
     steps:
@@ -46,6 +48,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
+            echo "Release $GITHUB_REF_NAME is already published."
+            exit 0
+          fi
+
           version="${GITHUB_REF_NAME#v}"
           awk -v version="$version" '/^## /{show = ($2 == version); next} show' CHANGELOG.md > notes.md
           cat >> notes.md <<'NOTES'
