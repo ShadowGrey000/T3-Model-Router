@@ -2,7 +2,7 @@
 
 You need 64-bit Windows. Administrator access is not required.
 
-The extension needs **T3 Code Nightly [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) or [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** and Node.js. On another T3 Code build the installer says which version it found, skips the extension and sets up the rest.
+The extension needs Node.js and a **T3 Code Nightly** build that it fits. It is tested with [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). The installer checks other builds and says when one is untested. When T3 Code changed too much, it skips the extension and sets up the rest.
 
 ## One command
 
@@ -31,7 +31,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | --- | --- |
 | `-SkipExtension` | Install the app and MCP server only |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.6.5` | Install a specific release |
+| `-Version v1.6.6` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
@@ -92,7 +92,7 @@ Set-Location "$env:LOCALAPPDATA\T3 Model Router"
 .\extension\install.ps1 -Cli .\RouterCli.exe -Activate
 ```
 
-Reopen T3 Code and look for the Router switch beside the paperclip. If the script reports a different T3 Code build, check for a compatible router release.
+Reopen T3 Code and look for the Router switch beside the paperclip. If the script says the extension does not fit your T3 Code, check for a compatible router release.
 
 ### Other issues
 

@@ -1,0 +1,89 @@
+const fs = require('node:fs');
+const path = require('node:path');
+
+// T3's build gives most variables a new short name each time its interface changes. Property
+// names and texts stay. A patch describes the code around the place it changes, and this finds
+// the names in it, so one patch fits every build that has the same code.
+//
+// In a pattern:
+//   «name»   a variable. The same name stands for the same variable in the whole file.
+//   «_name»  a variable that only this pattern knows.
+//   «#»      a number, such as a cache slot.
+//   «~»      text up to the next quote or backtick, such as a translation hash.
+//
+// A place that is missing, or fits more than once, stops the installation. So does a variable
+// that two patterns disagree about. Nothing is guessed.
+function openAsset(frontend, prefix) {
+  const assets = path.join(frontend, 'assets');
+  const files = fs.readdirSync(assets).filter(name => name.startsWith(prefix + '-') && name.endsWith('.js'));
+  if (files.length !== 1) throw Error(`Unsupported T3 Code interface: expected one ${prefix}, found ${files.length}`);
+  const file = path.join(assets, files[0]);
+  let source = fs.readFileSync(file, 'utf8');
+  const names = {};
+  const fail = (problem, place) => { throw Error(`Unsupported T3 Code interface: ${prefix} ${problem} ${place}`); };
+
+  function learn(found, place) {
+    for (const [name, value] of Object.entries(found)) {
+      if (name.startsWith('_')) continue;
+      if (names[name] !== undefined && names[name] !== value) fail(`has two variables for ${name} at`, place);
+      names[name] = value;
+    }
+  }
+  function compile(pattern) {
+    const groups = [];
+    const text = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const parts = pattern.split(/«([^»]+)»/).map((part, i) => {
+      if (i % 2 === 0) return text(part);
+      if (part === '#') return '\\d+';
+      if (part === '~') return '[^`"]*';
+      if (names[part] !== undefined) return `(?<![\\w$])${text(names[part])}(?![\\w$])`;
+      const seen = groups.indexOf(part);
+      if (seen >= 0) return `\\${seen + 1}(?![\\w$])`;
+      groups.push(part);
+      return '(?<![\\w$])([A-Za-z_$][\\w$]*)(?![\\w$])';
+    });
+    return { groups, expression: new RegExp(parts.join(''), 'g') };
+  }
+  /** Finds one place, learns its names and returns its exact text. With `repeated`, several equal places are fine. */
+  function find(pattern, { repeated = false } = {}) {
+    const { groups, expression } = compile(pattern);
+    const places = [...source.matchAll(expression)];
+    if (!places.length) fail('has no', pattern);
+    if (places.length > 1 && !repeated) fail(`has ${places.length} places for`, pattern);
+    for (const place of places) learn(Object.fromEntries(groups.map((name, i) => [name, place[i + 1]])), pattern);
+    return places[0][0];
+  }
+  /** Learns variables from the one `{property:variable,…}=` that has all these properties. */
+  function unpack(properties) {
+    const wanted = Object.entries(properties);
+    const fits = [];
+    for (const [, body] of source.matchAll(/\{([^{}]*)\}=/g)) {
+      if (!wanted.every(([property]) => body.includes(property))) continue;
+      const variables = new Map(body.split(',').map(item => item.split('=')[0].split(':')).map(([key, value = key]) => [key, value]));
+      if (wanted.every(([property]) => /^[A-Za-z_$][\w$]*$/.test(variables.get(property) ?? ''))) fits.push(variables);
+    }
+    const place = wanted.map(([property]) => property).join(', ');
+    if (fits.length !== 1) fail(`has ${fits.length} places that unpack`, place);
+    learn(Object.fromEntries(wanted.map(([property, name]) => [name, fits[0].get(property)])), place);
+  }
+  /** The name under which this file exports a variable. */
+  function exported(variable) {
+    const all = [...source.matchAll(/export\s*\{([^}]*)\}/g)].flatMap(([, list]) => list.split(',')).map(item => item.trim().split(' as '));
+    const matches = all.filter(([name]) => name === variable);
+    if (matches.length !== 1) fail('does not export', variable);
+    return matches[0].at(-1);
+  }
+  /** Replaces text that `find` returned. */
+  function replace(place, replacement) {
+    if (source.split(place).length !== 2) fail('does not have exactly one', place);
+    source = source.replace(place, () => replacement);
+  }
+  return {
+    file, names, find, unpack, exported, replace,
+    append(code) { source += code; },
+    prepend(code) { source = code + source; },
+    save() { fs.writeFileSync(file, source); },
+  };
+}
+
+module.exports = { openAsset };

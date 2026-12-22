@@ -44,16 +44,17 @@ Run the same command to update. Your settings and history are kept. To remove ev
 
 ## T3 Code version
 
-Router 1.6.5 supports **T3 Code Nightly [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.6.6 is tested with **T3 Code Nightly [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |
-| Nightly `0.1.18-nightly.20261222.6627` | Yes | Yes | Yes |
-| Nightly `0.1.18-nightly.20261221.6587` | Yes | Yes | Yes |
-| Future build with an identical complete frontend | Should work, not tested | Should work, not tested | Uses the matching supported adapter |
-| Other changed frontend | Should work, not tested | Should work, not tested | Installer skips the extension until an adapter is verified |
+| A tested build | Yes | Yes | Yes |
+| Another build where only internal names changed | Should work, not tested | Should work, not tested | Should work, not tested. The installer tells you |
+| A build with changed code where the extension connects | Should work, not tested | Should work, not tested | The installer skips it until a router update |
 
-The extension changes a copy of T3 Code's own interface. It fingerprints every frontend file, so a version bump with an unchanged frontend needs no router code change; an already installed bridge also continues after verifying that match. Changes to T3's internal frontend can still require an adapter update. After updating, rerun the installer if T3 restores its bundled frontend. T3 Code Nightly updates several times a day: **choose View → Restore Bundled Frontend before you update it**, and check the [releases](https://github.com/ShadowGrey000/T3-Model-Router/releases) for a router that supports the new build. Your version is under **Settings** in T3 Code.
+The extension changes a copy of T3 Code's own interface. T3 renames its internal variables whenever that interface changes, and the installer finds the new names by itself. When it cannot find every place exactly once, it changes nothing in T3 Code.
+
+T3 Code Nightly updates several times a day. **Choose View → Restore Bundled Frontend before you update it, then run the installer again.** If the installer skips the extension, check the [releases](https://github.com/ShadowGrey000/T3-Model-Router/releases) for an update. Your version is under **Settings** in T3 Code.
 
 ## What it does
 

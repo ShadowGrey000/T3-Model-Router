@@ -1,5 +1,4 @@
-const fs = require('node:fs');
-const path = require('node:path');
+const { openAsset } = require('./names.cjs');
 
 // The picker has a provider snapshot for each account, even with the sidebar closed.
 function accountLimit(limits) {
@@ -19,43 +18,24 @@ function accountLimit(limits) {
   };
 }
 
-function patchPicker(frontend, nightly6627) {
-  const assets = path.join(frontend, 'assets');
-  const files = fs.readdirSync(assets).filter(name => /^ProviderModelPicker-.*\.js$/.test(name));
-  if (files.length !== 1) throw Error('Expected one model picker');
-  const file = path.join(assets, files[0]);
-  let source = fs.readFileSync(file, 'utf8');
-  function replaceOnce(anchor, replacement) {
-    if (source.split(anchor).length !== 2) throw Error('Unsupported picker at ' + anchor);
-    source = source.replace(anchor, () => replacement);
-  }
-  const [aria, icon, next] = nightly6627 ? ['_', 'y', 'b'] : ['v', 'b', 'x'];
-  const labels = nightly6627 ? '_=i||o?u:e.entry.displayName' : 'v=r||o?u:e.entry.displayName';
-  if (!source.includes(labels)) throw Error('Unsupported picker labels');
-  const memo = nightly6627 ? 't[38]!==a' : 't[38]!==i';
-  replaceOnce(`${icon}=t[37];let ${next};${memo}`, `${icon}=t[37];
-    const overallLimit=accountLimit(e.entry.snapshot?.usageLimits);
-    ${aria}+=" · "+overallLimit.detail;
-    u+=" · "+overallLimit.detail;
-    ${icon}=(0,Q.jsxs)(Q.Fragment,{children:[${icon},(0,Q.jsx)("span",{
+function patchPicker(frontend) {
+  const picker = openAsset(frontend, 'ProviderModelPicker');
+  const { names: n, find, replace } = picker;
+  const button = find('«button»=(0,«jsx».jsx)(«_i»,{className:«style»,"data-provider-accent-color":«props».entry.accentColor,');
+  find('«aria»=«_r»||«_a»?«label»:«props».entry.displayName');
+  const icon = find('«_c»[«#»]=«icon»):«icon»=«_c»[«#»];let «button»;«_c»[«#»]!==«_i»||«_c»[«#»]!==«_d»||«_c»[«#»]!==«props».entry.accentColor');
+  const split = icon.indexOf(`let ${n.button};`);
+  replace(icon, icon.slice(0, split) + `
+    const overallLimit=accountLimit(${n.props}.entry.snapshot?.usageLimits);
+    ${n.aria}+=" · "+overallLimit.detail;
+    ${n.label}+=" · "+overallLimit.detail;
+    ${n.icon}=(0,${n.jsx}.jsxs)(${n.jsx}.Fragment,{children:[${n.icon},(0,${n.jsx}.jsx)("span",{
       className:"t3-account-limit","aria-hidden":true,
       style:{color:overallLimit.color},children:overallLimit.text
     })]});
-    let ${next};${memo}`);
-  replaceOnce('className:l,"data-provider-accent-color":e.entry.accentColor',
-    'className:l+" t3-account-button","data-provider-accent-color":e.entry.accentColor');
-  fs.writeFileSync(file, source + '\n' + accountLimit.toString() + '\n');
+    ` + icon.slice(split));
+  replace(button, button.replace(`className:${n.style},`, () => `className:${n.style}+" t3-account-button",`));
+  picker.append('\n' + accountLimit.toString() + '\n');
+  picker.save();
 }
 module.exports = { patchPicker, accountLimit };
-
-module.exports.patchRecovery = function(frontend) {
-  const assets = path.join(frontend, 'assets');
-  const files = fs.readdirSync(assets).filter(name => /^ChatView-.*\.js$/.test(name));
-  if (files.length !== 1) throw Error('Expected one ChatView');
-  const file = path.join(assets, files[0]);
-  const source = fs.readFileSync(file, 'utf8');
-  const anchor = 'let g=h,_;t[8]!==s||t[9]!==o||t[10]!==r||t[11]!==n||t[12]!==f||t[13]!==g?';
-  if (source.split(anchor).length !== 2 || !source.includes('function KS(e){let t=(0,Q.c)(39),{runId:n,resetAt:r')) throw Error('Unsupported limit banner');
-  const hook = 'let g=h,_;(0,Z.useEffect)(()=>{if(f||g||m||d)return;const timer=setTimeout(()=>window.dispatchEvent(new CustomEvent("router-native-limit",{detail:{run:n,resetAt:r}})),1800);return()=>clearTimeout(timer)},[n,r,f,g,m,d]);';
-  fs.writeFileSync(file, source.replace(anchor,hook + anchor.slice('let g=h,_;'.length)));
-};

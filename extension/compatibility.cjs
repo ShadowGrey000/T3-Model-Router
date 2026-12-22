@@ -48,13 +48,6 @@ function frontendFingerprint(resources) {
   finally { archive.close(); }
 }
 
-function resolveProfile(build, supported, fingerprint, fingerprints) {
-  if (supported.has(build.t3codeCommitHash)) return build.t3codeCommitHash;
-  const profile = fingerprints[fingerprint];
-  if (profile && supported.has(profile)) return profile;
-  throw Error(`This T3 Code frontend is not compatible (${build.version || build.t3codeCommitHash}). Restore the bundled frontend and check for a router update. The desktop app and MCP server remain available.`);
-}
-
 function installationCompatible(config, fingerprint = frontendFingerprint) {
   const appTime = fs.statSync(config.appPath).mtimeMs;
   const serverTime = fs.statSync(config.serverPath).mtimeMs;
@@ -65,4 +58,4 @@ function installationCompatible(config, fingerprint = frontendFingerprint) {
   return true;
 }
 
-module.exports = { openArchive, fingerprintTree, frontendFingerprint, resolveProfile, installationCompatible };
+module.exports = { openArchive, fingerprintTree, frontendFingerprint, installationCompatible };

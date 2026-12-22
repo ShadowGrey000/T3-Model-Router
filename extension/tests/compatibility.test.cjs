@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { fingerprintTree, resolveProfile, installationCompatible } = require('../compatibility.cjs');
+const { fingerprintTree, installationCompatible } = require('../compatibility.cjs');
 
 const fingerprint = files => fingerprintTree({ read: value => Buffer.from(value) }, { files }).digest('hex');
 test('complete frontend fingerprint covers paths, content, additions and nested assets', () => {
@@ -15,14 +15,6 @@ test('complete frontend fingerprint covers paths, content, additions and nested 
     { 'index.html': 'page', assets: { files: { 'chat.js': 'draft', 'extra.js': '' } } },
     { 'index.html': 'page' },
   ]) assert.notEqual(fingerprint(files), original);
-});
-
-test('future version reuses only a known complete frontend and supported adapter', () => {
-  const supported = new Map([['known', 'version']]);
-  const future = { t3codeCommitHash: 'future', version: 'next' };
-  assert.equal(resolveProfile(future, supported, 'identical', { identical: 'known' }), 'known');
-  assert.throws(() => resolveProfile(future, supported, 'changed', { identical: 'known' }), /not compatible/);
-  assert.throws(() => resolveProfile(future, supported, 'identical', { identical: 'removed' }), /not compatible/);
 });
 
 test('bridge revalidates changes to either archive, caches a match and blocks a mismatch', t => {

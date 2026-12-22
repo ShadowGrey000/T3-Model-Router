@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.6
+
+- Added extension support for T3 Code Nightly `0.1.18-nightly.20261222.6640`. On 1.6.5 the extension stopped working after that update.
+- The extension now finds T3 Code's renamed internal variables by itself, so an update that only renames things no longer needs a router release. Run the installer again after updating T3 Code.
+- The installer tries every change on a temporary copy of T3 Code's interface first. If something is missing or unclear, it skips the extension and says what did not fit. It also says when your T3 Code build has not been tested.
+
 ## 1.6.5
 
 - Real time says when **Save history** is off, which removes requests as they finish, and can turn it on.

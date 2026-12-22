@@ -1,79 +1,100 @@
-const fs = require('node:fs');
 const path = require('node:path');
 const AllCodexUsage = require('./sidebar-usage.cjs');
+const { openAsset } = require('./names.cjs');
 const { routerPromptLabel, RouterPromptRail } = require('./prompt-rail.cjs');
 const routerWorkingTarget = require('./working-target.cjs');
 
-function patchThreadUI(frontend, nightly6627) {
-  const pick = (before, after) => nightly6627 ? after : before;
-  const assets = path.join(frontend, 'assets');
-  const names = fs.readdirSync(assets);
-  function asset(prefix) {
-    const matches = names.filter(name => name.startsWith(prefix + '-') && name.endsWith('.js'));
-    if (matches.length !== 1) throw Error('Expected one ' + prefix);
-    return path.join(assets, matches[0]);
-  }
-  function replaceOnce(source, anchor, replacement) {
-    if (source.split(anchor).length !== 2) throw Error('Unsupported Nightly UI at ' + anchor);
-    return source.replace(anchor, () => replacement);
-  }
-
-  const chatFile = asset('ChatView');
-  const timelineFile = asset('ReadOnlyThreadTimeline');
-  let chat = fs.readFileSync(chatFile, 'utf8');
-  let timeline = fs.readFileSync(timelineFile, 'utf8');
+function patchTimeline(frontend) {
+  const timeline = openAsset(frontend, 'ReadOnlyThreadTimeline');
+  const { names: n, find, replace } = timeline;
   // Keep the label scoped to this timeline even when multiple chats are open.
-  const row = 'className:m,children:[h,g]})}),t[14]=m,t[15]=h,t[16]=g,t[17]=_';
-  timeline = replaceOnce(timeline, row, row.replace('[h,g]', '[h,(0,Z.jsx)(RouterWorkingTarget,{}),g]'));
-  // Be is T3's state of the turns it has not loaded yet. It takes the place of yi, which the
+  const row = find('className:`border-b border-border/60 pb-2 pt-1 select-none`,children:(0,«jsx».jsxs)(`div`,{className:«_m»,children:[«label»,«setup»]})');
+  replace(row, row.replace(`[${n.label},`, () => `[${n.label},(0,${n.jsx}.jsx)(RouterWorkingTarget,{}),`));
+  find('(0,«react».use)(«_context»)', { repeated: true });
+  // T3's state of the turns it has not loaded yet. It takes the place of the gutter, which the
   // prompts do not use, so they are drawn again when it changes.
-  if (!timeline.includes(pick('historyControls:Be}=e,', 'historyControls:Ve}=e,'))) throw Error('Unsupported Nightly chat history');
-  timeline = replaceOnce(timeline, pick('(0,Z.jsx)(b1,{ref:Vi,scrollNode:oi,items:Dr,hasPersistentGutter:yi,', '(0,Z.jsx)(D1,{ref:Bi,scrollNode:oi,items:Dr,hasPersistentGutter:vi,'),
-    pick('(0,Z.jsx)(RouterPrompts,{ref:Vi,scrollNode:oi,items:Dr,history:Be,', '(0,Z.jsx)(RouterPrompts,{ref:Bi,scrollNode:oi,items:Dr,history:Ve,'));
+  find('historyControls:«history»}=');
+  const rail = find('let «_strip»;«_c»[«#»]!==«list»||«_c»[«#»]!==«gutter»||«_c»[«#»]!==«_hit»||«_c»[«#»]!==«_items»||«_c»[«#»]!==«_map»||«_c»[«#»]!==«_leave»||«_c»[«#»]!==«_scroll»?' +
+    '(«_strip»=«_scroll»?(0,«jsx».jsx)(«rail»,{ref:«_ref»,scrollNode:«_scroll»,items:«_items»,hasPersistentGutter:«gutter»,hitStrip:«_hit»,stripMap:«_map»,onSelect:«_e»=>{«_leave»(),«list».current?.scrollToIndex({index:«_e».rowIndex,' +
+    'animated:!window.matchMedia(`(prefers-reduced-motion: reduce)`).matches,viewOffset:24})}}):null,«_c»[«#»]=«list»,«_c»[«#»]=«gutter»,');
   // T3 loads earlier turns while the chat scrolls up, and every row gets a new number. A jump
   // to a number then ends at another prompt. The list can follow the prompt's own key instead.
-  timeline = replaceOnce(timeline, 'N.current?.scrollToIndex({index:e.rowIndex,', 'N.current?.scrollToKey({key:e.id,');
-  timeline = replaceOnce(timeline, pick('t[471]!==N||t[472]!==yi||t[473]!==zi||t[474]!==Dr||', 't[472]!==N||t[473]!==vi||t[474]!==Ri||t[475]!==Dr||'), pick('t[471]!==N||t[472]!==Be||t[473]!==zi||t[474]!==Dr||', 't[472]!==N||t[473]!==Ve||t[474]!==Ri||t[475]!==Dr||'));
-  timeline = replaceOnce(timeline, pick('t[471]=N,t[472]=yi,t[473]=zi,t[474]=Dr,', 't[472]=N,t[473]=vi,t[474]=Ri,t[475]=Dr,'), pick('t[471]=N,t[472]=Be,t[473]=zi,t[474]=Dr,', 't[472]=N,t[473]=Ve,t[474]=Ri,t[475]=Dr,'));
-  timeline += `
+  replace(rail, rail.replace(`(${n.rail},{`, () => '(RouterPrompts,{')
+    .replace(`hasPersistentGutter:${n.gutter},`, () => `history:${n.history},`)
+    .replace(`]!==${n.gutter}||`, () => `]!==${n.history}||`)
+    .replace(`]=${n.gutter},`, () => `]=${n.history},`)
+    .replace(/scrollToIndex\(\{index:([\w$]+)\.rowIndex,/, (_, item) => `scrollToKey({key:${item}.id,`));
+  timeline.append(`
 ${routerPromptLabel.toString()}
 ${RouterPromptRail.toString()}
 function RouterPrompts(props){
-  return RouterPromptRail(props,{React:$,runtime:Z,label:routerPromptLabel});
+  return RouterPromptRail(props,{React:${n.react},runtime:${n.jsx},label:routerPromptLabel});
 }
-export const RouterTargetContext=(0,$.createContext)(null);
+export const RouterTargetContext=(0,${n.react}.createContext)(null);
 function RouterWorkingTarget(){
-  return (0,$.use)(RouterTargetContext)?.target ?? null;
+  return (0,${n.react}.use)(RouterTargetContext)?.target ?? null;
 }
-`;
-  if (!chat.includes(pick('modelLabel:$d,effortLabel:tf', 'modelLabel:Rd,effortLabel:zd')) || !chat.includes(pick('(0,$.jsx)(fg,{driverKind:', '(0,$.jsx)(Kg,{driverKind:')) ||
-      !chat.includes(pick('projectedSubagents:vp,', 'projectedSubagents:np,')) ||
-      !chat.includes(pick('childSubagentShells:Op,', 'childSubagentShells:up,')) || !chat.includes(pick('runs:Ov,latestRun:ji', 'runs:Tv,latestRun:bi'))) {
-    throw Error('Unsupported Nightly run, delegation or provider bindings');
-  }
-  // Nightly's explicit option label helper also handles missing model catalogs.
-  chat = replaceOnce(chat, pick('Mk as rn,', 'MU as rn,'), pick('Mk as rn,zv as routerEffortLabel,', 'MU as rn,_y as routerEffortLabel,'));
-  chat = replaceOnce(chat, pick('(0,$.jsx)(E3,{value:Ku,children:(0,$.jsx)(dP,', '(0,$.jsx)(M3,{value:Nu,children:(0,$.jsx)(gP,'),
-    pick('(0,$.jsx)(RouterThread,{threadId:Sa,selection:ci.modelSelection,effort:tf,runtime:Ni,providers:Ks,runs:Ov,agents:vp,shells:Op,value:Ku,children:(0,$.jsx)(dP,', '(0,$.jsx)(RouterThread,{threadId:ra,selection:ni.modelSelection,effort:zd,runtime:xi,providers:Cs,runs:Tv,agents:np,shells:up,value:Nu,children:(0,$.jsx)(gP,'));
-  if (!chat.includes(pick('activeThreadId:Sa,', 'activeThreadId:ra,'))) throw Error('Unsupported Nightly thread bindings');
-  const details = 'className:`group/details-items`,children:[';
-  chat = replaceOnce(chat, details, details + '(0,$.jsx)(RouterRunning,{threadId:e.threadId}),');
-  chat = replaceOnce(chat, pick('Jv=Yd?(0,$.jsx)(IM,{', 'qv=Nd?(0,$.jsx)(VM,{'), pick('Jv=Yd?(0,$.jsx)(RouterComposer,{', 'qv=Nd?(0,$.jsx)(RouterComposer,{'));
-  // ja is the account, model and options the message box will send.
-  if (!chat.includes(pick('activeThreadId:b,activeThread:x,', 'activeThreadId:C,activeThread:w,'))) throw Error('Unsupported Nightly message box');
-  chat = replaceOnce(chat, pick('let ja=Aa,Na=Bi,', 'let Aa=Oa,ja=Li,'), pick('let ja=Aa,routerPick=useRouterPick(b,ja),Na=Bi,', 'let Aa=Oa,routerPick=useRouterPick(C,Aa),ja=Li,'));
+`);
+  timeline.save();
+  return timeline;
+}
+
+// T3's own helper for the name of an effort also handles missing model catalogs.
+function findEffortLabel(owner) {
+  owner.find('function «effortLabel»(«_e»,«_t»=[]){let «_n»=[...«_t».flatMap(«_i»=>«_i».type===`select`&&«_i».role===`reasoning`?[«_i».id]:[])');
+  return owner.exported(owner.names.effortLabel);
+}
+
+function patchThreadUI(frontend) {
+  const timeline = patchTimeline(frontend);
+  const owner = openAsset(frontend, 'ownerWindow');
+  const effortLabel = findEffortLabel(owner);
+  const chat = openAsset(frontend, 'ChatView');
+  const { names: n, find, replace } = chat;
+  const change = (pattern, before, after) => {
+    const place = find(pattern);
+    const text = before(n);
+    if (place.split(text).length !== 2) throw Error('Unsupported T3 Code interface: ' + text);
+    replace(place, place.replace(text, () => after(n)));
+  };
+
+  // The open chat: its account and model, what runs, and the tasks it handed on.
+  find('«threadId»=«thread»?.id??null,«_a»=«isServer»?Math.max(');
+  find('«runtime»=«isServer»?«_u»:«thread»?.runtime??null,');
+  find('«providers»=«visible»((«_x»===void 0?void 0:«_m».get(«_x»))??«_none»,');
+  find('«effort»=«thread»===void 0?null:«_p»(«thread».modelSelection,');
+  find('modelLabel:«_m»,effortLabel:«effort»,');
+  find('projectedSubagents:«agents»,');
+  find('childSubagentShells:«shells»,', { repeated: true });
+  find('runs:«runs»,latestRun:«_l»,announcedRun');
+  find('(0,«jsx».jsx)(«icon»,{driverKind:', { repeated: true });
+  find('(0,«react».useRef)(«_v»)', { repeated: true });
+  change('(0,«jsx».jsx)(«context»,{value:«_v»,children:(0,«jsx».jsx)(«_timeline»,{turnNavigationRef:', () => `(${n.context},{`, () =>
+    `(RouterThread,{threadId:${n.threadId},selection:${n.thread}.modelSelection,effort:${n.effort},runtime:${n.runtime},providers:${n.providers},runs:${n.runs},agents:${n.agents},shells:${n.shells},`);
+
+  // Thread Details.
+  change('«_n».usage?(0,«jsx».jsx)(«usage»,{...«details».usage,environmentId:«details».environmentId,', () => `(${n.usage},{`, () => '(RouterUsage,{');
+  find('=«visible»(«useValue»(«config».providersValueAtom(«_n»))??«none»,«_o»),«_u»=«useSetting»(«showUsed»)');
+  find('let «_o»=«section»,«_k»;«_c»[«#»]===«_s»?«_k»=«_c»[«#»]:(«_k»=«_s»({$_hash:`«~»`,$_tree:`Usage limits`})');
+  change('className:`group/details-items`,children:[', () => 'children:[',
+    () => `children:[(0,${n.jsx}.jsx)(RouterRunning,{threadId:${n.details}.threadId}),`);
+
+  // The message box, and the account, model and options it will send.
+  change('=«_d»?(0,«jsx».jsx)(«composer»,{canOperateThread:', () => `(${n.composer},{`, () => '(RouterComposer,{');
+  chat.unpack({ forceExpandedOnMobile: '_mobile', activeThreadId: 'composerThread', activeThread: '_thread' });
+  change('(«picked»=«_make»(«_j»,«_i»,«_o»),«_c»[«#»]=«_j»,«_c»[«#»]=«_i»,«_c»[«#»]=«_o»,«_c»[«#»]=«picked»):«picked»=«_c»[«#»];let «_p»=«picked»,',
+    () => ';let ', () => `;useRouterPick(${n.composerThread},${n.picked});let `);
   // When the parent turn ends, Nightly moves the single-task timer to the footer.
-  const timer = pick('ref:e4(l,n,e.locale),className:`tabular-nums`}),(0,$.jsx)(F9,', 'ref:s4(u,n,e.locale),className:`tabular-nums`}),(0,$.jsx)(H9,');
-  chat = replaceOnce(chat, timer, timer.replace(pick('(0,$.jsx)(F9,', '(0,$.jsx)(H9,'),
-    pick('o?.task.kind==="subagent"?(0,$.jsx)(RouterBackgroundTarget,{taskId:o.task.taskId}):null,(0,$.jsx)(F9,', 's?.task.kind==="subagent"?(0,$.jsx)(RouterBackgroundTarget,{taskId:s.task.taskId}):null,(0,$.jsx)(H9,')));
-  chat = replaceOnce(chat, pick('usage:n.usage?(0,$.jsx)(iI,{...e.usage,', 'usage:n.usage?(0,$.jsx)(lI,{...e.usage,'),
-    'usage:n.usage?(0,$.jsx)(RouterUsage,{...e.usage,');
-  chat += `
-import {RouterTargetContext} from "./${path.basename(timelineFile)}";
+  change('className:`tabular-nums`}),(0,«jsx».jsx)(«_h»,{environmentId:«_e».environmentId,threadId:«_e».threadId,tasks:«_e».tasks,turnItems:«_e».turnItems,lineLabel:«_t»?void 0:«task»?.task.label})',
+    () => '}),', () => `}),${n.task}?.task.kind==="subagent"?(0,${n.jsx}.jsx)(RouterBackgroundTarget,{taskId:${n.task}.task.taskId}):null,`);
+  chat.append(`
+import {RouterTargetContext} from "./${path.basename(timeline.file)}";
+import {${effortLabel} as routerEffortLabel} from "./${path.basename(owner.file)}";
+const routerJsx=${n.jsx},routerReact=${n.react};
 ${routerWorkingTarget.toString()}
 function RouterBackgroundTarget({taskId}){
-  const current=(0,Z.use)(RouterTargetContext);
-  return taskId && current?.taskId===taskId ? (0,$.jsx)("span",{style:{display:"inline-flex",maxWidth:"32vw"},children:current.target}) : null;
+  const current=routerReact.use(RouterTargetContext);
+  return taskId && current?.taskId===taskId ? routerJsx.jsx("span",{style:{display:"inline-flex",maxWidth:"32vw"},children:current.target}) : null;
 }
 // What each open chat is running, or will use next, and what its message box has picked.
 const routerRuns=new Map(),routerPicks=new Map(),routerListeners=new Set();
@@ -86,11 +107,11 @@ function routerSubscribe(listener){
   return ()=>routerListeners.delete(listener);
 }
 function useRouterRun(threadId){
-  return (0,Z.useSyncExternalStore)(routerSubscribe,()=>routerRuns.get(threadId));
+  return routerReact.useSyncExternalStore(routerSubscribe,()=>routerRuns.get(threadId));
 }
 // A new chat has no saved account and model yet. Only its message box knows them.
 function useRouterPick(threadId,selection){
-  (0,Z.useEffect)(()=>{
+  routerReact.useEffect(()=>{
     if(!threadId) return;
     routerPublish(routerPicks,threadId,selection);
     return ()=>routerPublish(routerPicks,threadId,null);
@@ -98,8 +119,8 @@ function useRouterPick(threadId,selection){
 }
 function RouterFacts({current}){
   const rows=[["Account",current.account],["Model",current.model],["Effort",current.effort||"Default"]];
-  return (0,$.jsx)("dl",{children:rows.map(([name,value])=>(0,$.jsxs)("div",{children:[
-    (0,$.jsx)("dt",{children:name}),(0,$.jsx)("dd",{title:value,children:value||"Unknown"})]},name))});
+  return routerJsx.jsx("dl",{children:rows.map(([name,value])=>routerJsx.jsxs("div",{children:[
+    routerJsx.jsx("dt",{children:name}),routerJsx.jsx("dd",{title:value,children:value||"Unknown"})]},name))});
 }
 // Threads whose Thread Details are open. Those show the card themselves.
 const routerDetails=new Map();
@@ -111,15 +132,15 @@ function routerShowDetails(id,change){
 // Pinned to the top of Thread Details.
 function RouterRunning({threadId}){
   const current=useRouterRun(threadId);
-  (0,Z.useEffect)(()=>{
+  routerReact.useEffect(()=>{
     routerShowDetails(threadId,1);
     return ()=>routerShowDetails(threadId,-1);
   },[threadId]);
-  return (0,$.jsxs)("section",{className:"t3-router-running","aria-label":"Model Router",children:[
-    (0,$.jsxs)("header",{children:[(0,$.jsx)("strong",{children:current?.running?"Running now":"Next message"}),
-      (0,$.jsx)("span",{role:"status","data-running":Boolean(current?.running),children:current?.running?"Running":"Idle"})]}),
-    current ? (0,$.jsx)(RouterFacts,{current})
-      : (0,$.jsx)("p",{children:"Open a chat to see its account, model and effort."})
+  return routerJsx.jsxs("section",{className:"t3-router-running","aria-label":"Model Router",children:[
+    routerJsx.jsxs("header",{children:[routerJsx.jsx("strong",{children:current?.running?"Running now":"Next message"}),
+      routerJsx.jsx("span",{role:"status","data-running":Boolean(current?.running),children:current?.running?"Running":"Idle"})]}),
+    current ? routerJsx.jsx(RouterFacts,{current})
+      : routerJsx.jsx("p",{children:"Open a chat to see its account, model and effort."})
   ]});
 }
 // The same card at the top right of the chat, so it shows without opening
@@ -127,12 +148,12 @@ function RouterRunning({threadId}){
 const routerCardKey="t3-router-card";
 function RouterCard({threadId}){
   const current=useRouterRun(threadId);
-  const inDetails=(0,Z.useSyncExternalStore)(routerSubscribe,()=>routerDetails.has(threadId));
-  const [room,setRoom]=(0,Z.useState)(false);
-  const [picked,setPicked]=(0,Z.useState)(null);
-  const card=(0,Z.useRef)(null);
+  const inDetails=routerReact.useSyncExternalStore(routerSubscribe,()=>routerDetails.has(threadId));
+  const [room,setRoom]=routerReact.useState(false);
+  const [picked,setPicked]=routerReact.useState(null);
+  const card=routerReact.useRef(null);
   const shown=Boolean(current)&&!inDetails;
-  (0,Z.useLayoutEffect)(()=>{
+  routerReact.useLayoutEffect(()=>{
     const pane=shown&&card.current?.parentElement;
     if(!pane) return;
     // The message box is as wide as the messages. T3's chat width setting changes both.
@@ -157,59 +178,58 @@ function RouterCard({threadId}){
     setPicked(!open);
     try{ if(room) open ? localStorage.setItem(routerCardKey,"closed") : localStorage.removeItem(routerCardKey); }catch{}
   };
-  return (0,$.jsxs)("section",{ref:card,className:"t3-router-running t3-router-card","aria-label":"Model Router","data-open":open,"data-room":room,children:[
-    (0,$.jsxs)("button",{type:"button","aria-expanded":open,title:open?"Show less":"Show account, model and effort",onClick:toggle,children:[
-      (0,$.jsx)("span",{"data-running":current.running}),
-      (0,$.jsx)("strong",{role:"status",children:current.running?"Running now":"Next message"}),
-      open ? null : (0,$.jsx)("em",{children:current.model||current.account}),
-      (0,$.jsx)("svg",{viewBox:"0 0 12 12","aria-hidden":true,children:(0,$.jsx)("path",{d:open?"M2.5 7.5 6 4l3.5 3.5":"M2.5 4.5 6 8l3.5-3.5"})})
+  return routerJsx.jsxs("section",{ref:card,className:"t3-router-running t3-router-card","aria-label":"Model Router","data-open":open,"data-room":room,children:[
+    routerJsx.jsxs("button",{type:"button","aria-expanded":open,title:open?"Show less":"Show account, model and effort",onClick:toggle,children:[
+      routerJsx.jsx("span",{"data-running":current.running}),
+      routerJsx.jsx("strong",{role:"status",children:current.running?"Running now":"Next message"}),
+      open ? null : routerJsx.jsx("em",{children:current.model||current.account}),
+      routerJsx.jsx("svg",{viewBox:"0 0 12 12","aria-hidden":true,children:routerJsx.jsx("path",{d:open?"M2.5 7.5 6 4l3.5 3.5":"M2.5 4.5 6 8l3.5-3.5"})})
     ]}),
-    open ? (0,$.jsx)(RouterFacts,{current}) : null
+    open ? routerJsx.jsx(RouterFacts,{current}) : null
   ]});
 }
 // The same facts in one line at the top of the message box.
 function RouterComposer(props){
   const current=useRouterRun(props.activeThreadId);
   const facts=current ? [["Account",current.account],["Model",current.model],["Effort",current.effort||"Default"]] : [];
-  return (0,$.jsxs)($.Fragment,{children:[
-    current ? (0,$.jsx)("div",{className:"t3-router-chat",children:(0,$.jsxs)("div",{role:"status","aria-label":"Model Router",children:[
-      (0,$.jsx)("b",{"data-running":current.running,children:current.running?"Running":"Next"}),
-      facts.map(([name,value])=>(0,$.jsxs)("span",{title:name+": "+(value||"Unknown"),children:[(0,$.jsx)("i",{children:name}),value||"Unknown"]},name))
+  return routerJsx.jsxs(routerJsx.Fragment,{children:[
+    current ? routerJsx.jsx("div",{className:"t3-router-chat",children:routerJsx.jsxs("div",{role:"status","aria-label":"Model Router",children:[
+      routerJsx.jsx("b",{"data-running":current.running,children:current.running?"Running":"Next"}),
+      facts.map(([name,value])=>routerJsx.jsxs("span",{title:name+": "+(value||"Unknown"),children:[routerJsx.jsx("i",{children:name}),value||"Unknown"]},name))
     ]})}) : null,
-    (0,$.jsx)(${pick('IM', 'VM')},{...props})
+    routerJsx.jsx(${n.composer},{...props})
   ]});
 }
 function RouterThread({threadId,value,children,...props}){
   const active=routerWorkingTarget(props,routerEffortLabel);
   const {provider,account,label,taskId,running}=active;
   // Between runs, the runtime can still describe an earlier choice. Show the picker's.
-  const picked=(0,Z.useSyncExternalStore)(routerSubscribe,()=>routerPicks.get(threadId));
+  const picked=routerReact.useSyncExternalStore(routerSubscribe,()=>routerPicks.get(threadId));
   const shown=running ? active : routerWorkingTarget({...props,...(picked?{selection:picked,effort:null}:null),runtime:null,runs:[],agents:[]},routerEffortLabel);
   const model=shown.provider?.models?.find(m=>m.slug===shown.model)?.name||shown.model;
-  (0,Z.useEffect)(()=>{
+  routerReact.useEffect(()=>{
     if(!threadId) return;
     routerPublish(routerRuns,threadId,{running,account:shown.account,model,effort:shown.effort});
     return ()=>routerPublish(routerRuns,threadId,null);
   },[threadId,running,shown.account,model,shown.effort]);
-  const icon=provider?.driver ? (0,$.jsx)(${pick('fg', 'Kg')},{
+  const icon=provider?.driver ? routerJsx.jsx(${n.icon},{
     driverKind:provider.driver,displayName:account,accentColor:provider.accentColor,
     acpRegistryAgentId:provider.acpRegistryAgentId,acpRegistryIconUrl:provider.acpRegistryIconUrl,
     showBadge:false,className:"size-4 shrink-0",iconClassName:"size-4"
   }) : null;
-  const target=label ? (0,$.jsxs)("span",{className:"t3-working-target",title:label,
-    children:[icon,(0,$.jsx)("span",{className:"truncate",children:label})]}) : null;
-  return (0,$.jsxs)(RouterTargetContext,{value:{target,taskId},children:[(0,$.jsx)(${pick('E3', 'M3')},{value,children}),threadId?(0,$.jsx)(RouterCard,{threadId},threadId):null]});
+  const target=label ? routerJsx.jsxs("span",{className:"t3-working-target",title:label,
+    children:[icon,routerJsx.jsx("span",{className:"truncate",children:label})]}) : null;
+  return routerJsx.jsxs(RouterTargetContext,{value:{target,taskId},children:[routerJsx.jsx(${n.context},{value,children}),threadId?routerJsx.jsx(RouterCard,{threadId},threadId):null]});
 }
 ${AllCodexUsage.toString()}
 function RouterUsage(props){
   return AllCodexUsage(props,{
-    getProviders:(id,cwd)=>${pick('mt(wi(je.providersValueAtom(id))??ou,cwd)', 'Hn(sd(Be.providersValueAtom(id))??Su,cwd)')},
-    useShowUsed:()=>${pick('Ar(cI),Section:HF,NativeUsage:iI', 'Nr(pI),Section:qF,NativeUsage:lI')},runtime:$
+    getProviders:(environment,directory)=>${n.visible}(${n.useValue}(${n.config}.providersValueAtom(environment))??${n.none},directory),
+    useShowUsed:()=>${n.useSetting}(${n.showUsed}),Section:${n.section},NativeUsage:${n.usage},runtime:routerJsx
   });
 }
-`;
-  fs.writeFileSync(timelineFile, timeline);
-  fs.writeFileSync(chatFile, chat);
+`);
+  chat.save();
 }
 
 module.exports = { patchThreadUI };

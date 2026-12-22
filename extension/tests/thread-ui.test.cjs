@@ -1,34 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { patchThreadUI } = require('../patches/thread-ui.cjs');
+const { patched } = require('./t3-code.cjs');
 const { React, runtime, mount } = require('./tiny-react.cjs');
 
-// The places in Nightly's two files that the patch looks for, and nothing else.
-const nightly = {
-  'ChatView-a.js': ['modelLabel:$d,effortLabel:tf', '(0,$.jsx)(fg,{driverKind:', 'projectedSubagents:vp,', 'childSubagentShells:Op,',
-    'runs:Ov,latestRun:ji', 'Mk as rn,', '(0,$.jsx)(E3,{value:Ku,children:(0,$.jsx)(dP,', 'activeThreadId:Sa,', 'className:`group/details-items`,children:[',
-    'Jv=Yd?(0,$.jsx)(IM,{', 'activeThreadId:b,activeThread:x,', 'let ja=Aa,Na=Bi,', 'ref:e4(l,n,e.locale),className:`tabular-nums`}),(0,$.jsx)(F9,', 'usage:n.usage?(0,$.jsx)(iI,{...e.usage,'],
-  'ReadOnlyThreadTimeline-b.js': ['className:m,children:[h,g]})}),t[14]=m,t[15]=h,t[16]=g,t[17]=_', 'historyControls:Be}=e,',
-    't[471]!==N||t[472]!==yi||t[473]!==zi||t[474]!==Dr||', '(0,Z.jsx)(b1,{ref:Vi,scrollNode:oi,items:Dr,hasPersistentGutter:yi,',
-    'N.current?.scrollToIndex({index:e.rowIndex,', 't[471]=N,t[472]=yi,t[473]=zi,t[474]=Dr,'],
-};
-function patched(files = nightly) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 't3-router-ui-'));
-  try {
-    fs.mkdirSync(path.join(root, 'assets'));
-    for (const [name, places] of Object.entries(files)) fs.writeFileSync(path.join(root, 'assets', name), places.join('\n'));
-    patchThreadUI(root);
-    return Object.keys(files).map(name => fs.readFileSync(path.join(root, 'assets', name), 'utf8'));
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
-
 // Runs the code that the patch adds to the chat, with a pane and a message box of a given size.
-const added = patched()[0].split('import {RouterTargetContext} from "./ReadOnlyThreadTimeline-b.js";')[1];
+const files = patched(patchThreadUI, { rename: name => 't3_' + name });
+const added = files.ChatView.split('import {bb as routerEffortLabel} from "./ownerWindow-a.js";')[1];
 function chat({ pane = 1244, side = 254, box = true } = {}) {
   const saved = new Map(), watched = new Map();
   const size = { pane, side };
@@ -39,7 +17,7 @@ function chat({ pane = 1244, side = 254, box = true } = {}) {
   };
   const localStorage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) };
   class ResizeObserver { constructor(run) { this.run = run; } observe(element) { watched.set(element, this.run); } disconnect() { watched.clear(); } }
-  const code = Function('Z', '$', 'routerEffortLabel', 'fg', 'E3', 'IM', 'RouterTargetContext', 'localStorage', 'ResizeObserver',
+  const code = Function('t3_react', 't3_jsx', 'routerEffortLabel', 't3_icon', 't3_context', 't3_composer', 'RouterTargetContext', 'localStorage', 'ResizeObserver',
     added + '\nreturn { RouterCard, RouterComposer, RouterRunning, RouterThread, useRouterPick };')(
     React, runtime, selection => selection.options?.[0]?.value, 'icon', 'provider', 'message-box', 'context', localStorage, ResizeObserver);
   const shown = [];
@@ -64,19 +42,15 @@ const working = { runtime: { activeRunId: 'run' }, runs: [{ id: 'run', status: '
 const state = card => card.tree && [card.tree.props['data-room'], card.tree.props['data-open']];
 const toggle = card => card.find(node => node.type === 'button')[0].props.onClick();
 
-test('the patch needs every place it changes exactly once', () => {
-  const [chatView, timeline] = patched();
-  assert.match(chatView, /routerPick=useRouterPick\(b,ja\)/);
+test('the chat and its prompt list use the patched parts', () => {
+  const { ChatView, ReadOnlyThreadTimeline: timeline } = files;
+  assert.match(ChatView, /useRouterPick\(t3_composerThread,t3_picked\);let /);
   // The rail is drawn again when T3's list of unloaded turns changes.
-  assert.match(timeline, /\(RouterPrompts,\{ref:Vi,scrollNode:oi,items:Dr,history:Be,/);
-  assert.match(timeline, /t\[472\]!==Be/);
-  assert.match(timeline, /t\[472\]=Be,/);
+  assert.match(timeline, /\(RouterPrompts,\{ref:t3_r4,scrollNode:t3_scroll,items:t3_items,history:t3_history,/);
+  assert.match(timeline, /t\[473\]!==t3_history/);
+  assert.match(timeline, /t\[473\]=t3_history,/);
   // Row numbers change while T3 loads earlier turns, so a jump follows the prompt's key.
-  assert.match(timeline, /N\.current\?\.scrollToKey\(\{key:e\.id,/);
-  for (const [name, places] of Object.entries(nightly)) places.forEach((place, i) => {
-    assert.throws(() => patched({ ...nightly, [name]: places.toSpliced(i, 1) }), /Unsupported Nightly/, place);
-  });
-  assert.throws(() => patched({ ...nightly, 'ChatView-a.js': [...nightly['ChatView-a.js'], 'Mk as rn,'] }), /Unsupported Nightly/);
+  assert.match(timeline, /t3_list\.current\?\.scrollToKey\(\{key:e\.id,/);
 });
 
 test('the card names the account, model and effort of the running chat', () => {

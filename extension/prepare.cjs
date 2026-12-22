@@ -3,24 +3,55 @@ const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
 const { createServer } = require('node:net');
 
-// Minified symbols require a known adapter; identical complete frontends can reuse it.
-const supported = new Map([
-  ['e6cb4d2b6582', '0.1.18-nightly.20261221.6587'],
-  ['28f2c2db5c86', '0.1.18-nightly.20261222.6627'],
-]);
+const { spawnSync } = require('node:child_process');
+const os = require('node:os');
+const { openArchive, frontendFingerprint } = require('./compatibility.cjs');
+const { patchPicker } = require('./patches/account-limit.cjs');
+const { patchThreadUI } = require('./patches/thread-ui.cjs');
+const { patchSubmission } = require('./patches/submission.cjs');
 
-const { openArchive, frontendFingerprint, resolveProfile } = require('./compatibility.cjs');
+// Builds the extension was tried with. Other builds work when the patches find everything
+// they need, and the check then says that the build is untested.
+const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640'];
+const patched = /^(ChatView|ProviderModelPicker|ReadOnlyThreadTimeline|ownerWindow)-.*\.js$/;
 
+/** Applies every patch to a copy of the frontend. Throws when a place is missing or not unique. */
+function applyPatches(frontend) {
+  patchPicker(frontend);
+  patchThreadUI(frontend);
+  patchSubmission(frontend);
+  const assets = path.join(frontend, 'assets');
+  for (const name of fs.readdirSync(assets).filter(name => patched.test(name))) {
+    const module = path.join(assets, name + '.check.mjs');
+    fs.copyFileSync(path.join(assets, name), module);
+    try {
+      if (spawnSync(process.execPath, ['--check', module]).status !== 0) throw Error('Unsupported T3 Code interface: the patched ' + name + ' is not valid');
+    } finally { fs.rmSync(module); }
+  }
+}
+
+/** Tries the patches on a temporary copy of the files they change. */
 function checkBuild(resources) {
   const app = openArchive(path.join(resources, 'app.asar'));
+  let version;
+  try { version = JSON.parse(app.read(app.lookup('package.json'))).version; } finally { app.close(); }
+  const trial = fs.mkdtempSync(path.join(os.tmpdir(), 't3-router-check-'));
+  const server = openArchive(path.join(resources, 'server.asar'));
   try {
-    const build = JSON.parse(app.read(app.lookup('package.json')));
-    return resolveProfile(build, supported,
-      supported.has(build.t3codeCommitHash) ? null : frontendFingerprint(resources),
-      require('./compatibility-fingerprints.json'));
+    const assets = server.lookup('apps/server/dist/client/assets').files;
+    fs.mkdirSync(path.join(trial, 'assets'));
+    for (const name of Object.keys(assets).filter(name => patched.test(name))) {
+      fs.writeFileSync(path.join(trial, 'assets', name), server.read(assets[name]));
+    }
+    applyPatches(trial);
+  } catch (error) {
+    throw Error(`The extension does not fit T3 Code ${version}. Restore the bundled frontend and check for a router update. The desktop app and MCP server remain available.\n${error.message}`);
   } finally {
-    app.close();
+    server.close();
+    fs.rmSync(trial, { recursive: true, force: true });
   }
+  console.log(tested.includes(version) ? `T3 Code ${version} is supported.`
+    : `T3 Code ${version} is newer or older than the tested builds. The extension found everything it needs in it.`);
 }
 
 async function prepare() {
@@ -30,7 +61,6 @@ async function prepare() {
     throw new Error('Expected absolute paths for resources, destination, router root and router CLI');
   }
   const appPath = path.join(resources, 'app.asar');
-  const nightly6627 = checkBuild(resources) === '28f2c2db5c86';
   const archive = openArchive(path.join(resources, 'server.asar'));
   try {
     const client = archive.lookup('apps/server/dist/client');
@@ -50,9 +80,7 @@ async function prepare() {
       }
     }
     extract(client, frontend);
-    require('./patches/account-limit.cjs').patchPicker(frontend, nightly6627);
-    require('./patches/thread-ui.cjs').patchThreadUI(frontend, nightly6627);
-    require('./patches/submission.cjs').patchSubmission(frontend, nightly6627);
+    applyPatches(frontend);
     const slot = createServer();
     const port = await new Promise((resolve, reject) => {
       slot.once('error', reject);
@@ -76,7 +104,7 @@ async function prepare() {
     // importer to the same revision, including lazy routes and shared contexts.
     const assets = path.join(frontend, 'assets');
     const imports = {};
-    for (const name of fs.readdirSync(assets).filter(n => /^(ChatView|ProviderModelPicker|ReadOnlyThreadTimeline|ownerWindow)-.*\.js$/.test(n))) {
+    for (const name of fs.readdirSync(assets).filter(n => patched.test(n))) {
       const hash = createHash('sha256').update(fs.readFileSync(path.join(assets, name))).digest('hex').slice(0, 16);
       imports['/assets/' + name] = '/assets/' + name + '?router=' + hash;
     }
