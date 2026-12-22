@@ -14,6 +14,7 @@ macro_rules! pattern {
 }
 
 mod ai;
+pub(crate) use ai::decision_schema;
 mod assist;
 pub use assist::{Favor, Style, enhance_instruction};
 mod domain;

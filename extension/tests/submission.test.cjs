@@ -76,6 +76,7 @@ async function fixture(t) {
   let answer = () => ({ status: 'completed' });
   let confirm = true;
   let structuredThinkingOutput = true;
+  let thinkingGoal = 'Fix the parser';
   const environment = 'isolated-t3';
   const report = status => reports.push(status);
   const makeRouter = () => makeSubmissionRouter({
@@ -112,15 +113,20 @@ async function fixture(t) {
   const native = {
     read: async id => structuredClone(state(id)),
     interrupt: async () => {},
-    classify: async ({ text, thread, message, selection }) => {
+    classify: async ({ text, thread, message, selection, schema }) => {
       classifications.push({ thread, message, selection });
       const { choice } = JSON.parse(text.slice(text.indexOf('\n') + 1));
+      assert.ok(schema.properties.tasks.items.required.includes('goal'));
+      if (choice.routingMode !== 'Prompt' && !choice.fixedSteps.length) {
+        assert.equal(schema.properties.tasks.items.properties.goal.minLength, 1);
+        assert.equal(new RegExp(schema.properties.tasks.items.properties.goal.pattern).test('   '), false);
+      }
       const account = choice.accounts[0];
       const model = Object.keys(account.models)[0];
       const decision = {
         revision: choice.revision,
         tasks: [{
-          kind: 'Change', profile: 'Build', goal: 'Fix the parser',
+          kind: 'Change', profile: 'Build', ...(thinkingGoal === undefined ? {} : { goal: thinkingGoal }),
           account: account.account, model, effort: account.models[model][0], reason: 'One source change',
         }],
       };
@@ -171,6 +177,7 @@ async function fixture(t) {
     status, save, command, send, prepare, finish, until, makeRouter, requestedRouter,
     setAnswer: next => { answer = next; }, setConfirm: next => { confirm = next; },
     useThinkingMessage: () => { structuredThinkingOutput = false; },
+    setThinkingGoal: value => { thinkingGoal = value; },
   };
 }
 
@@ -278,6 +285,20 @@ test('routing AI runs once before an Auto turn; file-specific exclusions remain 
   assert.equal(f.calls.filter(call => call.action === 'start').length, 1);
   assert.equal(f.calls.filter(call => call.action === 'decision').length, 1);
   assert.equal(f.messages[0].input.message.text, i.prompt);
+});
+
+test('missing and blank AI goals never dispatch the user request', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  await f.save({ RoutingMode: 'Auto', AiRouting: true });
+  for (const goal of [undefined, '', '   ']) {
+    f.setThinkingGoal(goal);
+    const input = f.input({ prompt: 'Build an interactive visual map.' });
+    await assert.rejects(f.prepare(input), /Missing or invalid AI goal/);
+    assert.equal(f.messages.length, 0);
+    assert.equal(input.prompt, 'Build an interactive visual map.');
+    assert.equal((await f.status(input)).phase, 'closed');
+  }
+  assert.equal(f.calls.some(call => call.action === 'arm'), false);
 });
 
 test('the MCP guard recognizes routed and thinking threads even if the request was rephrased', { skip: !cli }, async t => {

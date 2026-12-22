@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.3
+
+- Fixed AI planning producing missing or blank task goals in Auto and adaptive Mission routing. The output schema now requires the same goal fields the router validates, while Prompt and fixed scripts retain their existing wording.
+- Both the extension and desktop planner now use the same schema for the selected mode. Prompt enhancement also requires a nonblank improved prompt when enabled.
+- Incomplete decisions still stop before sending and leave the user's draft intact.
+
 ## 1.6.2
 
 - Fixed prompt enhancement failing to find existing text in a new chat. Missing draft and project errors now give distinct instructions.

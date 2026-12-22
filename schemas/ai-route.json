@@ -63,7 +63,8 @@
           "account",
           "model",
           "effort",
-          "reason"
+          "reason",
+          "goal"
         ]
       }
     }

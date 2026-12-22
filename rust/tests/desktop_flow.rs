@@ -173,7 +173,8 @@ if "%CASE%"=="ai" goto ai
 echo {"threadId":"th","runId":"%receipt%","status":"completed","output":{"tasks":[{"kind":"Explain","complexity":"normal","goal":"Explain the fallback"}]}}
 exit /b 0
 :ai
-if not "%~8"=="schemas/ai-route.json" exit /b 3
+if not exist "%~8" exit /b 3
+copy /y "%~8" captured-ai-schema.json >nul
 echo {"threadId":"th","runId":"%receipt%","status":"completed","output":{"revision":"%ROUTE_REV%","tasks":[{"kind":"Explain","profile":"Survey","goal":"Explain the workflow","account":"backup_codex","model":"gpt-6.1-terra","effort":"high","reason":"Explain the full control flow."}]}}
 exit /b 0
 :limit
@@ -196,6 +197,12 @@ exit /b 2
             .output()
             .unwrap();
         let saved = st.mission().unwrap();
+        if mode == "ai" {
+            let schema: Value = serde_json::from_slice(&fs::read(temp.path().join("captured-ai-schema.json")).unwrap()).unwrap();
+            let item = &schema["properties"]["tasks"]["items"];
+            assert!(item["required"].as_array().unwrap().contains(&json!("goal")));
+            assert_eq!(item["properties"]["goal"]["minLength"], 1);
+        }
         let retry = mode == "limit" || (action == "suggest-plan" && mode == "auth");
         assert_eq!(
             out.status.success(),

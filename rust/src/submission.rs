@@ -154,9 +154,10 @@ pub(crate) fn handle(root: &Store, request: &V) -> Result<V> {
                 let mode = st.locked("router_mode", json!({}), None)?;
                 plan["thinkingFallback"] = mode["fallback"].clone();
                 save_phase(&path, &mut journal, "choosing")?;
+                let schema = engine::decision_schema(&plan)?;
                 return Ok(json!({
                     "enabled":true, "choice":plan, "thinking":thinking["candidates"],
-                    "schema":serde_json::from_str::<V>(include_str!("../../schemas/ai-route.json"))?,
+                    "schema":schema,
                 }));
             }
             let auto_accept_enhanced = st

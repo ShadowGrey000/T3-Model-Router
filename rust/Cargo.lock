@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "t3-model-router"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "anyhow",
  "chrono",

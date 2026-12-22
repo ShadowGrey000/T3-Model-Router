@@ -60,6 +60,28 @@ The router rechecks limits before dispatch.";
 /// What the AI returns for a part the user's settings decide.
 const PRESET: &str = "preset";
 
+/// Constrain the planning reply to the same fields that route() validates.
+pub(crate) fn decision_schema(choice: &Value) -> Result<Value> {
+    let mut schema: Value = serde_json::from_str(include_str!("../../../schemas/ai-route.json"))?;
+    let tasks = &mut schema["properties"]["tasks"];
+    tasks["maxItems"] = choice["maxTasks"].clone();
+    let adaptive = choice["routingMode"] != "Prompt"
+        && choice["fixedSteps"].as_array().is_none_or(|steps| steps.is_empty());
+    if adaptive {
+        tasks["items"]["properties"]["goal"]["minLength"] = json!(1);
+        tasks["items"]["properties"]["goal"]["pattern"] = json!(r"\S");
+    }
+    if choice["routingMode"] == "Prompt" || !adaptive {
+        tasks["minItems"] = choice["maxTasks"].clone();
+    }
+    if choice["improvePrompt"].is_string() {
+        schema["required"].as_array_mut().unwrap().push(json!("prompt"));
+        schema["properties"]["prompt"]["minLength"] = json!(1);
+        schema["properties"]["prompt"]["pattern"] = json!(r"\S");
+    }
+    Ok(schema)
+}
+
 /// The accounts the AI may start a task on: those with the highest priority that
 /// still have quota. A lower one would lose its place at dispatch.
 pub(super) fn pickable<'a>(settings: &'a Settings, plan: &Mission) -> Result<Vec<&'a str>> {

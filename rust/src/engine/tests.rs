@@ -902,6 +902,42 @@ fn ai_auto_routes_semantic_steps_and_manual_override_wins() {
 }
 
 #[test]
+fn ai_goal_schema_matches_each_mode_and_invalid_goals_never_save() {
+    let mut h = Harness::new();
+    h.defaults("Automatic", true);
+    for mode in ["Auto", "Mission", "Prompt"] {
+        h.call("router_mode", json!({"aiRouting":true,"routingMode":mode})).unwrap();
+        let text = "Build an interactive visual map.";
+        let req = h.plan(text);
+        let schema = super::decision_schema(&req).unwrap();
+        let item = &schema["properties"]["tasks"]["items"];
+        assert!(item["required"].as_array().unwrap().contains(&json!("goal")));
+        if mode == "Prompt" {
+            assert!(item["properties"]["goal"]["minLength"].is_null());
+            continue;
+        }
+        assert_eq!(item["properties"]["goal"]["minLength"], 1);
+        assert_eq!(item["properties"]["goal"]["pattern"], r"\S");
+        let before = h.mission.clone();
+        for goal in [None, Some(""), Some("   "), Some("\0")] {
+            let mut task = selection("backup_codex");
+            if let Some(goal) = goal { task["goal"] = json!(goal); }
+            let error = h.call("router_plan", json!({"mission":text,"aiDecision":{
+                "revision":req["revision"],"tasks":[task]
+            }})).unwrap_err();
+            assert!(error.to_string().contains("AI goal"), "{error}");
+            assert_eq!(h.mission, before);
+        }
+    }
+    let schema = super::decision_schema(&json!({"routingMode":"Mission","maxTasks":2,
+        "fixedSteps":[{},{}], "improvePrompt":"Rewrite"})).unwrap();
+    assert_eq!(schema["properties"]["tasks"]["minItems"], 2);
+    assert_eq!(schema["properties"]["tasks"]["maxItems"], 2);
+    assert!(schema["properties"]["tasks"]["items"]["properties"]["goal"]["minLength"].is_null());
+    assert!(schema["required"].as_array().unwrap().contains(&json!("prompt")));
+}
+
+#[test]
 fn ai_preserves_ordered_script_and_pins() {
     let mut h = Harness::new();
     h.defaults("Automatic", true);
