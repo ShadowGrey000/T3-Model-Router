@@ -910,6 +910,7 @@ fn ai_goal_schema_matches_each_mode_and_invalid_goals_never_save() {
         let text = "Build an interactive visual map.";
         let req = h.plan(text);
         let schema = super::decision_schema(&req).unwrap();
+        assert!(!schema.to_string().contains(r#""pattern":"#));
         let item = &schema["properties"]["tasks"]["items"];
         assert!(item["required"].as_array().unwrap().contains(&json!("goal")));
         if mode == "Prompt" {
@@ -917,7 +918,6 @@ fn ai_goal_schema_matches_each_mode_and_invalid_goals_never_save() {
             continue;
         }
         assert_eq!(item["properties"]["goal"]["minLength"], 1);
-        assert_eq!(item["properties"]["goal"]["pattern"], r"\S");
         let before = h.mission.clone();
         for goal in [None, Some(""), Some("   "), Some("\0")] {
             let mut task = selection("backup_codex");
@@ -931,6 +931,8 @@ fn ai_goal_schema_matches_each_mode_and_invalid_goals_never_save() {
     }
     let schema = super::decision_schema(&json!({"routingMode":"Mission","maxTasks":2,
         "fixedSteps":[{},{}], "improvePrompt":"Rewrite"})).unwrap();
+    assert!(schema["properties"]["prompt"].get("pattern").is_none());
+    assert_eq!(schema["properties"]["prompt"]["minLength"], 1);
     assert_eq!(schema["properties"]["tasks"]["minItems"], 2);
     assert_eq!(schema["properties"]["tasks"]["maxItems"], 2);
     assert!(schema["properties"]["tasks"]["items"]["properties"]["goal"]["minLength"].is_null());

@@ -67,9 +67,9 @@ pub(crate) fn decision_schema(choice: &Value) -> Result<Value> {
     tasks["maxItems"] = choice["maxTasks"].clone();
     let adaptive = choice["routingMode"] != "Prompt"
         && choice["fixedSteps"].as_array().is_none_or(|steps| steps.is_empty());
+    // T3 disables regex patterns in output schemas. valid_text rejects whitespace-only replies.
     if adaptive {
         tasks["items"]["properties"]["goal"]["minLength"] = json!(1);
-        tasks["items"]["properties"]["goal"]["pattern"] = json!(r"\S");
     }
     if choice["routingMode"] == "Prompt" || !adaptive {
         tasks["minItems"] = choice["maxTasks"].clone();
@@ -77,7 +77,6 @@ pub(crate) fn decision_schema(choice: &Value) -> Result<Value> {
     if choice["improvePrompt"].is_string() {
         schema["required"].as_array_mut().unwrap().push(json!("prompt"));
         schema["properties"]["prompt"]["minLength"] = json!(1);
-        schema["properties"]["prompt"]["pattern"] = json!(r"\S");
     }
     Ok(schema)
 }

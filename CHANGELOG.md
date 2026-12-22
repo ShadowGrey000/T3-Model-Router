@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.4
+
+- Fixed “The output schema is not a usable JSON Schema” blocking AI routing and prompt enhancement in T3 Code. T3 disables regular expressions in output schemas. The router still checks for blank goals and enhanced prompts before sending.
+
 ## 1.6.3
 
 - Fixed AI planning producing missing or blank task goals in Auto and adaptive Mission routing. The output schema now requires the same goal fields the router validates, while Prompt and fixed scripts retain their existing wording.

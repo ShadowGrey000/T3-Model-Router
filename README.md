@@ -44,7 +44,7 @@ Run the same command to update. Your settings and history are kept. To remove ev
 
 ## T3 Code version
 
-Router 1.6.3 supports **T3 Code Nightly [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.6.4 supports **T3 Code Nightly [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |

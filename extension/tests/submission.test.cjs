@@ -116,10 +116,10 @@ async function fixture(t) {
     classify: async ({ text, thread, message, selection, schema }) => {
       classifications.push({ thread, message, selection });
       const { choice } = JSON.parse(text.slice(text.indexOf('\n') + 1));
+      assert.doesNotMatch(JSON.stringify(schema), /"pattern":/, "T3 disables schema patterns");
       assert.ok(schema.properties.tasks.items.required.includes('goal'));
       if (choice.routingMode !== 'Prompt' && !choice.fixedSteps.length) {
         assert.equal(schema.properties.tasks.items.properties.goal.minLength, 1);
-        assert.equal(new RegExp(schema.properties.tasks.items.properties.goal.pattern).test('   '), false);
       }
       const account = choice.accounts[0];
       const model = Object.keys(account.models)[0];
