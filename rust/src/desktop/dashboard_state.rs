@@ -80,6 +80,22 @@ pub(super) fn project_name(workspace: &str, project: Option<&str>) -> String {
         .to_owned()
 }
 
+/// Prompt text with T3's attachment links reduced to the file name.
+pub(super) fn readable(prompt: &str) -> std::borrow::Cow<'_, str> {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\[([^\]\n]+)\]\(t3-context://[^)\s]*\)").expect("link pattern")
+    });
+    LINK.replace_all(prompt, "$1")
+}
+
+fn prompt_title(prompt: &str) -> Option<String> {
+    // The start is enough for a title, also for a very long prompt.
+    let end = prompt.char_indices().nth(2000).map_or(prompt.len(), |(at, _)| at);
+    let text = readable(&prompt[..end]);
+    let line = super::now::preview(super::now::first_line(&text), 90);
+    (!line.is_empty()).then_some(line)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Route<'a> {
     pub account: &'a str,
@@ -172,7 +188,8 @@ impl AccountLabels {
                 .get(route.account)
                 .map_or("", |(_, provider)| provider)
         } else {
-            route.provider
+            // Runs record T3's driver name, planned routes the account's label.
+            crate::provider(route.provider).0
         }
     }
 }
@@ -225,6 +242,7 @@ impl<'a> Entry<'a> {
         let chat = record
             .chat_title
             .clone()
+            .or_else(|| record.prompt.as_deref().and_then(prompt_title))
             .or_else(|| chat_key.as_ref().and(scope.thread_id.clone()))
             .unwrap_or_else(|| "Local request".into());
         let done = record

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod legacy;
 mod router;
 mod storage;
 pub(crate) use router::{RouterUpdate, seal_task_ids, tracks};

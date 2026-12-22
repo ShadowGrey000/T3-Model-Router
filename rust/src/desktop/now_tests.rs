@@ -99,6 +99,145 @@ fn summary_and_filters_scope_requests_even_when_they_share_a_chat() {
 }
 
 #[test]
+fn a_request_without_a_chat_is_named_after_its_prompt() {
+    let title = |prompt: Option<&str>| {
+        let now = Utc::now();
+        let mut record = request(1, "Completed", now);
+        record.scope.identity_source = IdentitySource::LocalOnly;
+        record.chat_title = None;
+        record.prompt = prompt.map(str::to_owned);
+        let snapshot = Snapshot {
+            live: vec![record],
+            ..Snapshot::default()
+        };
+        state::entries(&snapshot, &[], now, &BTreeMap::new())[0].chat.clone()
+    };
+    assert_eq!(title(Some("\n  Fix the login  \nand more")), "Fix the login");
+    assert_eq!(
+        title(Some("[Notes.txt](t3-context://v1/file/file_1) do these")),
+        "Notes.txt do these"
+    );
+    assert_eq!(title(None), "Local request");
+    // T3's title can be missing for a short run. Its chat ID says less than the prompt.
+    let now = Utc::now();
+    let mut untitled = request(1, "Completed", now);
+    untitled.chat_title = None;
+    let snapshot = Snapshot {
+        live: vec![untitled],
+        ..Snapshot::default()
+    };
+    let plans = BTreeMap::new();
+    let entry = &state::entries(&snapshot, &[], now, &plans)[0];
+    assert!(entry.chat_key.is_some());
+    assert_eq!(entry.chat, "Original prompt 1");
+    assert_eq!(title(Some("  \n ")), "Local request");
+    assert!(title(Some(&"界".repeat(9000))).chars().count() <= 91);
+}
+
+#[test]
+fn every_filter_that_hides_requests_is_named_and_removable() {
+    let now = Utc::now();
+    let snapshot = Snapshot {
+        live: vec![request(1, "Executing", now)],
+        ..Snapshot::default()
+    };
+    let plans = BTreeMap::new();
+    let entries = state::entries(&snapshot, &[], now, &plans);
+    let accounts = AccountLabels::new(&V::Null);
+    let mut prefs = DashboardPreferences::default();
+    assert!(filters::active(&prefs, &entries, &accounts).is_empty());
+    prefs.statuses = vec![ObservedStatus::Failed];
+    let f = &mut prefs.filters;
+    f.metric = Some(DashboardMetric::CompletedRequests);
+    f.request_state = DashboardRequestState::Failed;
+    f.time_range = DashboardTimeRange::Hour;
+    f.project = Some(entries[0].project_key.clone());
+    f.search = "word".into();
+    for field in [&mut f.chat, &mut f.account, &mut f.provider, &mut f.model, &mut f.effort, &mut f.routing] {
+        *field = Some("x".into());
+    }
+    let mut left = filters::active(&prefs, &entries, &accounts);
+    assert_eq!(left.len(), 12);
+    assert_eq!(left[0].0, "Completed requests");
+    while let Some((name, clear)) = left.first() {
+        clear(&mut prefs);
+        let next = filters::active(&prefs, &entries, &accounts);
+        assert_eq!(next.len(), left.len() - 1, "{name}");
+        left = next;
+    }
+    assert_eq!(prefs, DashboardPreferences::default());
+}
+
+#[test]
+fn a_clicked_counter_is_forgotten_after_a_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = eg::Context::default();
+    let open = || {
+        let mut ui = Now::new(Store::new(temp.path(), "").unwrap(), &ctx);
+        let limit = Instant::now() + Duration::from_secs(5);
+        while ui.last_saved.is_none() && Instant::now() < limit {
+            ui.apply_updates(&ctx, &V::Null);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ui
+    };
+    let mut ui = open();
+    ui.prefs.filters.metric = Some(DashboardMetric::CompletedRequests);
+    ui.prefs.compact = true;
+    ui.save_preferences(true);
+    assert!(ui.prefs.filters.metric.is_some());
+    ui.shutdown();
+    let ui = open();
+    assert!(ui.prefs.compact);
+    assert_eq!(ui.prefs.filters.metric, None);
+    ui.shutdown();
+}
+
+#[test]
+fn a_running_and_a_planned_route_name_the_same_provider() {
+    let accounts = AccountLabels::new(&json!({"Accounts":[{"Alias":"main","Driver":"codex"}]}));
+    let planned = state::Route {
+        account: "main",
+        ..Default::default()
+    };
+    let running = state::Route {
+        provider: "codex",
+        ..planned
+    };
+    assert_eq!(accounts.provider(planned), "ChatGPT");
+    assert_eq!(accounts.provider(running), "ChatGPT");
+}
+
+#[test]
+fn a_task_count_is_readable_and_absent_without_tasks() {
+    let now = Utc::now();
+    let mut empty = request(2, "Completed", now);
+    empty.tasks.clear();
+    let snapshot = Snapshot {
+        history: vec![request(1, "Completed", now), empty],
+        ..Snapshot::default()
+    };
+    let plans = BTreeMap::new();
+    let entries = state::entries(&snapshot, &snapshot.history, now, &plans);
+    let shown = |entry: &Entry<'_>| {
+        let ctx = eg::Context::default();
+        let mut words = String::new();
+        let out = ctx.run(eg::RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| cards::progress(ui, entry));
+        });
+        for shape in &out.shapes {
+            if let crate::Shape::Text(text) = &shape.shape {
+                assert!(shape.clip_rect.contains_rect(text.visual_bounding_rect()));
+                words.push_str(text.galley.text());
+            }
+        }
+        words
+    };
+    assert_eq!(shown(&entries[0]), format!("{} / 2 tasks", entries[0].done));
+    assert_eq!(shown(&entries[1]), "No tasks recorded");
+}
+
+#[test]
 fn expanded_maps_with_shared_task_ids_lay_out_independently_at_both_widths() {
     let now = Utc::now();
     let snapshot = Snapshot {
@@ -206,7 +345,7 @@ fn each_live_filter_and_search_field_matches_only_the_intended_entries() {
             .collect::<Vec<_>>()
     };
     assert!(entries[2].chat_key.is_none());
-    assert_eq!(entries[2].chat, "Local request");
+    assert_eq!(entries[2].chat, "Original prompt 3");
     let mut prefs = DashboardPreferences::default();
     assert_eq!(prefs.view, DashboardView::All);
     assert_eq!(matching(&prefs), [0, 1, 2]);

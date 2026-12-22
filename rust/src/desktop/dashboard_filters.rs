@@ -204,6 +204,112 @@ pub(super) fn panel(
     });
 }
 
+fn label<T: Copy + PartialEq>(value: T, options: &[(T, &'static str)]) -> &'static str {
+    options
+        .iter()
+        .find(|(option, _)| *option == value)
+        .map_or("", |(_, label)| *label)
+}
+
+type Clear = fn(&mut DashboardPreferences);
+
+/// Every filter that hides requests, with what removes it.
+pub(super) fn active(
+    prefs: &DashboardPreferences,
+    entries: &[Entry<'_>],
+    accounts: &AccountLabels,
+) -> Vec<(String, Clear)> {
+    let f = &prefs.filters;
+    let mut found: Vec<(String, Clear)> = Vec::new();
+    if let Some(metric) = f.metric {
+        found.push((metric_name(metric).into(), |p| p.filters.metric = None));
+    }
+    if f.request_state != DashboardRequestState::All {
+        found.push((
+            format!("{} requests", label(f.request_state, STATES)),
+            |p| p.filters.request_state = DashboardRequestState::All,
+        ));
+    }
+    if f.time_range != DashboardTimeRange::Any {
+        found.push((label(f.time_range, TIMES).into(), |p| {
+            p.filters.time_range = DashboardTimeRange::Any
+        }));
+    }
+    if !prefs.statuses.is_empty() {
+        let names: Vec<_> = prefs.statuses.iter().map(|v| status_name(*v)).collect();
+        found.push((names.join(", "), |p| p.statuses.clear()));
+    }
+    let gone = || "unavailable".to_owned();
+    if let Some(key) = &f.project {
+        let entry = entries.iter().find(|entry| &entry.project_key == key);
+        let name = entry.map_or_else(gone, |entry| entry.project.clone());
+        found.push((format!("Project {name}"), |p| p.filters.project = None));
+    }
+    if let Some(key) = &f.chat {
+        let entry = entries.iter().find(|entry| entry.chat_key.as_ref() == Some(key));
+        let name = entry.map_or_else(gone, |entry| entry.chat.clone());
+        found.push((format!("Chat {name}"), |p| p.filters.chat = None));
+    }
+    if let Some(alias) = &f.account {
+        found.push((format!("Account {}", accounts.name(alias)), |p| {
+            p.filters.account = None
+        }));
+    }
+    let fields: [(&str, &Option<String>, Clear); 4] = [
+        ("Provider", &f.provider, |p| p.filters.provider = None),
+        ("Model", &f.model, |p| p.filters.model = None),
+        ("Effort", &f.effort, |p| p.filters.effort = None),
+        ("Mode", &f.routing, |p| p.filters.routing = None),
+    ];
+    for (name, value, clear) in fields {
+        if let Some(value) = value {
+            found.push((format!("{name} {value}"), clear));
+        }
+    }
+    let search = f.search.trim();
+    if !search.is_empty() {
+        found.push((format!("Search “{search}”"), |p| p.filters.search.clear()));
+    }
+    found
+}
+
+pub(super) fn active_bar(
+    ui: &mut Ui,
+    prefs: &mut DashboardPreferences,
+    entries: &[Entry<'_>],
+    accounts: &AccountLabels,
+) {
+    let found = active(prefs, entries, accounts);
+    if found.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(crate::GOLD, "Showing only");
+        for (name, clear) in found {
+            let text = format!("{}  ✖", crate::now::preview(&name, 48));
+            if ui.button(text).on_hover_text("Remove this filter").clicked() {
+                clear(prefs);
+            }
+        }
+    });
+}
+
+fn metric_name(metric: DashboardMetric) -> &'static str {
+    use DashboardMetric::*;
+    match metric {
+        ActiveProjects => "Active projects",
+        ActiveChats => "Active chats",
+        RunningRequests => "Running requests",
+        RunningTasks => "Running tasks",
+        QueuedTasks => "Queued tasks",
+        AwaitingConfirmation => "Tasks awaiting confirmation",
+        CompletedRequests => "Completed requests",
+        FailedRequests => "Failed requests",
+        ActiveAccounts => "Active accounts",
+        TokenUsage => "Current token usage",
+    }
+}
+
 pub(super) fn reset(prefs: &mut DashboardPreferences) {
     prefs.filters = DashboardFilters::default();
     prefs.statuses.clear();
@@ -215,27 +321,20 @@ pub(super) fn reset(prefs: &mut DashboardPreferences) {
 pub(super) fn metric_bar(ui: &mut Ui, filter: &mut DashboardFilters, summary: &Summary<'_>) {
     use DashboardMetric::*;
     let metrics = [
-        (ActiveProjects, "Active projects", summary.projects.len()),
-        (ActiveChats, "Active chats", summary.chats.len()),
-        (
-            RunningRequests,
-            "Running requests",
-            summary.running_requests,
-        ),
-        (RunningTasks, "Running tasks", summary.running_tasks),
-        (QueuedTasks, "Queued tasks", summary.queued_tasks),
-        (
-            AwaitingConfirmation,
-            "Tasks awaiting confirmation",
-            summary.awaiting,
-        ),
-        (CompletedRequests, "Completed requests", summary.completed),
-        (FailedRequests, "Failed requests", summary.failed),
-        (ActiveAccounts, "Active accounts", summary.accounts.len()),
+        (ActiveProjects, summary.projects.len()),
+        (ActiveChats, summary.chats.len()),
+        (RunningRequests, summary.running_requests),
+        (RunningTasks, summary.running_tasks),
+        (QueuedTasks, summary.queued_tasks),
+        (AwaitingConfirmation, summary.awaiting),
+        (CompletedRequests, summary.completed),
+        (FailedRequests, summary.failed),
+        (ActiveAccounts, summary.accounts.len()),
     ];
     ui.horizontal_wrapped(|ui| {
-        for (metric, label, count) in metrics {
-            metric_button(ui, filter, metric, format!("{label} · {count}"));
+        for (metric, count) in metrics {
+            let text = format!("{} · {count}", metric_name(metric));
+            metric_button(ui, filter, metric, text);
         }
         let mut usage = super::dashboard_cards::usage_text(&summary.usage);
         if summary.requests_without_attempts > 0 {

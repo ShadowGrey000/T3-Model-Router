@@ -46,6 +46,10 @@ The background monitor loads snapshots from disk and polls T3 metadata for up to
 
 Each v2 request keeps an execution map, stable task and attempt IDs, dependencies, fallback decisions, and an event stream. Event writes deduplicate by event ID and reject older sequence numbers or timestamps for the same target. Terminal records are sealed. Shared mutations acquire the appropriate scope and root locks before the request lock. Individual T3 observations use the request lock. Atomic replacement keeps readers from seeing partially written JSON.
 
+Activity saved before v2 is read without being rewritten. A plan joins its activity entry only when the workspace, exact prompt, time window and any known chat agree and exactly one pair fits. Step receipts join the single request that covers their workspace, step and time. Other receipts appear only on the History page.
+
+Dashboard polling requests thread metadata only, so cards show the last activity time but not the latest assistant message. Set `T3_ROUTER_CAPTURE_REAL_TIME` with `T3_ROUTER_CAPTURE_DIR` to start page screenshots on Real time.
+
 ## Manual MCP routing
 
 ```mermaid
@@ -118,7 +122,7 @@ rust/src/
   desktop/dashboard_*.rs    cards, filters and display state
   desktop/assist.rs    prompt improvement controls
   activity.rs          versioned records and event types
-  activity/            activity storage, event reconciliation and router updates
+  activity/            activity storage, event reconciliation, router updates and the import of older files
   desktop/custom.rs    the Custom table on the Models page
   engine.rs            MCP operations as pure functions
   engine/

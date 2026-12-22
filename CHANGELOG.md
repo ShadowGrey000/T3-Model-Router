@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.5
+
+- Real time says when **Save history** is off, which removes requests as they finish, and can turn it on.
+- Active filters are listed above the cards and can be removed one by one. A counter you clicked no longer stays filtered after a restart.
+- **Delete saved history** also removes finished requests saved by 1.5.0 or earlier. Requests with work left are kept.
+- Requests without a chat title are named after their prompt instead of "Local request" or a chat ID.
+- Real time now shows each request saved by 1.5.0 or earlier as one card, with its tasks, attempts, account switches and token usage. Before, its prompt, plan and every step result were separate cards, most of them blank.
+- Older requests that failed, were blocked or were stopped show that status instead of Stale.
+- The task count is no longer cut off by the progress bar. Requests without tasks say so instead of showing a full bar.
+- Running and planned tasks use the same provider name, so the Provider filter lists each provider once.
+
 ## 1.6.4
 
 - Fixed “The output schema is not a usable JSON Schema” blocking AI routing and prompt enhancement in T3 Code. T3 disables regular expressions in output schemas. The router still checks for blank goals and enhanced prompts before sending.

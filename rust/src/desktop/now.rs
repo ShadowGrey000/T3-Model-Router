@@ -55,6 +55,7 @@ pub struct Now {
     opening: Option<RequestId>,
     notice: Option<Notice>,
     show_filters: bool,
+    loaded: bool,
 }
 
 impl Now {
@@ -77,7 +78,13 @@ impl Now {
             opening: None,
             notice: None,
             show_filters: false,
+            loaded: false,
         }
+    }
+
+    /// Whether the first snapshot has arrived, so a screenshot shows real content.
+    pub fn ready(&self) -> bool {
+        !self.on || self.loaded
     }
 
     pub fn shutdown(&self) {
@@ -111,6 +118,8 @@ impl Now {
                 Update::Preferences(prefs) => {
                     self.last_saved = Some((*prefs).clone());
                     self.prefs = *prefs;
+                    // A clicked counter is a quick look, not a lasting choice.
+                    self.prefs.filters.metric = None;
                     if !keep_history {
                         self.prefs.filters.search.clear();
                     }
@@ -176,10 +185,12 @@ impl Now {
         self.row_heights.retain(|id, _| ids.contains(id));
         self.plans.retain(|id, _| ids.contains(id));
         self.snapshot = snapshot;
+        self.loaded = true;
     }
 
     fn save_preferences(&mut self, keep_history: bool) {
         let mut saved = self.prefs.clone();
+        saved.filters.metric = None;
         if !keep_history {
             saved.filters.search.clear();
         }
@@ -324,6 +335,7 @@ impl Now {
         if self.show_filters {
             filters::panel(ui, &mut self.prefs, &entries, &accounts);
         }
+        filters::active_bar(ui, &mut self.prefs, &entries, &accounts);
 
         if let Some(notice) = &self.notice {
             let mut close = false;
@@ -672,6 +684,23 @@ impl App {
         if self.now.last_saved.is_none() {
             ui.spinner();
             return;
+        }
+        if !store::keeps_history(&self.original.0) {
+            let mut turn_on = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    GOLD,
+                    "Save history is off. New requests disappear from here when they finish.",
+                );
+                turn_on = ui
+                    .button("Turn on Save history")
+                    .on_hover_text("Keep the prompts and results of new requests on this PC.")
+                    .clicked();
+            });
+            ui.add_space(4.);
+            if turn_on {
+                self.keep_history();
+            }
         }
         self.now.render(ui, &self.original.0);
         self.now

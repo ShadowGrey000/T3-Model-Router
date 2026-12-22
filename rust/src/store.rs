@@ -843,10 +843,15 @@ impl Store {
         list.sort_by_key(|v| std::cmp::Reverse(time(v)));
         list
     }
-    /// How many replaced requests are saved.
+    /// How many finished requests are saved, including those of older versions.
     pub fn past_requests(&self) -> usize {
-        self.activity().snapshot().history.len()
-            + read(&self.root.join("missions").join(REQUESTS)).map_or(0, |v| rows(&v).len())
+        let saved = self.activity().snapshot();
+        saved.history.len()
+            + saved
+                .legacy
+                .iter()
+                .filter(|r| r.status.is_terminal() || r.mission.is_null())
+                .count()
     }
     /// Compatibility data for the existing per-project history panel.
     pub fn result_history(&self) -> Vec<V> {
@@ -883,7 +888,7 @@ impl Store {
         history.drain(..history.len().saturating_sub(500));
         history
     }
-    /// Delete past requests and results. Each project keeps its latest request.
+    /// Delete finished requests and results, also those of older versions.
     pub fn clear_history(&self) -> Result<()> {
         let _l = self.global_lock()?;
         self.activity().clear_archive()?;

@@ -5,7 +5,7 @@ use chrono::{DateTime, Local, Utc};
 use router::activity::{ObservedStatus, UsageTotals};
 
 use super::{
-    dashboard_state::{AccountLabels, Entry, Route, running, status_name},
+    dashboard_state::{AccountLabels, Entry, Route, readable, running, status_name},
     now::preview,
 };
 
@@ -113,17 +113,30 @@ pub(super) fn route_text(route: Route<'_>, accounts: &AccountLabels) -> String {
     .join(" · ")
 }
 
+/// The count sits beside the bar, where a thin bar cannot clip it.
 pub(super) fn progress(ui: &mut Ui, entry: &Entry<'_>) {
-    ui.add(
-        ProgressBar::new(entry.progress())
-            .desired_height(12.)
-            .text(format!(
-                "{} / {} tasks",
-                entry.done,
-                entry.record.tasks.len()
-            ))
-            .fill(MINT.gamma_multiply(0.60)),
-    );
+    let total = entry.record.tasks.len();
+    if total == 0 {
+        small(
+            ui,
+            if entry.live() {
+                "No tasks planned yet"
+            } else {
+                "No tasks recorded"
+            },
+        );
+        return;
+    }
+    ui.horizontal(|ui| {
+        small(ui, format!("{} / {total} tasks", entry.done));
+        let width = ui.available_width();
+        ui.add(
+            ProgressBar::new(entry.progress())
+                .desired_width(width)
+                .desired_height(6.)
+                .fill(MINT.gamma_multiply(0.60)),
+        );
+    });
 }
 
 pub(super) struct Presentation {
@@ -156,8 +169,11 @@ pub(super) fn show(
         ui.add(Label::new(RichText::new(&entry.chat).strong().size(17.)).truncate())
             .on_hover_text(&entry.chat);
         if let Some(prompt) = &entry.record.prompt {
-            let excerpt = preview(prompt, if view.compact { 105 } else { 280 });
-            ui.add(Label::new(excerpt).wrap());
+            let excerpt = preview(&readable(prompt), if view.compact { 105 } else { 280 });
+            // A short prompt is already the title of a card without a chat.
+            if excerpt != entry.chat {
+                ui.add(Label::new(excerpt).wrap());
+            }
         } else {
             small(ui, "Original prompt unavailable");
         }

@@ -626,7 +626,7 @@ struct App {
     manual_models: BTreeMap<String, String>,
     history: V,
     requests: Vec<V>,
-    /// Replaced requests that "Delete saved history" removes.
+    /// Finished requests that "Delete saved history" removes.
     past: usize,
     page: usize,
     /// Accounts with a recorded limit that has not reset.
@@ -675,7 +675,9 @@ impl App {
         }
         let (b, r) = config;
         let (tx, rx) = mpsc::channel();
-        let now = now::Now::new(db.clone(), ctx);
+        let mut now = now::Now::new(db.clone(), ctx);
+        // Screenshots can start on the Real time view.
+        now.on = std::env::var_os("T3_ROUTER_CAPTURE_REAL_TIME").is_some();
         let mut app = Self {
             original: (b.clone(), r.clone()),
             b,
@@ -2460,6 +2462,22 @@ impl App {
             });
         }
     }
+    /// Save this one setting. Other unsaved edits stay unsaved.
+    fn keep_history(&mut self) {
+        let mut next = self.original.0.clone();
+        next["KeepHistory"] = json!(true);
+        match self
+            .db
+            .settings_for_mission(&self.original, &next, &self.original.1, None)
+        {
+            Ok(()) => {
+                self.original.0 = next;
+                self.b["KeepHistory"] = json!(true);
+                self.info("Save history is on");
+            }
+            Err(e) => self.error(e),
+        }
+    }
     fn history(&mut self, ui: &mut Ui) {
         let on = store::keeps_history(&self.b);
         let effect = if on {
@@ -2481,7 +2499,7 @@ impl App {
                     }
                     return;
                 }
-                ui.label("Delete past prompts and results? Each project keeps its latest request.");
+                ui.label("Delete all finished prompts and results? Requests with work left are kept.");
                 if ui.add(Button::new(RichText::new("Delete").color(RED))).clicked() {
                     match self.db.clear_history() {
                         Ok(()) => self.info("History deleted"),
@@ -3063,7 +3081,7 @@ impl eframe::App for App {
     });
         self.dialogs(ctx);
         if let Some(dir) = &self.capture {
-            if !self.reading { self.frame += 1; }
+            if !self.reading && self.now.ready() { self.frame += 1; }
             if self.frame == 5 {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }

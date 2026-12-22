@@ -639,7 +639,10 @@ impl ActivityStore {
         snapshot
             .live
             .retain(|record| !archived.contains(&record.request_id));
-        self.legacy(&mut snapshot);
+        let issues = &mut snapshot.issues;
+        snapshot.legacy = super::legacy::load(&self.root, |path| {
+            issues.push(issue(path, false, "Unreadable legacy activity"));
+        });
         for list in [
             &mut snapshot.live,
             &mut snapshot.history,
@@ -686,46 +689,8 @@ impl ActivityStore {
         }
     }
 
-    fn legacy(&self, snapshot: &mut Snapshot) {
-        let missions = self.root.join("missions");
-        let mut paths = vec![
-            file(&self.root),
-            self.root.join("mission.local.json"),
-            missions.join("requests.local.json"),
-            missions.join("history.local.json"),
-        ];
-        if let Ok(entries) = fs::read_dir(&missions) {
-            paths.extend(entries.flatten().map(|entry| entry.path()).filter(|path| {
-                path.extension().is_some_and(|ext| ext == "json")
-                    && !paths_contains_legacy_name(path)
-            }));
-        }
-        for path in paths {
-            if !path.exists() {
-                continue;
-            }
-            let Ok(value) = read(&path) else {
-                snapshot
-                    .issues
-                    .push(issue(path, false, "Unreadable legacy activity"));
-                continue;
-            };
-            let values = if value.is_array() {
-                rows(&value)
-            } else if path.ends_with("live.local.json") {
-                rows(&value["requests"])
-            } else {
-                std::slice::from_ref(&value)
-            };
-            for (index, v) in values.iter().enumerate() {
-                if let Some(record) = legacy_record(&path, index, v) {
-                    snapshot.legacy.push(record);
-                }
-            }
-        }
-    }
-
     pub(crate) fn clear_archive(&self) -> Result<()> {
+        super::legacy::clear(&self.root)?;
         for path in self.entries("history")? {
             plain(&path)?;
             fs::remove_file(path)?;
@@ -771,16 +736,6 @@ fn validate_preferences(preferences: &DashboardPreferences) -> Result<()> {
         "Invalid dashboard filter ID"
     );
     Ok(())
-}
-
-fn paths_contains_legacy_name(path: &Path) -> bool {
-    [
-        "live.local.json",
-        "requests.local.json",
-        "history.local.json",
-    ]
-    .iter()
-    .any(|name| path.ends_with(name))
 }
 
 fn move_file(from: &Path, to: &Path) -> Result<()> {
@@ -884,86 +839,6 @@ pub(crate) fn apply(record: &mut RequestRecord, event: ActivityEvent) -> Result<
     record.revision += 1;
     record.events.push(event);
     Ok(EventWrite::Applied)
-}
-
-fn legacy_record(path: &Path, index: usize, v: &Value) -> Option<RequestRecord> {
-    if v["NoHistory"] == true {
-        return None;
-    }
-    let m = v["Tasks"].is_array();
-    let prompt = v["prompt"]
-        .as_str()
-        .or(v["objective"].as_str())
-        .or_else(|| store::prompt(v).as_str());
-    if !m && prompt.is_none() && v.get("step").is_none() {
-        return None;
-    }
-    let id = RequestId(format!(
-        "legacy-{}",
-        tag(format!("{}:{index}", path.display()))
-    ));
-    let scope = Scope {
-        workspace: v["WorkspaceKey"]
-            .as_str()
-            .or(v["workspace"].as_str())
-            .unwrap_or_default()
-            .into(),
-        thread_id: v["ThreadId"]
-            .as_str()
-            .or(v["thread"].as_str())
-            .filter(|x| !x.is_empty())
-            .map(str::to_owned),
-        identity_source: IdentitySource::Legacy,
-        ..Scope::default()
-    };
-    let mut r = RequestRecord::new(id, scope, true);
-    let date = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| s(&v[*k]).parse::<DateTime<Utc>>().ok())
-    };
-    let modified = path
-        .metadata()
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .map(DateTime::<Utc>::from);
-    r.started_at = date(&["started", "PlannedAt", "at"])
-        .or(modified)
-        .unwrap_or_default();
-    r.updated_at = date(&["updated", "at"]).unwrap_or(r.started_at);
-    r.prompt = prompt.map(str::to_owned);
-    r.improved_prompt = v["improved"]
-        .as_str()
-        .or_else(|| v["OriginalPrompt"].as_str().and(v["Objective"].as_str()))
-        .map(str::to_owned);
-    r.routing_mode = v["RoutingMode"]
-        .as_str()
-        .or(v["mode"].as_str())
-        .map(str::to_owned);
-    r.status = match s(&v["phase"]) {
-        "choosing" => ObservedStatus::Planning,
-        "approval" => ObservedStatus::WaitingForConfirmation,
-        "running" => ObservedStatus::Executing,
-        "done" => ObservedStatus::Completed,
-        "switching" => ObservedStatus::SwitchingAccounts,
-        _ => ObservedStatus::Unknown,
-    };
-    if m {
-        r.mission = v.clone();
-    }
-    for (i, task) in rows(&v[if m { "Tasks" } else { "tasks" }])
-        .iter()
-        .enumerate()
-    {
-        let mut t = router::task_from(task, TaskId(format!("task-{}", i + 1)));
-        t.description = t
-            .description
-            .or_else(|| task["goal"].as_str().map(str::to_owned));
-        t.result = t
-            .result
-            .or_else(|| task["handoff"].as_str().map(str::to_owned));
-        r.tasks.push(t);
-    }
-    Some(r)
 }
 
 /// The old shared file is only used as a read fallback.

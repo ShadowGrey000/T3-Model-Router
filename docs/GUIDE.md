@@ -111,7 +111,7 @@ Token counts and budgets are local estimates. They improve as finished runs repo
 
 With **Save history** on, the Real time **History** view retains terminal requests with their execution maps, task results and fallback attempts. Use **By project** or **By chat** to browse the archive.
 
-Turn **Save history** off and click **Save changes** to exclude active and new requests from the archive. The router keeps the plan needed for active execution and scrubs excluded prompts, task results and event details when the request closes. Turning saving back on applies to new requests. **Delete saved history** removes the router's existing request and result archives. T3 Code manages its own chat history.
+Turn **Save history** off and click **Save changes** to exclude active and new requests from the archive. The router keeps the plan needed for active execution and scrubs excluded prompts, task results and event details when the request closes. Turning saving back on applies to new requests. **Delete saved history** removes every finished request and result, including those saved by older versions. Requests with work left are kept. T3 Code manages its own chat history.
 
 **Edit, preview and run** can add, change or reorder tasks, change the request's policy, clear limits, and preview each task with **Dry run**.
 
