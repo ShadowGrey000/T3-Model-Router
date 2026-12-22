@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1
+
+- Added extension support for T3 Code Nightly `0.1.18-nightly.20261222.6627` and kept support for `0.1.18-nightly.20261221.6587`.
+- Fixed manual extension installation on Windows. The installer uses the packaged RouterCli.exe without requiring Rust or Cargo.
+- Setup now reports whether it installed the extension. On other T3 Code builds the desktop app and MCP server remain available.
+
 ## 1.6.0
 
 Made for T3 Code Nightly [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). On other builds the installer sets up everything except the extension.

@@ -3,8 +3,11 @@ const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
 const { createServer } = require('node:net');
 
-// The patches name minified symbols, so they fit one T3 Code build only.
-const supported = { commit: 'e6cb4d2b6582', version: '0.1.18-nightly.20261221.6587' };
+// The patches name minified symbols, so only accept explicitly supported builds.
+const supported = new Map([
+  ['e6cb4d2b6582', '0.1.18-nightly.20261221.6587'],
+  ['28f2c2db5c86', '0.1.18-nightly.20261222.6627'],
+]);
 
 function openArchive(filename) {
   const fd = fs.openSync(filename, 'r');
@@ -36,9 +39,10 @@ function checkBuild(resources) {
   const app = openArchive(path.join(resources, 'app.asar'));
   try {
     const build = JSON.parse(app.read(app.lookup('package.json')));
-    if (build.t3codeCommitHash !== supported.commit) {
-      throw new Error(`The extension supports T3 Code ${supported.version}. Found ${build.version || build.t3codeCommitHash}.`);
+    if (!supported.has(build.t3codeCommitHash)) {
+      throw new Error(`The extension supports T3 Code ${[...supported.values()].join(' or ')}. Found ${build.version || build.t3codeCommitHash}.`);
     }
+    return build.t3codeCommitHash;
   } finally {
     app.close();
   }
@@ -51,7 +55,7 @@ async function prepare() {
     throw new Error('Expected absolute paths for resources, destination, router root and router CLI');
   }
   const appPath = path.join(resources, 'app.asar');
-  checkBuild(resources);
+  const nightly6627 = checkBuild(resources) === '28f2c2db5c86';
   const archive = openArchive(path.join(resources, 'server.asar'));
   try {
     const client = archive.lookup('apps/server/dist/client');
@@ -71,9 +75,9 @@ async function prepare() {
       }
     }
     extract(client, frontend);
-    require('./patches/account-limit.cjs').patchPicker(frontend);
-    require('./patches/thread-ui.cjs').patchThreadUI(frontend);
-    require('./patches/submission.cjs').patchSubmission(frontend);
+    require('./patches/account-limit.cjs').patchPicker(frontend, nightly6627);
+    require('./patches/thread-ui.cjs').patchThreadUI(frontend, nightly6627);
+    require('./patches/submission.cjs').patchSubmission(frontend, nightly6627);
     const slot = createServer();
     const port = await new Promise((resolve, reject) => {
       slot.once('error', reject);

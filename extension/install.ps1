@@ -7,7 +7,7 @@
 .PARAMETER Root
   The router folder with bindings.local.json. Defaults to the repository.
 .PARAMETER Cli
-  A built RouterCli.exe. Without it, the script builds one with Cargo.
+  Defaults to RouterCli.exe in the router folder. Source checkouts can build it with Cargo.
 .PARAMETER Activate
   Select the new frontend in T3 Code's settings. T3 Code must be closed.
 #>
@@ -24,10 +24,21 @@ $t3 = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFI
 $settings = Join-Path $t3 'userdata\desktop-settings.json'
 
 if (!$Cli) {
-    & cargo build --locked --release --manifest-path (Join-Path $Root 'rust\Cargo.toml') --bin RouterCli
-    if ($LASTEXITCODE) { throw 'Router CLI build failed' }
-    $Cli = Join-Path $Root 'rust\target\release\RouterCli.exe'
+    $Cli = Join-Path $Root 'RouterCli.exe'
+    if (!(Test-Path -LiteralPath $Cli -PathType Leaf)) {
+        $manifest = Join-Path $Root 'rust\Cargo.toml'
+        if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
+            throw "RouterCli.exe is missing from $Root. Reinstall T3 Model Router or supply -Cli."
+        }
+        if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {
+            throw 'Building from source requires Cargo. Supply -Cli with a built RouterCli.exe or use the Windows release.'
+        }
+        & cargo build --locked --release --manifest-path $manifest --bin RouterCli
+        if ($LASTEXITCODE) { throw 'Router CLI build failed' }
+        $Cli = Join-Path $Root 'rust\target\release\RouterCli.exe'
+    }
 }
+$Cli = (Resolve-Path -LiteralPath $Cli).Path
 New-Item -ItemType Directory -Force $parent | Out-Null
 $frontend = & $node (Join-Path $PSScriptRoot 'prepare.cjs') $resources $bundle $Root (Join-Path $bundle 'RouterCli.exe')
 if ($LASTEXITCODE) {

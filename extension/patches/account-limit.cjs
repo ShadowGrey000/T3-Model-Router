@@ -19,7 +19,7 @@ function accountLimit(limits) {
   };
 }
 
-function patchPicker(frontend) {
+function patchPicker(frontend, nightly6627) {
   const assets = path.join(frontend, 'assets');
   const files = fs.readdirSync(assets).filter(name => /^ProviderModelPicker-.*\.js$/.test(name));
   if (files.length !== 1) throw Error('Expected one model picker');
@@ -29,18 +29,19 @@ function patchPicker(frontend) {
     if (source.split(anchor).length !== 2) throw Error('Unsupported picker at ' + anchor);
     source = source.replace(anchor, () => replacement);
   }
-  // u is the tooltip and v the aria label. A build that renames them must not append to a class.
-  if (!source.includes('v=r||o?u:e.entry.displayName')) throw Error('Unsupported picker labels');
-  // Insert after the icon memo. The next memo compares both the icon and aria label.
-  replaceOnce('b=t[37];let x;t[38]!==i', `b=t[37];
+  const [aria, icon, next] = nightly6627 ? ['_', 'y', 'b'] : ['v', 'b', 'x'];
+  const labels = nightly6627 ? '_=i||o?u:e.entry.displayName' : 'v=r||o?u:e.entry.displayName';
+  if (!source.includes(labels)) throw Error('Unsupported picker labels');
+  const memo = nightly6627 ? 't[38]!==a' : 't[38]!==i';
+  replaceOnce(`${icon}=t[37];let ${next};${memo}`, `${icon}=t[37];
     const overallLimit=accountLimit(e.entry.snapshot?.usageLimits);
-    v+=" · "+overallLimit.detail;
+    ${aria}+=" · "+overallLimit.detail;
     u+=" · "+overallLimit.detail;
-    b=(0,Q.jsxs)(Q.Fragment,{children:[b,(0,Q.jsx)("span",{
+    ${icon}=(0,Q.jsxs)(Q.Fragment,{children:[${icon},(0,Q.jsx)("span",{
       className:"t3-account-limit","aria-hidden":true,
       style:{color:overallLimit.color},children:overallLimit.text
     })]});
-    let x;t[38]!==i`);
+    let ${next};${memo}`);
   replaceOnce('className:l,"data-provider-accent-color":e.entry.accentColor',
     'className:l+" t3-account-button","data-provider-accent-color":e.entry.accentColor');
   fs.writeFileSync(file, source + '\n' + accountLimit.toString() + '\n');

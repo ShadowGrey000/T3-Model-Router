@@ -4,7 +4,8 @@ const AllCodexUsage = require('./sidebar-usage.cjs');
 const { routerPromptLabel, RouterPromptRail } = require('./prompt-rail.cjs');
 const routerWorkingTarget = require('./working-target.cjs');
 
-function patchThreadUI(frontend) {
+function patchThreadUI(frontend, nightly6627) {
+  const pick = (before, after) => nightly6627 ? after : before;
   const assets = path.join(frontend, 'assets');
   const names = fs.readdirSync(assets);
   function asset(prefix) {
@@ -26,14 +27,14 @@ function patchThreadUI(frontend) {
   timeline = replaceOnce(timeline, row, row.replace('[h,g]', '[h,(0,Z.jsx)(RouterWorkingTarget,{}),g]'));
   // Be is T3's state of the turns it has not loaded yet. It takes the place of yi, which the
   // prompts do not use, so they are drawn again when it changes.
-  if (!timeline.includes('historyControls:Be}=e,')) throw Error('Unsupported Nightly chat history');
-  timeline = replaceOnce(timeline, '(0,Z.jsx)(b1,{ref:Vi,scrollNode:oi,items:Dr,hasPersistentGutter:yi,',
-    '(0,Z.jsx)(RouterPrompts,{ref:Vi,scrollNode:oi,items:Dr,history:Be,');
+  if (!timeline.includes(pick('historyControls:Be}=e,', 'historyControls:Ve}=e,'))) throw Error('Unsupported Nightly chat history');
+  timeline = replaceOnce(timeline, pick('(0,Z.jsx)(b1,{ref:Vi,scrollNode:oi,items:Dr,hasPersistentGutter:yi,', '(0,Z.jsx)(D1,{ref:Bi,scrollNode:oi,items:Dr,hasPersistentGutter:vi,'),
+    pick('(0,Z.jsx)(RouterPrompts,{ref:Vi,scrollNode:oi,items:Dr,history:Be,', '(0,Z.jsx)(RouterPrompts,{ref:Bi,scrollNode:oi,items:Dr,history:Ve,'));
   // T3 loads earlier turns while the chat scrolls up, and every row gets a new number. A jump
   // to a number then ends at another prompt. The list can follow the prompt's own key instead.
   timeline = replaceOnce(timeline, 'N.current?.scrollToIndex({index:e.rowIndex,', 'N.current?.scrollToKey({key:e.id,');
-  timeline = replaceOnce(timeline, 't[471]!==N||t[472]!==yi||t[473]!==zi||t[474]!==Dr||', 't[471]!==N||t[472]!==Be||t[473]!==zi||t[474]!==Dr||');
-  timeline = replaceOnce(timeline, 't[471]=N,t[472]=yi,t[473]=zi,t[474]=Dr,', 't[471]=N,t[472]=Be,t[473]=zi,t[474]=Dr,');
+  timeline = replaceOnce(timeline, pick('t[471]!==N||t[472]!==yi||t[473]!==zi||t[474]!==Dr||', 't[472]!==N||t[473]!==vi||t[474]!==Ri||t[475]!==Dr||'), pick('t[471]!==N||t[472]!==Be||t[473]!==zi||t[474]!==Dr||', 't[472]!==N||t[473]!==Ve||t[474]!==Ri||t[475]!==Dr||'));
+  timeline = replaceOnce(timeline, pick('t[471]=N,t[472]=yi,t[473]=zi,t[474]=Dr,', 't[472]=N,t[473]=vi,t[474]=Ri,t[475]=Dr,'), pick('t[471]=N,t[472]=Be,t[473]=zi,t[474]=Dr,', 't[472]=N,t[473]=Ve,t[474]=Ri,t[475]=Dr,'));
   timeline += `
 ${routerPromptLabel.toString()}
 ${RouterPromptRail.toString()}
@@ -45,27 +46,27 @@ function RouterWorkingTarget(){
   return (0,$.use)(RouterTargetContext)?.target ?? null;
 }
 `;
-  if (!chat.includes('modelLabel:$d,effortLabel:tf') || !chat.includes('(0,$.jsx)(fg,{driverKind:') ||
-      !chat.includes('projectedSubagents:vp,') ||
-      !chat.includes('childSubagentShells:Op,') || !chat.includes('runs:Ov,latestRun:ji')) {
+  if (!chat.includes(pick('modelLabel:$d,effortLabel:tf', 'modelLabel:Rd,effortLabel:zd')) || !chat.includes(pick('(0,$.jsx)(fg,{driverKind:', '(0,$.jsx)(Kg,{driverKind:')) ||
+      !chat.includes(pick('projectedSubagents:vp,', 'projectedSubagents:np,')) ||
+      !chat.includes(pick('childSubagentShells:Op,', 'childSubagentShells:up,')) || !chat.includes(pick('runs:Ov,latestRun:ji', 'runs:Tv,latestRun:bi'))) {
     throw Error('Unsupported Nightly run, delegation or provider bindings');
   }
   // Nightly's explicit option label helper also handles missing model catalogs.
-  chat = replaceOnce(chat, 'Mk as rn,', 'Mk as rn,zv as routerEffortLabel,');
-  chat = replaceOnce(chat, '(0,$.jsx)(E3,{value:Ku,children:(0,$.jsx)(dP,',
-    '(0,$.jsx)(RouterThread,{threadId:Sa,selection:ci.modelSelection,effort:tf,runtime:Ni,providers:Ks,runs:Ov,agents:vp,shells:Op,value:Ku,children:(0,$.jsx)(dP,');
-  if (!chat.includes('activeThreadId:Sa,')) throw Error('Unsupported Nightly thread bindings');
+  chat = replaceOnce(chat, pick('Mk as rn,', 'MU as rn,'), pick('Mk as rn,zv as routerEffortLabel,', 'MU as rn,_y as routerEffortLabel,'));
+  chat = replaceOnce(chat, pick('(0,$.jsx)(E3,{value:Ku,children:(0,$.jsx)(dP,', '(0,$.jsx)(M3,{value:Nu,children:(0,$.jsx)(gP,'),
+    pick('(0,$.jsx)(RouterThread,{threadId:Sa,selection:ci.modelSelection,effort:tf,runtime:Ni,providers:Ks,runs:Ov,agents:vp,shells:Op,value:Ku,children:(0,$.jsx)(dP,', '(0,$.jsx)(RouterThread,{threadId:ra,selection:ni.modelSelection,effort:zd,runtime:xi,providers:Cs,runs:Tv,agents:np,shells:up,value:Nu,children:(0,$.jsx)(gP,'));
+  if (!chat.includes(pick('activeThreadId:Sa,', 'activeThreadId:ra,'))) throw Error('Unsupported Nightly thread bindings');
   const details = 'className:`group/details-items`,children:[';
   chat = replaceOnce(chat, details, details + '(0,$.jsx)(RouterRunning,{threadId:e.threadId}),');
-  chat = replaceOnce(chat, 'Jv=Yd?(0,$.jsx)(IM,{', 'Jv=Yd?(0,$.jsx)(RouterComposer,{');
+  chat = replaceOnce(chat, pick('Jv=Yd?(0,$.jsx)(IM,{', 'qv=Nd?(0,$.jsx)(VM,{'), pick('Jv=Yd?(0,$.jsx)(RouterComposer,{', 'qv=Nd?(0,$.jsx)(RouterComposer,{'));
   // ja is the account, model and options the message box will send.
-  if (!chat.includes('activeThreadId:b,activeThread:x,')) throw Error('Unsupported Nightly message box');
-  chat = replaceOnce(chat, 'let ja=Aa,Na=Bi,', 'let ja=Aa,routerPick=useRouterPick(b,ja),Na=Bi,');
+  if (!chat.includes(pick('activeThreadId:b,activeThread:x,', 'activeThreadId:C,activeThread:w,'))) throw Error('Unsupported Nightly message box');
+  chat = replaceOnce(chat, pick('let ja=Aa,Na=Bi,', 'let Aa=Oa,ja=Li,'), pick('let ja=Aa,routerPick=useRouterPick(b,ja),Na=Bi,', 'let Aa=Oa,routerPick=useRouterPick(C,Aa),ja=Li,'));
   // When the parent turn ends, Nightly moves the single-task timer to the footer.
-  const timer = 'ref:e4(l,n,e.locale),className:`tabular-nums`}),(0,$.jsx)(F9,';
-  chat = replaceOnce(chat, timer, timer.replace('(0,$.jsx)(F9,',
-    'o?.task.kind==="subagent"?(0,$.jsx)(RouterBackgroundTarget,{taskId:o.task.taskId}):null,(0,$.jsx)(F9,'));
-  chat = replaceOnce(chat, 'usage:n.usage?(0,$.jsx)(iI,{...e.usage,',
+  const timer = pick('ref:e4(l,n,e.locale),className:`tabular-nums`}),(0,$.jsx)(F9,', 'ref:s4(u,n,e.locale),className:`tabular-nums`}),(0,$.jsx)(H9,');
+  chat = replaceOnce(chat, timer, timer.replace(pick('(0,$.jsx)(F9,', '(0,$.jsx)(H9,'),
+    pick('o?.task.kind==="subagent"?(0,$.jsx)(RouterBackgroundTarget,{taskId:o.task.taskId}):null,(0,$.jsx)(F9,', 's?.task.kind==="subagent"?(0,$.jsx)(RouterBackgroundTarget,{taskId:s.task.taskId}):null,(0,$.jsx)(H9,')));
+  chat = replaceOnce(chat, pick('usage:n.usage?(0,$.jsx)(iI,{...e.usage,', 'usage:n.usage?(0,$.jsx)(lI,{...e.usage,'),
     'usage:n.usage?(0,$.jsx)(RouterUsage,{...e.usage,');
   chat += `
 import {RouterTargetContext} from "./${path.basename(timelineFile)}";
@@ -175,7 +176,7 @@ function RouterComposer(props){
       (0,$.jsx)("b",{"data-running":current.running,children:current.running?"Running":"Next"}),
       facts.map(([name,value])=>(0,$.jsxs)("span",{title:name+": "+(value||"Unknown"),children:[(0,$.jsx)("i",{children:name}),value||"Unknown"]},name))
     ]})}) : null,
-    (0,$.jsx)(IM,{...props})
+    (0,$.jsx)(${pick('IM', 'VM')},{...props})
   ]});
 }
 function RouterThread({threadId,value,children,...props}){
@@ -190,20 +191,20 @@ function RouterThread({threadId,value,children,...props}){
     routerPublish(routerRuns,threadId,{running,account:shown.account,model,effort:shown.effort});
     return ()=>routerPublish(routerRuns,threadId,null);
   },[threadId,running,shown.account,model,shown.effort]);
-  const icon=provider?.driver ? (0,$.jsx)(fg,{
+  const icon=provider?.driver ? (0,$.jsx)(${pick('fg', 'Kg')},{
     driverKind:provider.driver,displayName:account,accentColor:provider.accentColor,
     acpRegistryAgentId:provider.acpRegistryAgentId,acpRegistryIconUrl:provider.acpRegistryIconUrl,
     showBadge:false,className:"size-4 shrink-0",iconClassName:"size-4"
   }) : null;
   const target=label ? (0,$.jsxs)("span",{className:"t3-working-target",title:label,
     children:[icon,(0,$.jsx)("span",{className:"truncate",children:label})]}) : null;
-  return (0,$.jsxs)(RouterTargetContext,{value:{target,taskId},children:[(0,$.jsx)(E3,{value,children}),threadId?(0,$.jsx)(RouterCard,{threadId},threadId):null]});
+  return (0,$.jsxs)(RouterTargetContext,{value:{target,taskId},children:[(0,$.jsx)(${pick('E3', 'M3')},{value,children}),threadId?(0,$.jsx)(RouterCard,{threadId},threadId):null]});
 }
 ${AllCodexUsage.toString()}
 function RouterUsage(props){
   return AllCodexUsage(props,{
-    getProviders:(id,cwd)=>mt(wi(je.providersValueAtom(id))??ou,cwd),
-    useShowUsed:()=>Ar(cI),Section:HF,NativeUsage:iI,runtime:$
+    getProviders:(id,cwd)=>${pick('mt(wi(je.providersValueAtom(id))??ou,cwd)', 'Hn(sd(Be.providersValueAtom(id))??Su,cwd)')},
+    useShowUsed:()=>${pick('Ar(cI),Section:HF,NativeUsage:iI', 'Nr(pI),Section:qF,NativeUsage:lI')},runtime:$
   });
 }
 `;

@@ -42,11 +42,22 @@ try {
         $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
         Assert (Test-Path "$folder\router-composer.js") 'patched frontend'
         Assert (Test-Path "$folder\router-submission.mjs") 'submission hook installed'
+        foreach ($asset in 'ChatView', 'ownerWindow', 'ProviderModelPicker', 'ReadOnlyThreadTimeline') {
+            $files = @(Get-ChildItem -LiteralPath "$folder\assets" -Filter "$asset-*.js")
+            Assert ($files.Count -eq 1) "one patched $asset"
+            & node.exe --check $files[0].FullName
+            Assert ($LASTEXITCODE -eq 0) "$asset syntax"
+        }
         $bridge = Read-Json "$(Split-Path $folder)\bridge.json"
         $answer = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/panel" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"status"}'
         Assert ($answer.mode.autoRoute -eq $false) 'bridge answers'
         $submit = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/submission" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"enabled"}'
         Assert ($submit.enabled -eq $false) 'submission reads Router switch'
+
+        # A manual retry from the Windows package must work without the Rust toolchain.
+        $retry = & "$app\extension\install.ps1" -Activate
+        Assert ((Read-Json "$userdata\desktop-settings.json").customFrontend.directory -eq $retry) 'manual extension activation'
+        Assert (Test-Path "$(Split-Path $retry)\RouterCli.exe") 'manual install uses packaged CLI'
     }
 
     # An update keeps the settings.

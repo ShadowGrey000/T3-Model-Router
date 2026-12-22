@@ -217,7 +217,7 @@ param(
                 $env:PATH = (Split-Path $node) + ';' + $env:PATH
                 & $node (Join-Path $Directory 'extension\prepare.cjs') --check $resources
                 if ($LASTEXITCODE) {
-                    Write-Note 'Extension skipped. Routing in chat still works through the MCP server.'
+                    Write-Note 'Extension skipped. Check for a router release matching your T3 Code build. Routing in chat still works through the MCP server.'
                 } elseif (Confirm-Choice 'Use the extension? T3 Code will load a patched copy of its interface from this PC.' $true) {
                     try {
                         $folder = & (Join-Path $Directory 'extension\install.ps1') -Root $Directory -Cli (Join-Path $Directory 'RouterCli.exe') -Activate
@@ -237,7 +237,11 @@ param(
         Write-Step "Router and MCP server answer. $(@($reply.result.tools).Count) tools available"
 
         Write-Host ''
-        Write-Host 'Ready.' -ForegroundColor Green
+        if ($extension) {
+            Write-Host 'Router and extension ready.' -ForegroundColor Green
+        } else {
+            Write-Note 'Router ready. This run did not install the T3 Code extension.'
+        }
         $next = @('Open T3 Code.')
         if ($extension) {
             $next += 'Turn on the Router switch beside the paperclip to route new requests.'
