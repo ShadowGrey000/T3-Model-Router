@@ -12,7 +12,7 @@ const { patchSubmission } = require('./patches/submission.cjs');
 
 // Builds the extension was tried with. Other builds work when the patches find everything
 // they need, and the check then says that the build is untested.
-const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640'];
+const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640', '0.1.18-nightly.20261223.6656'];
 const patched = /^(ChatView|ProviderModelPicker|ReadOnlyThreadTimeline|ownerWindow)-.*\.js$/;
 
 /** Applies every patch to a copy of the frontend. Throws when a place is missing or not unique. */

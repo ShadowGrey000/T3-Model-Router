@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.7
+
+- Added T3 Code Nightly `0.1.18-nightly.20261223.6656` to the tested builds. The extension's changes still fit without new code, so the installer no longer calls this build untested. Run the installer again after updating T3 Code, because the update leaves the extension built for the older version.
+
 ## 1.6.6
 
 - Added extension support for T3 Code Nightly `0.1.18-nightly.20261222.6640`. On 1.6.5 the extension stopped working after that update.
