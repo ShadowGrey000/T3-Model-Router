@@ -150,8 +150,10 @@ rust/src/
 
 extension/
   install.ps1          builds a bundle, starts the bridge, selects the frontend
-  prepare.cjs          copies T3 Code's interface out of its archive and applies the patches
-  patches/             the changes to T3 Code's interface
+  prepare.cjs          copies T3 Code's interface out of its archive and applies the features that fit
+  archive.cjs          reads T3 Code's archives
+  update.cjs           notices a T3 Code update, so the bridge can build the copy again
+  patches/             the changes to T3 Code's interface, one feature at a time
   submission.mjs       preflight, confirmation and native turn coordination
   composer.js          the controls beside the paperclip
   router.css           their styles

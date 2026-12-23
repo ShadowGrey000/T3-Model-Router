@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.0
+
+**New**
+
+- The extension follows T3 Code updates by itself. The bridge notices the new version, fits the extension to it within seconds, and T3 Code reloads the page. You no longer restore the bundled frontend or run the installer again.
+- Each part of the extension stands alone. When T3 Code changes the code one part connects to, only that part is left out. Before, one missing place turned everything off.
+- If routing itself has no place in a build, T3 Code opens with its current interface and sends messages itself. The router icon turns red and says so. If the changed page does not open, or cannot be built, T3 Code gets its own interface back.
+- The installation check names the parts that a T3 Code build has no place for.
+
+**Fixed**
+
+- The extension did not fit T3 Code Nightly `0.1.18-nightly.20261223.6683`. Its patches now apply there, and need less of T3's surrounding code to stay the same.
+
 ## 1.7.0
 
 **New**

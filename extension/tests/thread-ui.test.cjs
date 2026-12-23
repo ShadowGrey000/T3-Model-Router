@@ -1,11 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { patchThreadUI } = require('../patches/thread-ui.cjs');
+const { features } = require('../patches/features.cjs');
 const { patched } = require('./t3-code.cjs');
 const { React, runtime, mount } = require('./tiny-react.cjs');
 
 // Runs the code that the patch adds to the chat, with a pane and a message box of a given size.
-const files = patched(patchThreadUI, { rename: name => 't3_' + name });
+const files = patched(root => { for (const { id, run } of features) if (!['limits', 'routing', 'enhance'].includes(id)) run(root); }, { rename: name => 't3_' + name });
 const added = files.ChatView.split('import {bb as routerEffortLabel} from "./ownerWindow-a.js";')[1];
 function chat({ pane = 1244, side = 254, box = true } = {}) {
   const saved = new Map(), watched = new Map();
@@ -24,7 +24,11 @@ function chat({ pane = 1244, side = 254, box = true } = {}) {
   const show = (component, props) => { const view = mount(component, props, () => ({ parentElement })); shown.push(view); return view; };
   return {
     saved, show,
-    thread: (changes = {}) => show(code.RouterThread, { threadId: 'chat', selection, effort: 'Low', runtime: null, providers, runs: [], agents: [], shells: [], ...changes }),
+    thread: (changes = {}) => {
+      let router = { threadId: 'chat', selection, effort: 'Low', runtime: null, providers, runs: [], agents: [], shells: [], ...changes };
+      const view = show(code.RouterThread, { router, workspace: 'native' });
+      return { ...view, update: changes => view.update({ router: router = { ...router, ...changes } }) };
+    },
     card: () => show(code.RouterCard, { threadId: 'chat' }),
     details: () => show(code.RouterRunning, { threadId: 'chat' }),
     line: () => show(code.RouterComposer, { activeThreadId: 'chat' }),

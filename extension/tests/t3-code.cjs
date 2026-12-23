@@ -18,8 +18,8 @@ const places = {
     '«button»=(0,«jsx».jsx)(«p3»,{className:«style»,"data-provider-accent-color":«props».entry.accentColor,',
   ],
   ReadOnlyThreadTimeline: [
-    'className:`border-b border-border/60 pb-2 pt-1 select-none`,children:(0,«jsx».jsxs)(`div`,{className:«r1»,children:[«label»,«setup»]})',
-    '(0,«react».use)(«r2»)', '(0,«react».use)(«r3»)', 'historyControls:«history»}=e,',
+    '(«setup»=o?(0,«jsx».jsx)(«r5»,{snapshot:o}):null,t[12]=o,t[13]=«setup»);let g;return (g=(0,«jsx».jsx)(`div`,{className:`border-b pb-2`,children:(0,«jsx».jsxs)(`div`,{className:«r1»,children:[«label»,«setup»]})',
+    '(0,«react».useRef)(«r2»)', '(0,«react».useRef)(«r3»)', 'historyControls:«history»}=e,',
     'let «strip»;t[472]!==«list»||t[473]!==«gutter»||t[474]!==«hit»||t[475]!==«items»||t[476]!==«map»||t[477]!==«leave»||t[478]!==«scroll»?' +
       '(«strip»=«scroll»?(0,«jsx».jsx)(«rail»,{ref:«r4»,scrollNode:«scroll»,items:«items»,hasPersistentGutter:«gutter»,hitStrip:«hit»,stripMap:«map»,onSelect:e=>{«leave»(),«list».current?.scrollToIndex({index:e.rowIndex,' +
       'animated:!window.matchMedia(`(prefers-reduced-motion: reduce)`).matches,viewOffset:24})}}):null,t[472]=«list»,t[473]=«gutter»,',
@@ -29,7 +29,7 @@ const places = {
     '«providers»=«visible»((«v3»===void 0?void 0:«v4».get(«v3»))??«v5»,', '«shownEffort»=«openThread»===void 0?null:«v6»(«openThread».modelSelection,',
     'modelLabel:«v7»,effortLabel:«shownEffort»,', 'projectedSubagents:«agents»,', 'childSubagentShells:«shells»,', 'childSubagentShells:«shells»,',
     'runs:«runs»,latestRun:«v8»,announcedRun', '(0,«jsx».jsx)(«icon»,{driverKind:', '(0,«jsx».jsx)(«icon»,{driverKind:', '(0,«react».useRef)(«v9»)',
-    '(0,«jsx».jsx)(«context»,{value:«w1»,children:(0,«jsx».jsx)(«w2»,{turnNavigationRef:',
+    '(0,«jsx».jsx)(«context»,{workspace:«w1»,children:(0,«jsx».jsx)(«w2»,{turnNavigationRef:',
     'n.usage?(0,«jsx».jsx)(«usage»,{...e.usage,environmentId:e.environmentId,',
     '=«visible»(«useValue»(«config».providersValueAtom(n))??«none»,o),u=«useSetting»(«showUsed»)',
     'let O=«section»,k;t[6]===s?k=t[7]:(k=s({$_hash:`0538`,$_tree:`Usage limits`})', 'className:`group/details-items`,children:[',

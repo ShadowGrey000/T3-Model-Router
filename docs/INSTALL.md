@@ -31,7 +31,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | --- | --- |
 | `-SkipExtension` | Install the app and MCP server only |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.7.0` | Install a specific release |
+| `-Version v1.8.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
@@ -50,7 +50,7 @@ From the checkout, build with `cargo build --locked --release --bins --manifest-
 
 ## Update
 
-To update T3 Code too, choose **View → Restore Bundled Frontend** in it first, update it, and close it.
+T3 Code can be updated on its own. The extension fits itself to the new version, as long as its bridge runs. To update the router, close T3 Code.
 
 Run the same command again, or `Install-T3-Model-Router.cmd` in the install folder. It keeps your settings, routing rules and history, and replaces the programs and the extension.
 
@@ -104,10 +104,11 @@ Reopen T3 Code and look for the Router switch beside the paperclip. If the scrip
 
 | You see | Do this |
 | --- | --- |
-| “Extension skipped” with a T3 Code version | The extension supports another T3 Code build. Everything else works. Check for a newer router release |
+| “Extension skipped” with a T3 Code version | T3 Code changed the code that routing connects to. Everything else works. Check for a newer router release |
 | “The download does not match its checksum” | Run the command again |
-| T3 Code looks wrong after it updated | Choose **View → Restore Bundled Frontend** in T3 Code, then run the installer again |
+| T3 Code looks wrong after it updated | Wait a few seconds for the reload. If it stays, choose **View → Restore Bundled Frontend** in T3 Code, then run the installer again |
 | Red router icon beside the paperclip | Hover over it for the reason. The bridge may be stopped. Sign out and in, or run the installer again |
+| Red router icon that says messages are sent without routing | This T3 Code build has no place for routing. T3 Code sends messages itself. Check for a newer router release |
 | There is no Router switch | Select the custom frontend. Its submission hook is available on the supported T3 build |
 | A send stops with a routing error | The draft is kept when T3 has not accepted it. Check the bridge, settings and target, then send again |
 | An earlier routed request is unresolved | Open the T3 conversation and inspect the earlier turn. A later send can recover a matching terminal receipt or offer to clear the reservation. Clearing sends nothing |

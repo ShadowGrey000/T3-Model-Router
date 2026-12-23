@@ -42,20 +42,4 @@ function fingerprintTree(archive, entry, prefix = '', hash = createHash('sha256'
   return hash;
 }
 
-function frontendFingerprint(resources) {
-  const archive = openArchive(path.join(resources, 'server.asar'));
-  try { return fingerprintTree(archive, archive.lookup('apps/server/dist/client')).digest('hex'); }
-  finally { archive.close(); }
-}
-
-function installationCompatible(config, fingerprint = frontendFingerprint) {
-  const appTime = fs.statSync(config.appPath).mtimeMs;
-  const serverTime = fs.statSync(config.serverPath).mtimeMs;
-  if (appTime === config.appMtime && serverTime === config.serverMtime) return true;
-  if (fingerprint(path.dirname(config.appPath)) !== config.frontendFingerprint) return false;
-  config.appMtime = appTime;
-  config.serverMtime = serverTime;
-  return true;
-}
-
-module.exports = { openArchive, fingerprintTree, frontendFingerprint, installationCompatible };
+module.exports = { openArchive, fingerprintTree };

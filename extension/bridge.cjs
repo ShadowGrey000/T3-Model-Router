@@ -1,8 +1,9 @@
 const { execFile } = require('node:child_process');
-const { readFileSync, statSync, writeFileSync } = require('node:fs');
+const { readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { timingSafeEqual } = require('node:crypto');
+const { installStamp, watchInstall } = require('./update.cjs');
 
 // Switches the panel may change, with the values each one accepts.
 const features = {
@@ -42,13 +43,37 @@ function modeCommand(request) {
 module.exports = { modeCommand };
 if (require.main !== module) return;
 
-const config = JSON.parse(readFileSync(join(__dirname, 'bridge.json'), 'utf8'));
+const settings = join(__dirname, 'bridge.json');
+let config = JSON.parse(readFileSync(settings, 'utf8'));
 const origin = 't3code://app';
-const operations = new Set(['status', 'selectProfile', 'enabled', 'override', 'recover', 'autoRoute', 'routingMode', 'accountRouting', 'primaryAccount', 'modelPreset', 'effortPreset', 'feature', 'openApp']);
+const operations = new Set(['status', 'selectProfile', 'enabled', 'override', 'recover', 'autoRoute', 'routingMode', 'accountRouting', 'primaryAccount', 'modelPreset', 'effortPreset', 'feature', 'openApp', 'broken']);
 const submissions = new Set(['enabled', 'status', 'start', 'thinking', 'decision', 'approve', 'next', 'arm', 'observed', 'receipt', 'cancel', 'reviewed']);
 const enhancements = new Set(['enhance']);
 const expected = Buffer.from(`Bearer ${config.token}`);
 const active = new Set();
+
+// T3 Code replaces its interface with every update. The copy it loads has to follow, or an old
+// page talks to a new T3 Code. T3 Code reloads the page by itself when the copy changes.
+function rebuild(...options) {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [join(__dirname, 'prepare.cjs'), '--rebuild', __dirname, ...options],
+      { windowsHide: true, timeout: 120000 }, (error, stdout, stderr) => {
+        if (error) return reject(new Error(stderr.trim() || 'The interface could not be rebuilt'));
+        config = JSON.parse(readFileSync(settings, 'utf8'));
+        resolve();
+      });
+  });
+}
+// Without a page in the folder, T3 Code starts with its own interface.
+function giveUp(error) {
+  config = { ...config, stamp: null, problem: error.message };
+  writeFileSync(settings, JSON.stringify(config));
+  rmSync(join(__dirname, 'frontend', 'index.html'), { force: true });
+}
+const checkInstall = watchInstall({
+  stamp: () => installStamp(config.resources), built: () => config.stamp, rebuild,
+  giveUp: error => { try { giveUp(error); } catch (failure) { console.error(failure.message); } },
+});
 
 const server = createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -85,6 +110,13 @@ const server = createServer(async (req, res) => {
     const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (!(submission ? submissions : enhancement ? enhancements : operations).has(request?.action)) return send(400, { error: 'Unknown router action' });
     const channel = enhancement ? 'enhance' : request.action === 'openApp' ? 'launcher' : 'panel';
+    if (!submission && !enhancement && request.action === 'broken') {
+      // Only the page that is installed now can ask for this, and only once.
+      if (request.build !== config.fingerprint || config.plain || active.has('broken')) return send(409, { error: 'Not the current page' });
+      active.add(operation = 'broken');
+      await rebuild('--plain');
+      return send(200, { rebuilt: true });
+    }
     if (!submission) {
       if (active.has(channel)) return send(409, { error: 'Router is handling another request' });
       operation = channel;
@@ -93,11 +125,10 @@ const server = createServer(async (req, res) => {
         return send(409, { error: 'Confirm the router workspace before editing' });
       }
     }
-    const compatible = config.frontendFingerprint
-      ? require('./compatibility.cjs').installationCompatible(config)
-      : statSync(config.appPath).mtimeMs === config.appMtime;
-    if (!compatible) {
-      return send(503, { error: 'T3 Code was updated. Restore its bundled frontend, then run the T3 Model Router installer again.' });
+    if (installStamp(config.resources) !== config.stamp) {
+      return send(503, { error: config.problem
+        ? 'This T3 Code changed too much for the extension. Restart T3 Code to use its own interface, and check for a router update.'
+        : 'T3 Code was updated. The router is fitting its interface and reloads it in a few seconds. Then try again.' });
     }
     const modeArgs = submission || enhancement ? undefined : modeCommand(request);
     const command = submission ? ['submission'] : enhancement ? ['enhance'] : modeArgs ||
@@ -128,4 +159,6 @@ server.headersTimeout = 5000;
 server.on('error', error => { console.error(error.message); process.exit(1); });
 server.listen(config.port, '127.0.0.1', () => {
   writeFileSync(join(__dirname, 'bridge.pid'), String(process.pid));
+  checkInstall();
+  setInterval(checkInstall, config.checkEvery ?? 2000);
 });

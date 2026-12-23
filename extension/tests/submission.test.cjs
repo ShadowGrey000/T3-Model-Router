@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
+const { installStamp } = require('../update.cjs');
 
 const cli = process.env.T3_ROUTER_TEST_CLI;
 
@@ -26,8 +27,8 @@ async function fixture(t) {
   await save({});
   await fs.copyFile(path.join(repo, 'routes.json'), path.join(root, 'routes.json'));
   await fs.copyFile(path.join(__dirname, '../bridge.cjs'), path.join(root, 'bridge.cjs'));
-  const appPath = path.join(root, 'bundle.asar');
-  await fs.writeFile(appPath, 'Mock T3 build stamp');
+  await fs.copyFile(path.join(__dirname, '../update.cjs'), path.join(root, 'update.cjs'));
+  for (const name of ['app.asar', 'server.asar']) await fs.writeFile(path.join(root, name), 'Mock T3 build stamp');
 
   const listener = net.createServer();
   await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
@@ -35,7 +36,7 @@ async function fixture(t) {
   await new Promise(resolve => listener.close(resolve));
   const token = randomUUID();
   await fs.writeFile(path.join(root, 'bridge.json'), JSON.stringify({
-    root, port, token, cli, appPath, appMtime: (await fs.stat(appPath)).mtimeMs,
+    root, port, token, cli, resources: root, stamp: installStamp(root),
   }));
   const service = spawn(process.execPath, [path.join(root, 'bridge.cjs')], {
     env: { ...process.env, T3CODE_HOME: path.join(root, 'isolated-t3') },

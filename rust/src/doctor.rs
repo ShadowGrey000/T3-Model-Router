@@ -117,6 +117,7 @@ fn server(root: &Path, data: &Path) -> Check {
 
 fn extension(data: &Path) -> Check {
     const NAME: &str = "T3 Code extension";
+    const UPDATE: &str = "Check for a router update. Routing through the MCP server still works.";
     let directory = json_file(&data.join("desktop-settings.json"))["customFrontend"]["directory"]
         .as_str()
         .unwrap_or_default()
@@ -127,10 +128,21 @@ fn extension(data: &Path) -> Check {
             "Run the installer to add the Router switch to T3 Code.");
     }
     let config = page.parent().map(|folder| json_file(&folder.join("bridge.json"))).unwrap_or_default();
+    if !s(&config["problem"]).is_empty() {
+        return check(NAME, State::Problem, "This T3 Code build changed too much for it. T3 Code uses its own interface after a restart.", UPDATE);
+    }
     let port = config["port"].as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or_default();
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     if port != 0 && TcpStream::connect_timeout(&address, Duration::from_millis(600)).is_ok() {
-        check(NAME, State::Ok, "Its local bridge answers.", "")
+        let missing = rows(&config["missing"]);
+        let labels: Vec<_> = missing.iter().map(|feature| s(&feature["label"])).collect();
+        if missing.iter().any(|feature| feature["id"] == "routing") {
+            check(NAME, State::Problem, "This T3 Code build changed the code it connects to. Messages are sent without routing.", UPDATE)
+        } else if !labels.is_empty() {
+            check(NAME, State::Note, format!("Works, but this T3 Code build has no place for: {}", labels.join(", ")), UPDATE)
+        } else {
+            check(NAME, State::Ok, "Its local bridge answers.", "")
+        }
     } else {
         check(NAME, State::Problem, "Its local bridge is not running.",
             "Sign out of Windows and in again, or run the installer.")
@@ -195,5 +207,16 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         store::atomic(&d.path().join("bundle/bridge.json"), &json!({"port":port})).unwrap();
         assert_eq!(extension(d.path()).state, State::Ok);
+        let with = |extra: V| {
+            let mut config = json!({"port":port});
+            config.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            store::atomic(&d.path().join("bundle/bridge.json"), &config).unwrap();
+            extension(d.path())
+        };
+        let partial = with(json!({"missing":[{"id":"rail","label":"prompt navigation"}]}));
+        assert_eq!(partial.state, State::Note);
+        assert!(partial.detail.contains("prompt navigation"));
+        assert_eq!(with(json!({"missing":[{"id":"routing","label":"routing"}]})).state, State::Problem);
+        assert_eq!(with(json!({"problem":"no page"})).state, State::Problem);
     }
 }

@@ -2,10 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { patched } = require('./t3-code.cjs');
-const { patchSubmission } = require('../patches/submission.cjs');
+const { patchRouting } = require('../patches/submission.cjs');
 
 // The generated adapter, without needing T3's own files.
-const expression = patched(patchSubmission).ChatView.match(/existing:([^,]+),attachments:/)[1];
+const expression = patched(patchRouting).ChatView.match(/existing:([^,]+),attachments:/)[1];
 
 for (const exists of [false, true]) {
   test(`${exists ? 'server thread is inspected' : 'local draft is not loaded as a server thread'}`, async () => {

@@ -2,7 +2,7 @@ const { openAsset } = require('./names.cjs');
 
 // The picker has a provider snapshot for each account, even with the sidebar closed.
 function accountLimit(limits) {
-  const windows = limits?.unavailable ? [] : (limits?.windows ?? []);
+  const windows = !limits?.unavailable && Array.isArray(limits?.windows) ? limits.windows : [];
   const rows = windows.filter(w => Number.isFinite(w?.usedPercent)).map(w => {
     const left = Math.max(0, Math.min(100, 100 - w.usedPercent));
     const label = w.label?.trim() || w.id || w.kind || 'Limit';

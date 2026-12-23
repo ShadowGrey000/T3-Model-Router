@@ -9,13 +9,31 @@ const path = require('node:path');
 //   «name»   a variable. The same name stands for the same variable in the whole file.
 //   «_name»  a variable that only this pattern knows.
 //   «#»      a number, such as a cache slot.
-//   «~»      text up to the next quote or backtick, such as a translation hash.
+//   «~»      text up to the next quote or backtick, such as a translation hash or more CSS classes.
+//   «*»      other properties of the same object, without nested ones.
+//   «...»    a short stretch of any code.
 //
 // A place that is missing, or fits more than once, stops the installation. So does a variable
 // that two patterns disagree about. Nothing is guessed.
+
+// Text that only one file of the interface has. T3's build can move code to a file with
+// another name, so this decides, and the usual name helps when the text is gone.
+const marks = {
+  ChatView: 'group/details-items',
+  ProviderModelPicker: '.entry.accentColor',
+  ReadOnlyThreadTimeline: 'hasPersistentGutter:',
+  ownerWindow: '`EnvironmentCommands.dispatchMessage`',
+};
+/** The file names that hold this part of the interface. `read` returns the text of a file. */
+function locate(names, read, prefix) {
+  const scripts = names.filter(name => name.endsWith('.js'));
+  const marked = marks[prefix] ? scripts.filter(name => read(name).includes(marks[prefix])) : [];
+  return marked.length === 1 ? marked : scripts.filter(name => name.startsWith(prefix + '-'));
+}
+
 function openAsset(frontend, prefix) {
   const assets = path.join(frontend, 'assets');
-  const files = fs.readdirSync(assets).filter(name => name.startsWith(prefix + '-') && name.endsWith('.js'));
+  const files = locate(fs.readdirSync(assets), name => fs.readFileSync(path.join(assets, name), 'utf8'), prefix);
   if (files.length !== 1) throw Error(`Unsupported T3 Code interface: expected one ${prefix}, found ${files.length}`);
   const file = path.join(assets, files[0]);
   let source = fs.readFileSync(file, 'utf8');
@@ -36,6 +54,8 @@ function openAsset(frontend, prefix) {
       if (i % 2 === 0) return text(part);
       if (part === '#') return '\\d+';
       if (part === '~') return '[^`"]*';
+      if (part === '*') return '[^{}]{0,300}?';
+      if (part === '...') return '[^]{0,200}?';
       if (names[part] !== undefined) return `(?<![\\w$])${text(names[part])}(?![\\w$])`;
       const seen = groups.indexOf(part);
       if (seen >= 0) return `\\${seen + 1}(?![\\w$])`;
@@ -79,11 +99,13 @@ function openAsset(frontend, prefix) {
     source = source.replace(place, () => replacement);
   }
   return {
-    file, names, find, unpack, exported, replace,
+    // Using a name that no pattern found is a mistake in the patch, never text for T3's code.
+    names: new Proxy(names, { get: (all, name) => all[name] ?? fail('has no variable found for', String(name)) }),
+    file, find, unpack, exported, replace,
     append(code) { source += code; },
     prepend(code) { source = code + source; },
     save() { fs.writeFileSync(file, source); },
   };
 }
 
-module.exports = { openAsset };
+module.exports = { openAsset, locate, marks };

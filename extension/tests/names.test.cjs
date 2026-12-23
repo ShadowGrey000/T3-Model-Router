@@ -2,11 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { places, patched } = require('./t3-code.cjs');
 const { openAsset } = require('../patches/names.cjs');
-const { patchPicker } = require('../patches/account-limit.cjs');
-const { patchThreadUI } = require('../patches/thread-ui.cjs');
-const { patchSubmission } = require('../patches/submission.cjs');
+const { features } = require('../patches/features.cjs');
 
-const everything = root => { patchPicker(root); patchThreadUI(root); patchSubmission(root); };
+const everything = root => { for (const { run } of features) run(root); };
 const search = (code, run) => patched(root => run(openAsset(root, 'File')), { files: { File: [code] } });
 
 test('a build that only renames variables gets the same patches', () => {
@@ -22,7 +20,7 @@ test('a build that only renames variables gets the same patches', () => {
 
 test('every place is needed, and a missing one stops the installation', () => {
   for (const [name, code] of Object.entries(places)) code.forEach((place, i) => {
-    if (code.indexOf(place) !== i || code.lastIndexOf(place) !== i || /«react»\.use\)/.test(place) || place.startsWith('(0,«react».useRef)')) return;
+    if (code.indexOf(place) !== i || code.lastIndexOf(place) !== i || place.startsWith('(0,«react».useRef)')) return;
     assert.throws(() => patched(everything, { files: { ...places, [name]: code.toSpliced(i, 1) } }), /Unsupported T3 Code interface/, place);
   });
 });
@@ -31,6 +29,24 @@ test('a place that fits twice stops the installation', () => {
   for (const place of ['if(«failure»===null&&«compact»){', 'let «needsWorktree»=«baseBranch»!==null;', places.ChatView.find(p => p.startsWith('m=«send»'))]) {
     assert.throws(() => patched(everything, { files: { ...places, ChatView: [...places.ChatView, place] } }), /places? for|exactly one/, place);
   }
+});
+
+test('a name that no pattern found is never written into the code', () => {
+  search('first:aa,', file => {
+    file.find('first:«value»,');
+    assert.equal(file.names.value, 'aa');
+    assert.throws(() => file.names.other, /no variable found for other/);
+  });
+});
+
+test('other properties, classes and code may stand between', () => {
+  search('f(ab,{size:12,children:x(`row one two`)})', file => {
+    file.find('f(«value»,{«*»children:');
+    file.find('`row«~»`');
+    assert.equal(file.names.value, 'ab');
+  });
+  search('f(ab,{size:{a:1},children:1})', file => assert.throws(() => file.find('f(«value»,{«*»children:'), /has no/));
+  search('one(a);two();three(b)', file => { file.find('one(«first»)«...»three(«last»)'); assert.equal(file.names.last, 'b'); });
 });
 
 test('patterns that disagree about a variable stop the installation', () => {

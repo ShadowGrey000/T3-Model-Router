@@ -5,7 +5,7 @@ const { openAsset } = require('./names.cjs');
 function patchCommands(frontend) {
   const owner = openAsset(frontend, 'ownerWindow');
   const n = owner.names;
-  const commands = owner.find('confirmSideChatTurn:«command»(`confirm-side-chat-turn`,«_confirm»),startTurn:«command»(`start-turn`,«_start»),');
+  const commands = owner.find('startTurn:«command»(`start-turn`,«_start»),');
   owner.find('yield*«readThread»(«_e».threadId,{fields:[`runs`]}).pipe(«timeout»(2e3))');
   owner.find('function «canHandoff»(«_e»){if(«_e»==null)return!1;let «_t»=«_a»(«_e»);return «_t»===null?«_b»(«_e»)===null?«_e».thread.historyOrigin===');
   owner.find('«sendMessage»=«effect»(`EnvironmentCommands.dispatchMessage`)(function*(«_e»,«_t»){let «_n»=yield*«_x»,«_r»=«dispatch»(«_e»).pipe(');
@@ -26,7 +26,7 @@ routerClassify:${n.command}("router-classify",${n.effect}("EnvironmentCommands.r
   owner.save();
 }
 
-function patchSubmission(frontend) {
+function patchRouting(frontend) {
   patchCommands(frontend);
   const chat = openAsset(frontend, 'ChatView');
   const { names: n, find, unpack, replace } = chat;
@@ -36,7 +36,7 @@ function patchSubmission(frontend) {
   // tries to inspect a thread before its first send creates it.
   unpack({
     environmentId: 'environment', routeThreadKey: 'route', currentRouteThreadKeyRef: 'routeRef', activeProject: 'project',
-    isServerThread: 'isServer', isLocalDraftThread: 'isDraft', runtimeMode: 'runtimeMode', providerInstanceEntries: 'entries',
+    isServerThread: 'isServer', isLocalDraftThread: 'isDraft', providerInstanceEntries: 'entries',
     composerDraftTarget: 'draftTarget', promptRef: 'promptRef', sendQueuesBehindSetup: 'queues', pendingApprovals: 'approvals',
     setThreadError: 'setError',
   });
@@ -44,9 +44,9 @@ function patchSubmission(frontend) {
     selectedProvider: 'provider', selectedModel: 'model', selectedProviderModels: 'models', selectedPromptEffort: 'effort',
     selectedModelSelection: 'selection',
   });
-  unpack({ missingWorktreeBaseBranch: '_missing', baseBranchForWorktree: 'baseBranch', compactBeforeSend: 'compact', turnDispatchMode: 'turnMode' });
+  unpack({ baseBranchForWorktree: 'baseBranch', compactBeforeSend: 'compact' });
   unpack({ attachments: 'attachments', messageText: 'messageText', threadContexts: '_threads' });
-  find('let{sendInFlight:«sending»}=«_t»,«_a»=(0,«react».useRef)(0),«_b»=(0,«react».useRef)(0),«approvalsRef»=(0,«react».useRef)(«approvals»),');
+  find('let{sendInFlight:«sending»}=«_t»,«...»«approvalsRef»=(0,«react».useRef)(«approvals»)');
   find('let «targets»=«_c».multipleModelSelections,');
   find('let «typed»=«_f»?«_f».prompt:«promptRef».current,');
   find('dispatchMode:«mode»,freshContext:«fresh»!==void 0})');
@@ -62,12 +62,12 @@ function patchSubmission(frontend) {
 
   // The commands of the send function. T3's own send is the pattern for ours.
   const send = find('«_m»=«send»({environmentId:«environment»,input:{threadId:«thread»,message:{messageId:«messageId»,role:`user`,attachments:');
-  const hooks = find('let «send»=«useCommand»(«_b»,«quiet»),«_k»;«_c»[«#»]===Symbol.for(`react.memo_cache_sentinel`)?(«_k»={reportFailure:!1},«_c»[«#»]=«_k»):«_k»=«_c»[«#»];let «_w»=«useCommand»(«commands».uploadFeedback,');
+  const hooks = find('let «send»=«useCommand»(«_b»,«quiet»),');
+  find('=«useCommand»(«commands».uploadFeedback,');
   find('=«useAction»(«config».refreshProviders,');
-  const split = hooks.indexOf('),') + 2;
-  replace(hooks, hooks.slice(0, split) + `routerRead=${n.useAction}(${n.commands}.routerInspect,${n.quiet}),` +
+  replace(hooks, hooks + `routerRead=${n.useAction}(${n.commands}.routerInspect,${n.quiet}),` +
     `routerClassify=${n.useCommand}(${n.commands}.routerClassify,${n.quiet}),` +
-    `routerInterrupt=${n.useCommand}(${n.commands}.interruptTurn,${n.quiet}),` + hooks.slice(split));
+    `routerInterrupt=${n.useCommand}(${n.commands}.interruptTurn,${n.quiet}),`);
 
   const [head, tail] = prepared.split(`,${n.text}=`);
   const values = `provider:${n.provider},model:${n.model},models:${n.models},effort:${n.effort},text:${n.messageText}||`;
@@ -138,16 +138,22 @@ let ${n.text}=${tail.replace(values, () => `provider:routerPeer?.driverKind??${n
 
   const compact = find('if(«failure»===null&&«compact»){');
   replace(compact, compact.replace('){', '&&!route){'));
-  const newThread = find('createThread:{projectId:«project».id,title:«title»,modelSelection:«newSelection»,runtimeMode:«runtimeMode»');
+  const newThread = find('createThread:{projectId:«project».id,title:«title»,modelSelection:«newSelection»,');
   replace(newThread, newThread.replace('modelSelection:', 'modelSelection:route?.selection??'));
   replace(send, send.replace(`=${n.send}(`, () =>
     `=(route?command=>${n.attempt}(()=>route.send(${n.send},command)).then(result=>result._tag==="Success"?result.value:result):${n.send})(`));
-  const config = find('modelSelection:«selection»,titleSeed:«title»,runtimeMode:«runtimeMode»,interactionMode:«_i»,dispatchMode:«turnMode»,');
+  const config = find('modelSelection:«selection»,titleSeed:«title»,');
   replace(config, config.replace('modelSelection:', 'modelSelection:route?.selection??')
     .replace(`titleSeed:${n.title},`, () => `...route?{}:{titleSeed:${n.title}},`));
   const end = find('«_x»||(«_s»(«_e»=>«_e»===«_d»?null:«_e»),!«queues»&&«_i»()&&«_r»())},«_c»[«#»]=«_k»');
   replace(end, end.replace('())},', '())}finally{await route?.dispose()}},'));
+  chat.prepend('import {routerPrepare,requestedRouter as routerRequested} from "/router-submission.mjs";\n');
+  chat.save();
+}
 
+function patchDraft(frontend) {
+  const chat = openAsset(frontend, 'ChatView');
+  const { names: n, find, unpack, replace } = chat;
   // The main composer owns its draft in T3's store. Expose a narrow text-only
   // accessor so the enhancement button can replace wording without touching uploads.
   unpack({ forceExpandedOnMobile: '_mobile', composerDraftTarget: 'draftKey', activeThreadId: 'composerThread', activeProjectId: 'composerProject' });
@@ -164,8 +170,7 @@ function routerTrackDraft(draftKey,thread,project){
   }}];
 }
 `);
-  chat.prepend('import {routerPrepare,requestedRouter as routerRequested} from "/router-submission.mjs";\n');
   chat.save();
 }
 
-module.exports = { patchSubmission };
+module.exports = { patchRouting, patchDraft };

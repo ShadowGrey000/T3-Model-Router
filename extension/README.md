@@ -4,7 +4,7 @@ Routes regular desktop composer submissions and shows what each T3 Code chat is 
 
 T3 Code has no plugin system for its interface, but it can load the interface from a folder through **View → Use Custom Frontend**. The extension builds that folder from your own T3 Code. The repository and the releases contain no T3 Code files.
 
-**Tested builds** [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). T3 gives its internal variables new names whenever its interface changes. The patches find those names from the code around them, so a build that only renames things works without a router update. Every place must be found exactly once. If T3 changed the code itself, the installer names the place, installs nothing in T3 Code and leaves the rest of the router working. The check cannot prove that an untested build behaves the same, so the installer says when a build is untested.
+**Tested builds** [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). T3 gives its internal variables new names whenever its interface changes. The patches find those names from the code around them, so a build that only renames things works without a router update. Every place must be found exactly once. If T3 changed the code itself, the feature that needs it is left out and the others stay. The installer only stops when routing does not fit. The check cannot prove that an untested build behaves the same, so the installer says when a build is untested.
 
 ## What it adds
 
@@ -28,21 +28,31 @@ The router picks a target before submitting the original T3 command. The first t
 
 The hook covers the regular desktop composer. T3 system messages, provider callbacks, CLI and mobile sends, side-chat and multi-model fan-out controls, queued edits, and approval answers use their existing T3 paths. A regular send into a busy chat can wait for the active turn to finish before it can route. The bundled frontend offers manual MCP routing.
 
-T3 builds this frontend from internal, version-specific assets. A T3 update or a stopped bridge can block sends from the custom frontend until you restart the bridge, install a compatible bundle or restore the bundled frontend. The router passes the original attachment references to T3's native send and permits provider changes when T3 reports that the conversation supports handoff. T3 controls attachment upload and the contents of history handoffs; earlier attachment bytes may be unavailable to a different provider. The target still has to pass T3's availability check.
+T3 builds this frontend from internal, version-specific assets. After a T3 update, sends wait the few seconds until the bridge has fitted the interface. A stopped bridge blocks sends from the custom frontend until you restart it or restore the bundled frontend. The router passes the original attachment references to T3's native send and permits provider changes when T3 reports that the conversation supports handoff. T3 controls attachment upload and the contents of history handoffs; earlier attachment bytes may be unavailable to a different provider. The target still has to pass T3's availability check.
 
 ## How it is built
 
 | Step | File | What it does |
 | --- | --- | --- |
-| 1 | `prepare.cjs` | Checks that every patch fits the T3 Code build, reads the interface from `server.asar`, verifies the packed hashes and writes a copy |
+| 1 | `prepare.cjs` | Reads the interface from `server.asar`, verifies the packed hashes, applies every feature that fits and writes the copy |
 | 2 | `patches/thread-ui.cjs` | Adds the account, model and effort line, the Thread Details card and the limit bars |
 | 3 | `patches/account-limit.cjs` | Adds the remaining limit to the model picker |
 | 4 | `composer.js`, `router.css` | Added to the page as its own script and styles |
 | 5 | `install.ps1` | Starts the bridge, adds it to sign-in, and selects the copy in T3 Code |
 
-`patches/names.cjs` finds the variables that the patches use. `patches/prompt-rail.cjs` adds prompt navigation. `patches/working-target.cjs` finds the running account and model. `patches/sidebar-usage.cjs` draws the limit bars. Each patch must find its places exactly once, or the build stops and the bundle is removed.
+`patches/features.cjs` lists the features and adds each one completely or not at all. `patches/names.cjs` finds the files and variables that the patches use. `patches/prompt-rail.cjs` adds prompt navigation. `patches/working-target.cjs` finds the running account and model. `patches/sidebar-usage.cjs` draws the limit bars.
 
 `patches/submission.cjs` connects the composer to `submission.mjs` and exposes narrow T3 projection and planning operations through the same environment command host as native sends.
+
+## After a T3 Code update
+
+The bundle holds everything needed to build it again, and the bridge looks at T3 Code's two archives every 2 seconds (`update.cjs`).
+
+1. While the archives are missing or still changing, it waits. The page cannot use the router with a T3 Code it was not built for.
+2. It rebuilds the copy in place, with `index.html` last. T3 Code watches that file and reloads the page. The folder, port and token stay the same, so no T3 Code setting changes.
+3. A feature that does not fit is left out. `bridge.json` keeps the reason for each.
+4. If the page stays on the splash screen after a script error, it tells the bridge, which puts T3's own files in the copy.
+5. If the copy cannot be built five times in a row, the bridge removes its `index.html`. T3 Code then starts with its own interface. The next T3 Code update is tried again.
 
 ## The bridge
 
@@ -52,7 +62,7 @@ The page cannot start programs, so the controls call `bridge.cjs`, a small Node.
 - Every request needs a random token made for that install.
 - It accepts a fixed list of actions and values. No request text reaches a command line.
 - The submission endpoint uses the same credentials and origin rules as the panel. It forwards structured requests on stdin.
-- After a T3 Code archive changes, it verifies the complete frontend again. It continues for an identical frontend and blocks requests for a changed frontend.
+- After a T3 Code archive changes, it refuses requests until the interface fits the new version.
 
 The account, model and effort line works without the bridge.
 
@@ -70,12 +80,12 @@ Bundles are in `%LOCALAPPDATA%\T3 Model Router\Control Center`. A new install re
 
 ## Turn it off
 
-In T3 Code choose **View → Restore Bundled Frontend**. Do this before you update T3 Code. The installer's `-Uninstall` option also removes the bridge and its sign-in shortcut.
+In T3 Code choose **View → Restore Bundled Frontend**. The installer's `-Uninstall` option also removes the bridge and its sign-in shortcut.
 
 ## Supporting a new T3 Code build
 
-1. Run `node prepare.cjs --check <T3 Code resources folder>`. It tries every patch on a temporary copy. When it passes, only step 3 is left.
-2. An error names the pattern that no longer fits. Find the changed code in T3's files and update that pattern in `patches/` and in `tests/t3-code.cjs`. `patches/names.cjs` explains the patterns.
+1. Run `node prepare.cjs --check <T3 Code resources folder>`. It tries every feature on a temporary copy and names those that do not fit, with the pattern.
+2. Find the changed code in T3's files and update that pattern in `patches/` and in `tests/t3-code.cjs`. `patches/names.cjs` explains the patterns.
 3. Run `install.ps1`, check the message box, Thread Details, the model picker and a routed message in T3 Code, and add the build to `tested` in `prepare.cjs`.
 4. Run `node --test "tests/*.test.cjs"`.
 

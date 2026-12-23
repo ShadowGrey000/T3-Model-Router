@@ -1,120 +1,169 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
 const { createServer } = require('node:net');
-
-const { spawnSync } = require('node:child_process');
-const os = require('node:os');
-const { openArchive, frontendFingerprint } = require('./compatibility.cjs');
-const { patchPicker } = require('./patches/account-limit.cjs');
-const { patchThreadUI } = require('./patches/thread-ui.cjs');
-const { patchSubmission } = require('./patches/submission.cjs');
+const { openArchive, fingerprintTree } = require('./archive.cjs');
+const { applyFeatures, features } = require('./patches/features.cjs');
+const { locate, marks } = require('./patches/names.cjs');
+const { installStamp } = require('./update.cjs');
 
 // Builds the extension was tried with. Other builds work when the patches find everything
 // they need, and the check then says that the build is untested.
 const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640', '0.1.18-nightly.20261223.6656'];
-const patched = /^(ChatView|ProviderModelPicker|ReadOnlyThreadTimeline|ownerWindow)-.*\.js$/;
+const pageFiles = { 'composer.js': 'router-composer.js', 'submission.mjs': 'router-submission-core.mjs', 'submission-ui.mjs': 'router-submission.mjs', 'router.css': 'router-panel.css' };
 
-/** Applies every patch to a copy of the frontend. Throws when a place is missing or not unique. */
-function applyPatches(frontend) {
-  patchPicker(frontend);
-  patchThreadUI(frontend);
-  patchSubmission(frontend);
-  const assets = path.join(frontend, 'assets');
-  for (const name of fs.readdirSync(assets).filter(name => patched.test(name))) {
-    const module = path.join(assets, name + '.check.mjs');
-    fs.copyFileSync(path.join(assets, name), module);
-    try {
-      if (spawnSync(process.execPath, ['--check', module]).status !== 0) throw Error('Unsupported T3 Code interface: the patched ' + name + ' is not valid');
-    } finally { fs.rmSync(module); }
-  }
-}
-
-/** Tries the patches on a temporary copy of the files they change. */
-function checkBuild(resources) {
+/** Reads the interface of an installed T3 Code: its version, a fingerprint and every file by path. */
+function readInterface(resources) {
   const app = openArchive(path.join(resources, 'app.asar'));
   let version;
   try { version = JSON.parse(app.read(app.lookup('package.json'))).version; } finally { app.close(); }
-  const trial = fs.mkdtempSync(path.join(os.tmpdir(), 't3-router-check-'));
   const server = openArchive(path.join(resources, 'server.asar'));
   try {
-    const assets = server.lookup('apps/server/dist/client/assets').files;
-    fs.mkdirSync(path.join(trial, 'assets'));
-    for (const name of Object.keys(assets).filter(name => patched.test(name))) {
-      fs.writeFileSync(path.join(trial, 'assets', name), server.read(assets[name]));
-    }
-    applyPatches(trial);
-  } catch (error) {
-    throw Error(`The extension does not fit T3 Code ${version}. Restore the bundled frontend and check for a router update. The desktop app and MCP server remain available.\n${error.message}`);
-  } finally {
-    server.close();
-    fs.rmSync(trial, { recursive: true, force: true });
-  }
-  console.log(tested.includes(version) ? `T3 Code ${version} is supported.`
-    : `T3 Code ${version} is newer or older than the tested builds. The extension found everything it needs in it.`);
+    const client = server.lookup('apps/server/dist/client');
+    const files = new Map();
+    (function collect(entry, folder) {
+      for (const [name, child] of Object.entries(entry.files)) {
+        if (name === '..' || name === '.' || /[\\/:]/.test(name)) throw Error('Unsafe archive entry');
+        if (child.files) collect(child, folder + name + '/');
+        else files.set(folder + name, server.read(child));
+      }
+    })(client, '');
+    if (!files.has('index.html')) throw Error('The interface has no page');
+    return { version, files, fingerprint: fingerprintTree(server, client).digest('hex') };
+  } finally { server.close(); }
 }
 
-async function prepare() {
-  if (process.argv[2] === '--check') return checkBuild(process.argv[3]);
-  const [resources, destination, root, cli] = process.argv.slice(2);
-  if (![resources, destination, root, cli].every(value => value && path.isAbsolute(value))) {
+/** Patches the files that need it, in a temporary folder. Returns them and the features that do not fit. */
+function patchInterface(files) {
+  const names = [...files.keys()].filter(name => /^assets\/[^/]+$/.test(name)).map(name => name.slice(7));
+  const read = name => files.get('assets/' + name);
+  const chosen = new Set(Object.keys(marks).flatMap(prefix => locate(names, read, prefix)));
+  const trial = fs.mkdtempSync(path.join(os.tmpdir(), 't3-router-build-'));
+  const file = name => path.join(trial, 'assets', name);
+  try {
+    fs.mkdirSync(path.join(trial, 'assets'));
+    for (const name of chosen) fs.writeFileSync(file(name), read(name));
+    const missing = applyFeatures(trial);
+    return { missing, patched: new Map([...chosen].map(name => [name, fs.readFileSync(file(name))]).filter(([name, data]) => !data.equals(read(name)))) };
+  } finally { fs.rmSync(trial, { recursive: true, force: true }); }
+}
+
+/** Every file of the custom interface. With `plain`, T3's own files stay as they are. */
+function buildInterface({ version, files, fingerprint }, { port, token }, plain) {
+  const { missing, patched } = plain
+    ? { missing: features.map(({ id, label }) => ({ id, label, reason: 'The changed page did not open' })), patched: new Map() }
+    : patchInterface(files);
+  const result = new Map(files);
+  const imports = {};
+  // Nightly caches hashed assets across custom frontend reloads. Map every
+  // importer to the same revision, including lazy routes and shared contexts.
+  for (const [name, data] of patched) {
+    result.set('assets/' + name, data);
+    imports['/assets/' + name] = '/assets/' + name + '?router=' + createHash('sha256').update(data).digest('hex').slice(0, 16);
+  }
+  for (const [name, target] of Object.entries(pageFiles)) result.set(target, fs.readFileSync(path.join(__dirname, name)));
+  const gateway = { port, token, version, build: fingerprint, missing: missing.map(({ id, label }) => ({ id, label })) };
+  result.set('router-gateway.mjs', Buffer.from(`export const gateway = ${JSON.stringify(gateway)};\n`));
+  const html = files.get('index.html').toString('utf8');
+  if (!html.includes('<head>') || !html.includes('</head>')) throw Error('The page has no document head');
+  // composer.js reports a page that did not open because of one of these errors.
+  const head = '<script>window.__routerErrors=0;addEventListener("error",e=>{if(e.message||e.target?.tagName==="SCRIPT")window.__routerErrors++},true)</script>' +
+    '<script type="importmap">' + JSON.stringify({ imports }) + '</script>';
+  result.set('index.html', Buffer.from(html.replace('<head>', () => '<head>' + head)
+    .replace('</head>', () => '<link rel="stylesheet" href="/router-panel.css"><script type="module" src="/router-composer.js"></script></head>')));
+  return { files: result, missing };
+}
+
+/**
+ * Makes a folder hold exactly these files. T3 Code reloads the page when index.html changes, so
+ * that comes after everything it needs, and files of the old page go last.
+ */
+function writeInterface(folder, files) {
+  const save = (name, data) => {
+    const target = path.join(folder, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target + '.new', data);
+    fs.renameSync(target + '.new', target);
+  };
+  const same = (name, data) => {
+    const target = path.join(folder, name);
+    return fs.existsSync(target) && fs.statSync(target).size === data.length && fs.readFileSync(target).equals(data);
+  };
+  for (const [name, data] of files) if (name !== 'index.html' && !same(name, data)) save(name, data);
+  save('index.html', files.get('index.html'));
+  for (const name of fs.readdirSync(folder, { recursive: true })) {
+    const target = path.join(folder, name);
+    if (!files.has(name.replaceAll('\\', '/')) && fs.statSync(target).isFile()) fs.rmSync(target);
+  }
+}
+
+function saveConfig(bundle, config) {
+  const file = path.join(bundle, 'bridge.json');
+  fs.writeFileSync(file + '.new', JSON.stringify(config));
+  fs.renameSync(file + '.new', file);
+}
+
+/** Fits an installed bundle to the T3 Code that is there now. The bridge runs this after an update. */
+function rebuild(bundle, plain) {
+  const { problem, ...config } = JSON.parse(fs.readFileSync(path.join(bundle, 'bridge.json'), 'utf8'));
+  const stamp = installStamp(config.resources);
+  const current = readInterface(config.resources);
+  const complete = !problem && config.fingerprint === current.fingerprint;
+  if (plain || !complete) {
+    const { files, missing } = buildInterface(current, config, plain);
+    writeInterface(path.join(bundle, 'frontend'), files);
+    Object.assign(config, { fingerprint: current.fingerprint, missing, plain });
+  }
+  if (installStamp(config.resources) !== stamp) throw Error('T3 Code changed while its interface was read');
+  saveConfig(bundle, { ...config, stamp, version: current.version });
+}
+
+const doesNotFit = (version, missing) => Error(`The extension does not fit T3 Code ${version}. Check for a router update. The desktop app and MCP server remain available.\n${missing.find(({ id }) => id === 'routing').reason}`);
+
+/** Tries the patches without changing anything. */
+function checkBuild(resources) {
+  const current = readInterface(resources);
+  const { missing } = patchInterface(current.files);
+  if (missing.some(({ id }) => id === 'routing')) throw doesNotFit(current.version, missing);
+  if (missing.length) {
+    console.log(`T3 Code ${current.version} fits, except for: ${missing.map(({ label }) => label).join(', ')}. These are left out.`);
+    for (const { label, reason } of missing) console.log(`  ${label}: ${reason}`);
+  } else console.log(tested.includes(current.version) ? `T3 Code ${current.version} is supported.`
+    : `T3 Code ${current.version} is newer or older than the tested builds. The extension found everything it needs in it.`);
+}
+
+async function install(resources, bundle, root, cli) {
+  if (![resources, bundle, root, cli].every(value => value && path.isAbsolute(value))) {
     throw new Error('Expected absolute paths for resources, destination, router root and router CLI');
   }
-  const appPath = path.join(resources, 'app.asar');
-  const archive = openArchive(path.join(resources, 'server.asar'));
-  try {
-    const client = archive.lookup('apps/server/dist/client');
-    const tabs = Object.entries(client.files.assets.files).find(([name]) => /^ChatView-.*\.js$/.test(name));
-    if (!tabs || !archive.read(tabs[1]).includes('group/details-items')) {
-      throw new Error('The thread details host was not found');
-    }
-    const frontend = path.join(destination, 'frontend');
-    fs.mkdirSync(destination);
-    function extract(entry, target) {
-      fs.mkdirSync(target);
-      for (const [name, child] of Object.entries(entry.files)) {
-        if (name === '..' || name === '.' || /[\\/:]/.test(name)) throw new Error('Unsafe archive entry');
-        const output = path.join(target, name);
-        if (child.files) extract(child, output);
-        else fs.writeFileSync(output, archive.read(child), { flag: 'wx' });
-      }
-    }
-    extract(client, frontend);
-    applyPatches(frontend);
-    const slot = createServer();
-    const port = await new Promise((resolve, reject) => {
-      slot.once('error', reject);
-      slot.listen(0, '127.0.0.1', () => resolve(slot.address().port));
-    });
-    await new Promise(resolve => slot.close(resolve));
-    const token = randomBytes(32).toString('hex');
-    const config = { port, token, root, cli, appPath, appMtime: fs.statSync(appPath).mtimeMs, frontendFingerprint: frontendFingerprint(resources), serverPath: path.join(resources, 'server.asar'), serverMtime: fs.statSync(path.join(resources, 'server.asar')).mtimeMs };
-    fs.writeFileSync(path.join(destination, 'bridge.json'), JSON.stringify(config));
-    fs.copyFileSync(path.join(__dirname, 'bridge.cjs'), path.join(destination, 'bridge.cjs'));
-    fs.copyFileSync(path.join(__dirname, 'compatibility.cjs'), path.join(destination, 'compatibility.cjs'));
-    fs.writeFileSync(path.join(frontend, 'router-gateway.mjs'), `export const gateway = ${JSON.stringify({port, token})};\n`);
-    fs.copyFileSync(path.join(__dirname, 'composer.js'), path.join(frontend, 'router-composer.js'));
-    fs.copyFileSync(path.join(__dirname, 'submission.mjs'), path.join(frontend, 'router-submission-core.mjs'));
-    fs.copyFileSync(path.join(__dirname, 'submission-ui.mjs'), path.join(frontend, 'router-submission.mjs'));
-    fs.copyFileSync(path.join(__dirname, 'router.css'), path.join(frontend, 'router-panel.css'));
-    const index = path.join(frontend, 'index.html');
-    const html = fs.readFileSync(index, 'utf8');
-    if (!html.includes('</head>')) throw new Error('Frontend has no document head');
-    // Nightly caches hashed assets across custom frontend reloads. Map every
-    // importer to the same revision, including lazy routes and shared contexts.
-    const assets = path.join(frontend, 'assets');
-    const imports = {};
-    for (const name of fs.readdirSync(assets).filter(n => patched.test(n))) {
-      const hash = createHash('sha256').update(fs.readFileSync(path.join(assets, name))).digest('hex').slice(0, 16);
-      imports['/assets/' + name] = '/assets/' + name + '?router=' + hash;
-    }
-    const map = '<script type="importmap">' + JSON.stringify({imports}) + '</script>';
-    if (!html.includes('<head>')) throw Error('Missing frontend head opening tag');
-    fs.writeFileSync(index, html.replace('<head>', '<head>' + map).replace('</head>', '<link rel="stylesheet" href="/router-panel.css"><script type="module" src="/router-composer.js"></script></head>'));
-    console.log(frontend);
-  } finally {
-    archive.close();
+  const stamp = installStamp(resources);
+  const current = readInterface(resources);
+  const slot = createServer();
+  const port = await new Promise((resolve, reject) => {
+    slot.once('error', reject);
+    slot.listen(0, '127.0.0.1', () => resolve(slot.address().port));
+  });
+  await new Promise(resolve => slot.close(resolve));
+  const token = randomBytes(32).toString('hex');
+  const { files, missing } = buildInterface(current, { port, token });
+  if (missing.some(({ id }) => id === 'routing')) throw doesNotFit(current.version, missing);
+  const frontend = path.join(bundle, 'frontend');
+  fs.mkdirSync(bundle);
+  writeInterface(frontend, files);
+  // The bridge rebuilds the interface after an update, so the bundle holds everything that takes.
+  for (const name of ['bridge.cjs', 'update.cjs', 'archive.cjs', 'prepare.cjs', 'patches', ...Object.keys(pageFiles)]) {
+    fs.cpSync(path.join(__dirname, name), path.join(bundle, name), { recursive: true });
   }
+  saveConfig(bundle, { port, token, root, cli, resources, stamp, version: current.version, fingerprint: current.fingerprint, missing });
+  console.log(frontend);
 }
 
-prepare().catch(error => { console.error(error.message); process.exitCode = 1; });
+async function main([first, second, third, fourth]) {
+  if (first === '--check') return checkBuild(second);
+  if (first === '--rebuild') return rebuild(second, third === '--plain');
+  return install(first, second, third, fourth);
+}
+
+module.exports = { buildInterface, writeInterface };
+if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });

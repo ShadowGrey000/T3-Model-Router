@@ -44,17 +44,17 @@ Run the same command to update. Your settings and history are kept. To remove ev
 
 ## T3 Code version
 
-Router 1.7.0 is tested with **T3 Code Nightly [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.8.0 is tested with **T3 Code Nightly [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |
 | A tested build | Yes | Yes | Yes |
-| Another build where only internal names changed | Should work, not tested | Should work, not tested | Should work, not tested. The installer tells you |
-| A build with changed code where the extension connects | Should work, not tested | Should work, not tested | The installer skips it until a router update |
+| Another build where the extension finds its places | Should work, not tested | Should work, not tested | Fits itself after the update. Not tested |
+| A build with changed code where the extension connects | Should work, not tested | Should work, not tested | The parts that still fit. Without a place for routing, messages are sent by T3 Code as usual until a router update |
 
-The extension changes a copy of T3 Code's own interface. T3 renames its internal variables whenever that interface changes, and the installer finds the new names by itself. When it cannot find every place exactly once, it changes nothing in T3 Code.
+The extension changes a copy of T3 Code's own interface. T3 renames its internal variables whenever that interface changes, and the extension finds the new names by itself. A part that cannot find every place exactly once is left out. Nothing is guessed.
 
-T3 Code Nightly updates several times a day. **Choose View → Restore Bundled Frontend before you update it, then run the installer again.** If the installer skips the extension, check the [releases](https://github.com/ShadowGrey000/T3-Model-Router/releases) for an update. Your version is under **Settings** in T3 Code.
+T3 Code Nightly updates several times a day. Update it as usual. The bridge notices the new version, fits the extension to it and T3 Code reloads the page, usually within 10 seconds. If something is left out, the installation check in the app names it. Check the [releases](https://github.com/ShadowGrey000/T3-Model-Router/releases) for an update. Your version is under **Settings** in T3 Code.
 
 ## What it does
 
@@ -172,7 +172,7 @@ flowchart LR
 | Limit bars for Codex, Claude and Antigravity | Thread Details |
 | Prompt indicator and navigation | Conversation |
 
-The patches only run on the listed T3 Code builds. **Before you update T3 Code**, choose **View → Restore Bundled Frontend** in T3 Code. If the bridge stops or T3 Code changes, the custom interface can refuse to send messages until you restore it. The MCP server keeps working either way. More in the [extension README](extension/README.md).
+After a T3 Code update the bridge rebuilds the copy by itself. If the bridge is stopped, the custom interface can refuse to send messages until you start it again or choose **View → Restore Bundled Frontend**. The MCP server keeps working either way. More in the [extension README](extension/README.md).
 
 ## Privacy
 

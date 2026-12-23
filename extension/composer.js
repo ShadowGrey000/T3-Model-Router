@@ -93,6 +93,12 @@ function showEnhanceError(message) {
   dialog.showModal();
 }
 
+// What this T3 Code build has no place for. Without routing, T3 sends messages itself.
+const left = id => gateway.missing?.some(feature => feature.id === id);
+const unrouted = left('routing')
+  ? `Messages are sent without routing. T3 Code ${gateway.version} changed the code that the router connects to. Check for a router update.`
+  : undefined;
+
 let snapshot;
 let lastError;
 let pending = false;
@@ -301,7 +307,8 @@ function makeToolbar() {
       for (const control of controls) control.disabled = busy;
     },
     render() {
-      const failed = lastError;
+      const failed = lastError || unrouted;
+      launch.disabled = Boolean(lastError) || !snapshot;
       const value = failed ? undefined : snapshot?.mode?.autoRoute;
       routerSwitch.disabled = typeof value !== 'boolean';
       routerSwitch.setAttribute('aria-checked', String(value === true));
@@ -311,10 +318,9 @@ function makeToolbar() {
       routerSwitch.title = failed || (routerSwitch.disabled
         ? 'Connecting to T3 Model Router'
         : `Router ${value ? 'ON' : 'OFF'}${ai ? ' · AI' : ''}. Click to toggle automatic routing for all projects.`);
-      enhance.hidden = Boolean(failed) || snapshot?.mode?.manualEnhance !== true;
+      enhance.hidden = Boolean(failed) || left('enhance') || snapshot?.mode?.manualEnhance !== true;
 
       if (snapshot && !failed) {
-        launch.disabled = false;
         modelPicker.show(snapshot.mode);
         effortPicker.show(snapshot.mode);
 
@@ -514,3 +520,14 @@ new MutationObserver(() => {
 setInterval(refresh, 3000);
 document.addEventListener('visibilitychange', refresh);
 refresh();
+
+// A page that never leaves T3's splash screen after a script error cannot show anything. The
+// bridge then takes the changes out and T3 Code opens with its own files.
+setTimeout(() => {
+  if (!window.__routerErrors || !document.getElementById('boot-shell') || document.getElementById('boot-shell-progress')?.hidden === false) return;
+  fetch(`http://127.0.0.1:${gateway.port}/panel`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${gateway.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'broken', build: gateway.build }),
+  }).catch(() => {});
+}, 15000);
