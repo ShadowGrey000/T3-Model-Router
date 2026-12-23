@@ -228,8 +228,7 @@
 .t3-router-enhance-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
 .t3-router-enhance-columns section { min-width: 0; }
 .t3-router-enhance-columns pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 48vh; overflow: auto; margin: .4rem 0; padding: .8rem; border: 1px solid var(--border); border-radius: .5rem; font: inherit; }
-.t3-router-enhance-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .8rem; }
-.t3-router-enhance-actions button { padding: .4rem .7rem; border: 1px solid var(--border); border-radius: .4rem; }
+.t3-router-enhance-actions { position: sticky; bottom: -1rem; display: flex; justify-content: flex-end; padding-block: .6rem; background: var(--popover); gap: .5rem; margin-top: .8rem; }
 @media (max-width: 600px) { .t3-router-enhance-columns { grid-template-columns: 1fr; } }
 /* Leave room for the model picker, including narrow side-chat panes. */
 [data-chat-composer-footer]:has(.t3-router-tools) { container: router-footer / inline-size; }
@@ -261,31 +260,76 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.t3-router-approval {
+/* Questions about a routed request. Several chats can ask at once. */
+.t3-router-approvals {
   position: fixed;
   inset: auto 1rem 5rem auto;
   z-index: 1000;
-  max-width: min(460px, calc(100vw - 2rem));
-  max-height: 65vh;
-  overflow: auto;
-  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(440px, calc(100vw - 2rem));
+  max-height: calc(100vh - 7rem);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.t3-router-approval {
+  outline: none;
+  position: static;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: auto;
+  max-width: none;
+  max-height: 60vh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 0.6rem;
+  border-radius: 12px;
   background: var(--popover);
   color: var(--popover-foreground);
-  box-shadow: 0 8px 26px #0005;
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: 0 10px 32px rgb(0 0 0 / 28%);
+  animation: t3-router-rise .16s ease-out;
 }
+.t3-router-approval strong { padding: 14px 16px 0; font-size: 14px; font-weight: 600; }
 .t3-router-approval p {
+  min-height: 0;
+  margin: 0;
+  padding: 6px 16px 14px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground, inherit);
   white-space: pre-wrap;
-  margin: 0.6rem 0;
 }
 .t3-router-approval > div {
   display: flex;
-  gap: 0.6rem;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
 }
-.t3-router-approval button {
-  padding: 0.35rem 0.6rem;
+.t3-router-approval button, .t3-router-enhance-actions button {
+  padding: 6px 12px;
   border: 1px solid var(--border);
-  border-radius: 0.4rem;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-weight: 500;
+  cursor: pointer;
 }
+.t3-router-approval button:hover, .t3-router-enhance-actions button:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+.t3-router-approval button[data-primary], .t3-router-enhance-actions button[data-primary] { border-color: #1b7a63; background: #1b7a63; color: white; }
+.t3-router-approval button[data-primary]:hover, .t3-router-enhance-actions button[data-primary]:hover { background: #16705a; }
+.t3-router-enhance-actions button:disabled { opacity: .5; cursor: default; }
+:is(.t3-router-approval, .t3-router-enhance-actions) button:focus-visible { outline: 2px solid #30b594; outline-offset: 2px; }
+@keyframes t3-router-rise { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .t3-router-approval { animation: none; } }
+
+/* The router's own planning chats */
+[data-router-internal="true"] { display: none !important; }

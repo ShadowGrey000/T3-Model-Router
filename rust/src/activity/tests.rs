@@ -1054,6 +1054,58 @@ fn preferences_round_trip_only_typed_filters_and_request_keys() {
 }
 
 #[test]
+fn recovery_removes_only_old_leftovers_of_finished_requests() {
+    let (dir, st, log) = fixture();
+    let id = plan(&st, "Still running");
+    let v2 = dir.path().join("missions/activity/v2");
+    let closed = v2.join("submissions/chat/closed");
+    fs::create_dir_all(&closed).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 60 * 60);
+    let file = |path: std::path::PathBuf, aged: bool| {
+        let file = fs::File::create(&path).unwrap();
+        if aged {
+            file.set_modified(old).unwrap();
+        }
+        path
+    };
+    let gone = [
+        file(closed.join("req-old.json"), true),
+        file(v2.join("locks/req-old.lock"), true),
+    ];
+    let kept = [
+        file(closed.join("req-new.json"), false),
+        file(v2.join("submissions/chat/req-open.json"), true),
+        file(v2.join("locks/req-new.lock"), false),
+        file(v2.join("locks/preferences.lock"), true),
+        file(v2.join(format!("locks/{id}.lock")), true),
+    ];
+    log.recover().unwrap();
+    assert!(gone.iter().all(|p| !p.exists()));
+    assert!(kept.iter().all(|p| p.exists()));
+}
+
+#[test]
+fn a_repeated_t3_status_does_not_grow_the_record() {
+    let (_dir, st, log) = fixture();
+    let id = plan(&st, "Repeat");
+    let task = log.request(&id).unwrap().unwrap().tasks[0].task_id.clone();
+    let event = |name: &str| ActivityEvent {
+        event_id: name.parse().unwrap(),
+        request_id: id.clone(),
+        task_id: Some(task.clone()),
+        attempt_id: None,
+        source: EventSource::T3,
+        source_sequence: None,
+        at: Utc::now(),
+        status: ObservedStatus::Executing,
+    };
+    assert_eq!(log.append(event("t3-1")).unwrap(), EventWrite::Applied);
+    let count = log.request(&id).unwrap().unwrap().events.len();
+    log.append(event("t3-2")).unwrap();
+    assert_eq!(log.request(&id).unwrap().unwrap().events.len(), count);
+}
+
+#[test]
 fn terminal_archive_recovery_rechecks_history_before_finishing() {
     let (dir, st, log) = fixture();
     let id = plan(&st, "Private terminal content");

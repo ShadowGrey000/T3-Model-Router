@@ -23,7 +23,7 @@ function modeCommand(request) {
     case 'accountRouting': return pick('--account-routing', request.accountRouting, ['Off', 'Ai', 'Custom'], 'Expected Off, Ai or Custom');
     case 'primaryAccount': {
       if (!Array.isArray(request.order) || !request.order.length ||
-          !request.order.every(v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(v))) {
+          !request.order.every(v => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/.test(v))) {
         throw new Error('Invalid account order');
       }
       return ['mode', '--account-routing', 'Off', '--order', request.order.join(',')];
@@ -44,7 +44,7 @@ if (require.main !== module) return;
 
 const config = JSON.parse(readFileSync(join(__dirname, 'bridge.json'), 'utf8'));
 const origin = 't3code://app';
-const operations = new Set(['status', 'selectProfile', 'enabled', 'override', 'recover', 'autoRoute', 'routingMode', 'accountRouting', 'primaryAccount', 'modelPreset', 'effortPreset', 'feature', 'recoverChat', 'openApp']);
+const operations = new Set(['status', 'selectProfile', 'enabled', 'override', 'recover', 'autoRoute', 'routingMode', 'accountRouting', 'primaryAccount', 'modelPreset', 'effortPreset', 'feature', 'openApp']);
 const submissions = new Set(['enabled', 'status', 'start', 'thinking', 'decision', 'approve', 'next', 'arm', 'observed', 'receipt', 'cancel', 'reviewed']);
 const enhancements = new Set(['enhance']);
 const expected = Buffer.from(`Bearer ${config.token}`);
@@ -79,12 +79,12 @@ const server = createServer(async (req, res) => {
     let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > (submission ? 256 * 1024 : enhancement ? 64 * 1024 : 4096)) return send(413, { error: 'Router request too large' });
+      if (size > (submission ? 256 * 1024 : enhancement ? 128 * 1024 : 4096)) return send(413, { error: 'Router request too large' });
       chunks.push(chunk);
     }
     const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (!(submission ? submissions : enhancement ? enhancements : operations).has(request?.action)) return send(400, { error: 'Unknown router action' });
-    const channel = enhancement ? 'enhance' : request.action === 'recoverChat' ? 'recovery' : request.action === 'openApp' ? 'launcher' : 'panel';
+    const channel = enhancement ? 'enhance' : request.action === 'openApp' ? 'launcher' : 'panel';
     if (!submission) {
       if (active.has(channel)) return send(409, { error: 'Router is handling another request' });
       operation = channel;
@@ -101,10 +101,10 @@ const server = createServer(async (req, res) => {
     }
     const modeArgs = submission || enhancement ? undefined : modeCommand(request);
     const command = submission ? ['submission'] : enhancement ? ['enhance'] : modeArgs ||
-      (request.action === 'recoverChat' ? ['recover-chat'] : request.action === 'openApp' ? ['open-router'] : ['control-panel']);
+      (request.action === 'openApp' ? ['open-router'] : ['control-panel']);
     const data = await new Promise((resolve, reject) => {
       const child = execFile(config.cli, ['--root', config.root, ...command, '--json'],
-        { windowsHide: true, timeout: enhancement ? 180000 : submission || channel === "recovery" ? 30000 : 8000, maxBuffer: 8 * 1024 * 1024 },
+        { windowsHide: true, timeout: enhancement ? 180000 : submission ? 30000 : 8000, maxBuffer: 8 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) reject(new Error(stderr.trim() || 'Router CLI failed'));
           else {

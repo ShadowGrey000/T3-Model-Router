@@ -40,8 +40,7 @@ pub fn fallback_threshold(b: &Value) -> f64 {
 pub fn poll_interval_ms(b: &Value) -> i64 {
     b["RotationCheckSeconds"]
         .as_u64()
-        .map(|secs| (secs.clamp(5, 3600) as i64) * 1000)
-        .unwrap_or(5000)
+        .map_or(15_000, |secs| (secs.clamp(5, 3600) as i64) * 1000)
 }
 
 fn tiered(b: &Value) -> bool {
@@ -158,11 +157,9 @@ fn update(
                 });
                 if let Some(row) = matches.next()
                     && matches.next().is_none()
-                {
-                    if rerouting || cache.blocked.contains_key(&key(account)) {
+                    && (rerouting || cache.blocked.contains_key(&key(account))) {
                         observe(&mut cache, account, row, now, threshold);
                     }
-                }
             }
     }
     let mut blocked = Vec::new();
@@ -208,9 +205,28 @@ fn update(
     Ok(Some(blocked))
 }
 
-pub(crate) fn chat_limit(root: &Path, b: &Value, alias: &str, reset: &Value) -> Result<()> {
-    update(root, b, None, Some((alias, timestamp(reset))), &[])?;
-    Ok(())
+/// Forget limits without a known reset time once they are this old, so a waiting
+/// request can try those accounts again. Returns None when no shared record is
+/// kept, and otherwise whether anything changed. Caller holds the root lock.
+pub(crate) fn probe(root: &Path, b: &Value, age_ms: i64) -> Result<Option<bool>> {
+    if !rerouting(b) && !tiered(b) {
+        return Ok(None);
+    }
+    let path = root.join("availability.local.json");
+    if !path.try_exists()? {
+        return Ok(Some(false));
+    }
+    let mut cache: Cache = serde_json::from_value(read(&path)?)?;
+    let before = cache.blocked.len();
+    let now = chrono::Utc::now().timestamp_millis();
+    cache
+        .blocked
+        .retain(|_, block| block.reset.is_some() || now - block.since < age_ms);
+    let changed = cache.blocked.len() != before;
+    if changed {
+        atomic(&path, &serde_json::to_value(cache)?)?;
+    }
+    Ok(Some(changed))
 }
 
 pub(crate) fn snapshot(root: &Path, b: &Value) -> Result<Option<Vec<String>>> {
@@ -371,6 +387,27 @@ mod tests {
         assert_eq!(left(d.path(), &b)["a"], 3.);
         b["QuotaRerouting"] = json!(false);
         assert!(left(d.path(), &b).is_empty());
+    }
+
+    #[test]
+    fn only_old_limits_without_a_reset_time_are_tried_again() {
+        let d = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let b = json!({"QuotaRerouting":true,"Accounts":[]});
+        assert_eq!(probe(d.path(), &b, 1000).unwrap(), Some(false));
+        let block = |since: i64, reset: Value| json!({"since":since,"reset":reset,"confirmed":true});
+        let cache = json!({"last_poll":now,"blocked":{
+            "codex:old":block(now - 5000, Value::Null),
+            "codex:new":block(now, Value::Null),
+            "codex:known":block(now - 5000, json!(now + 60_000)),
+        }});
+        let path = d.path().join("availability.local.json");
+        atomic(&path, &cache).unwrap();
+        assert_eq!(probe(d.path(), &b, 1000).unwrap(), Some(true));
+        let left = read(&path).unwrap();
+        assert!(left["blocked"]["codex:old"].is_null());
+        assert!(left["blocked"]["codex:new"].is_object() && left["blocked"]["codex:known"].is_object());
+        assert_eq!(probe(d.path(), &json!({"Accounts":[]}), 1000).unwrap(), None);
     }
 
     #[test]

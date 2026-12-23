@@ -9,7 +9,8 @@ fn call(root: &Path, tools: &V, p: &V) -> Result<V> {
         .iter()
         .find(|t| t["name"] == name)
         .context("Unknown tool")?["inputSchema"];
-    let mut args = p.get("arguments").cloned().unwrap_or(json!({}));
+    // Some clients send null for a tool without arguments.
+    let mut args = p.get("arguments").filter(|v| !v.is_null()).cloned().unwrap_or(json!({}));
     for key in rows(&schema["required"]) {
         ensure!(args.get(s(key)).is_some(), "Missing {key}");
     }
@@ -143,6 +144,23 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn every_mode_setting_is_offered_to_the_chat() {
+    let tools: V = serde_json::from_str(include_str!("../tools.json")).unwrap();
+    let mode = rows(&tools).iter().find(|t| t["name"] == "router_mode").unwrap();
+    let offered = &mode["inputSchema"]["properties"];
+    for key in ["autoAcceptEnhanced", "rotationLoop", "rotationCheckSeconds", "excludedAccounts", "fallbackAtOnePercent"] {
+        assert!(offered[key].is_object(), "{key}");
+    }
+}
+
+#[test]
+fn null_arguments_count_as_none() {
+    let tools = json!([{"name":"router_show","inputSchema":{"properties":{},"required":["step"]}}]);
+    let missing = call(Path::new("."), &tools, &json!({"name":"router_show","arguments":null})).unwrap_err();
+    assert!(missing.to_string().contains("Missing"));
 }
 
 #[test]

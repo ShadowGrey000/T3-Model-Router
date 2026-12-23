@@ -471,56 +471,6 @@ fn unfence(reply: &str) -> &str {
         .map_or(text, |(_, body)| body.trim())
 }
 
-/// Handle a native usage-limit banner even when the chat model cannot call MCP.
-pub fn recover_chat(st:&Store, request:&V)->Result<V> {
-    let run=s(&request["run"]);
-    let (id,ordinal)=run.strip_prefix("run:thread:").and_then(|v|v.split_once(":ordinal:")).context("Invalid run")?;
-    ensure!(id.len()==36 && id.bytes().all(|c|c.is_ascii_hexdigit()||c==b'-') && ordinal.parse::<u64>().is_ok(),"Invalid thread");
-    let (mut b,_)=st.config()?;
-    ensure!(b["AutoRoute"]==true && b["Fallback"]=="Automatic" && b["AutoExecute"]=="Automatic","Automatic recovery is off");
-    let marker=st.root.join("chat-recovery.local.json");
-    let seen=if marker.exists(){crate::store::read(&marker)?}else{json!({})};
-    ensure!(seen[id]!=run,"Already handled");
-    let show=query(st,&["thread","show",id,"--messages","0","--json"])?;
-    let t=&show["thread"];
-    let age=chrono::Utc::now().signed_duration_since(chrono::DateTime::parse_from_rfc3339(s(&t["updatedAt"]))?).num_seconds();
-    ensure!(t["latestRunId"]==run && t["status"]=="failed" && (-5..=120).contains(&age) && t["snoozed"]!=true && t["settled"]!=true,"Run no longer eligible");
-    b["ProjectId"]=t["projectId"].clone();
-    ensure!(eligible(t,&b) && t["pendingRequestCount"]==0 && t["archived"]==false,"Thread not idle");
-    let current=rows(&b["Accounts"]).iter().find(|a|a["Instance"]==t["providerInstanceId"]).context("Unknown source")?;
-    ensure!(rows(&b["AccountOrder"]).contains(&current["Alias"]),"Source not in priority");
-    let choices=st.call("router_thinking",json!({"sender":{"providerInstanceId":t["providerInstanceId"],"model":t["model"]}}))?;
-    let error=show["error"].as_str().unwrap_or(s(&show["error"]["message"]));
-    ensure!(rows(&choices["quotaLimited"]).contains(&current["Alias"]) || engine::usage_limit(error) || request["resetAt"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok()).is_some_and(|v|v>chrono::Utc::now()),"Quota not confirmed");
-    let enabled=crate::providers::discover()?;
-    let candidate=rows(&choices["candidates"]).iter().find(|c|{
-        let dest=&c["delegateTarget"]["providerInstanceId"];
-        dest!=&current["Instance"] && enabled.iter().any(|a|&a["Instance"]==dest)
-    }).context("No available fallback")?;
-    let mut target=candidate["delegateTarget"].clone();
-    let dest=rows(&b["Accounts"]).iter().find(|a|a["Alias"]==candidate["account"]).context("Unknown target")?;
-    if dest["Driver"]==current["Driver"] {
-        let config=query(st,&["thread","configure",id,"--json"])?;
-        for option in rows(&config["options"]) {
-            if effort_option(option) && rows(&dest["Models"][s(&t["model"])]).contains(&option["value"]) {
-                target["model"]=t["model"].clone();
-                target["options"]=json!({(s(&option["id"])):option["value"]});
-            }
-        }
-    }
-    {
-        let _root = st.global_lock()?;
-        let mut seen = if marker.exists() { crate::store::read(&marker)? } else { json!({}) };
-        ensure!(seen[id] != run, "Already handled");
-        crate::availability::chat_limit(&st.root,&b,s(&current["Alias"]),&request["resetAt"])?;
-        seen[id]=json!(run);
-        crate::store::atomic(&marker,&seen)?;
-    }
-    prepare(st,&b,id,&target,&show)?;
-    let (code,_)=command(st,&["thread","send",id,"-","--json"],Some("Continue the interrupted task after the account usage limit. Check existing work and any running operations first. Preserve the user's instructions and do not repeat completed actions."))?;
-    ensure!(code==0,"Check the thread before retrying");
-    Ok(json!({"resumed":true,"account":candidate["account"]}))
-}
 fn send(
     st: &Store,
     b: &V,
@@ -871,6 +821,12 @@ pub fn run(
         if d["finished"] == true {
             return Ok(d);
         }
+        if d["action"] == "wait_and_retry" {
+            // A check can find an account that was already tried once.
+            tried.clear();
+            wait_for_reset(st, &d, &mut progress, stop)?;
+            continue;
+        }
         let step = d["step"].as_u64().context("No dispatch step")? as usize;
         let account = s(&d["account"]);
         ensure!(
@@ -965,6 +921,10 @@ pub fn run(
             "continue" if action == "run" => (),
             "continue" | "mission_complete" => return Ok(response),
             "retry_with_fallback" => (),
+            "wait_and_retry" => {
+                tried.clear();
+                wait_for_reset(st, &response, &mut progress, stop)?;
+            }
             "ask_user" if ask(s(&response["message"])) => (),
             _ => bail!(
                 "{}",
@@ -972,6 +932,26 @@ pub fn run(
             ),
         }
     }
+}
+
+/// Wait out one interval of the rotation loop. Stop ends the wait at once.
+fn wait_for_reset(
+    st: &Store,
+    reply: &V,
+    progress: &mut impl FnMut(&str),
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let seconds = reply["retryAfterSeconds"].as_u64().unwrap_or(15).clamp(5, 3600);
+    progress(&format!("Every account has reached its limit. Checking again in {seconds} s"));
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < until {
+        ensure!(
+            !stop.load(std::sync::atomic::Ordering::Relaxed),
+            "Stopped while waiting for an account to reset"
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
+    st.probe_limits()
 }
 
 // Only explicit run totals from the T3 envelope qualify, never model output or account totals.

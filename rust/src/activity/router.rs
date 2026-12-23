@@ -166,6 +166,13 @@ impl RequestRecord {
                 }
             }
             "router_next_dispatch" if result["finished"] == true => Completed,
+            // Every account is out of quota. A later check continues this request.
+            "router_next_dispatch" if result["action"] == "wait_and_retry" => {
+                if self.status == Paused {
+                    return Ok(());
+                }
+                Paused
+            }
             "router_next_dispatch" => {
                 if !self.dispatch(result, source)? {
                     return Ok(());
@@ -257,6 +264,7 @@ impl RequestRecord {
                 match s(&result["action"]) {
                     "mission_complete" => Completed,
                     "retry_with_fallback" => SwitchingAccounts,
+                    "wait_and_retry" => Paused,
                     "ask_user" if result["nextAccount"].is_string() => WaitingForConfirmation,
                     "ask_user" => WaitingForUserInput,
                     "continue" => {
@@ -394,6 +402,7 @@ pub(crate) fn compat(r: &RequestRecord) -> V {
         Completed => "done",
         Failed => "refused",
         Blocked | Canceled => "stopped",
+        Paused => "switching",
         _ => "planned",
     };
     let run = r.tasks.iter().enumerate().flat_map(|(i, t)| t.attempts.iter().map(move |a| (i, a)))
@@ -424,6 +433,7 @@ pub(crate) fn compat(r: &RequestRecord) -> V {
                 WaitingForConfirmation => ("plan", "Waiting for confirmation"),
                 SwitchingAccounts => ("warn", "Switching accounts"),
                 Thinking => ("ai", "Thinking"),
+                Paused => ("warn", "Waiting for an account to reset"),
                 _ => ("plan", "Activity updated"),
             };
             json!({"at":e.at,"kind":kind,"text":label,"step":step})

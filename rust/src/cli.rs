@@ -7,22 +7,51 @@ use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
-const HELP: &str = "T3 Model Router   |   RouterCli [--root DIR] [--workspace DIR] [--request-id ID] COMMAND [--json]
-  mode [--model-preset Default|Auto|Custom|Light|Medium|High|Ultra|Max] [--effort-preset Default|Auto|Custom|Lower|Higher|Extra|Ultra|Max]
-       [--account-routing Off|Ai|Custom] [--class-order Class=a,b | Class=auto] [--ai-routing true|false] [--routing-mode Prompt|Auto|Mission] [--auto-route true|false] [--auto-execute ConfirmFirst|Automatic]
-       [--priority alias=High|Medium|Low] [--fallback Off|Ask|Automatic] [--order a,b] [--budget alias=tokens|null]
-       [--account-profile alias/Profile=model,effort | alias/Profile=auto]
-       [--model-routing true|false] [--quota-rerouting true|false] [--allow-provider-change true|false]
-       [--improve-prompts true|false] [--history true|false]
-  accounts | show | plan TEXT (or - for stdin) [--routing-mode Prompt|Auto|Mission] | dry-run [--step N | --all]
-  plan TEXT [--ai-routing true|false] [--ai-decision FILE]
-  override N [--goal TEXT] [--kind KIND] [--profile NAME] [--pin ALIAS]
-       [--model MODEL] [--effort LEVEL] [--state Ready|Review|Done|Skipped]
+const HELP: &str = "T3 Model Router
+
+Usage: RouterCli [--root DIR] [--workspace DIR] [--request-id ID] COMMAND [--json]
+
+Plan and follow a request
+  plan TEXT | plan -              Plan a request. - reads it from stdin
+       [--routing-mode Prompt|Auto|Mission] [--ai-routing true|false] [--ai-decision FILE] [--notes TEXT]
+  show                            Show the saved plan
+  dry-run [--step N | --all]      Show what would run, without sending anything
+  override N                      Change one step
+       [--goal TEXT] [--kind KIND] [--profile NAME] [--pin ALIAS] [--model MODEL] [--effort LEVEL]
+       [--state Ready|Review|Done|Skipped]
   task-add TEXT [--kind KIND] [--at N] | task-remove N | task-move FROM TO
-  policy [--order a,b] [--allow-provider-change true|false] [--notes TEXT]
+  policy                          Change the rules of the saved plan
+       [--order a,b] [--fallback Off|Ask|Automatic] [--allow-provider-change true|false] [--auto-route true|false]
+       [--auto-execute ConfirmFirst|Automatic] [--notes TEXT] [--budget alias=tokens|null]
        [--mark-limited ALIAS] [--clear-limited] [--reset-tokens] [--save-as-default]
+
+Run it in a T3 thread
   threads | attach THREAD_ID | suggest-plan | step | run
-  connect-t3 [--import-accounts] [--frontend DIR] | disconnect-t3 [--extension DIR]   (close T3 Code first)";
+
+Settings for new requests
+  accounts                        List accounts, models and task classes
+  mode                            Show the settings, or change them with these options
+       [--auto-route true|false] [--auto-execute ConfirmFirst|Automatic] [--routing-mode Prompt|Auto|Mission]
+       [--ai-routing true|false] [--improve-prompts true|false] [--auto-accept-enhanced true|false]
+       [--model-routing true|false] [--model-preset Default|Auto|Custom|Light|Medium|High|Ultra|Max]
+       [--effort-preset Default|Auto|Custom|Lower|Higher|Extra|Ultra|Max]
+       [--account-routing Off|Ai|Custom] [--class-order Class=a,b | Class=auto]
+       [--account-profile alias/Profile=model,effort | alias/Profile=auto]
+       [--order a,b] [--priority alias=High|Medium|Low] [--excluded-accounts a,b | none] [--budget alias=tokens|null]
+       [--fallback Off|Ask|Automatic] [--allow-provider-change true|false] [--quota-rerouting true|false]
+       [--fallback-at-one-percent true|false] [--rotation-loop true|false] [--rotation-check-seconds 5-3600]
+       [--history true|false]
+
+Installation
+  doctor                          Check the installation and say how to repair it
+  open-router                     Open the desktop app
+  connect-t3 [--import-accounts] [--frontend DIR] | disconnect-t3 [--extension DIR]   (close T3 Code first)
+  --version | --help";
+const PREVIEW_HELP: &str = "T3 Model Router preview
+
+Usage: Preview [--root DIR] [--workspace DIR] [--routing-mode Prompt|Auto|Mission] [--json] TEXT
+
+Shows how a request would be split and routed. Sends and saves nothing.";
 fn stdin() -> Result<String> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
@@ -74,6 +103,11 @@ pub fn dry(st: &Store, all: bool, step: Option<usize>) -> Result<V> {
     for idx in indices {
         ensure!(idx > 0 && idx <= rows(&m["Tasks"]).len(), "Invalid step");
         let d = engine::preview_step(&b, &r, &m, &st.key, idx-1)?;
+        if d["action"] == "wait_and_retry" {
+            let task = &m["Tasks"][idx - 1];
+            steps.push(json!({"step":idx,"kind":task["Kind"],"goal":task["Goal"],"waiting":d["message"]}));
+            continue;
+        }
         let mut row = choice(&d);
         for k in ["routingMode", "modelPreset", "scripted", "step", "kind", "goal", "prompt", "estimatedTokens"] {
             row[k] = d[k].clone();
@@ -230,7 +264,11 @@ pub fn main(preview: bool) -> Result<()> {
     while let Some(word) = iter.next() {
         match word.as_str() {
             "--help" | "-h" => {
-                println!("{HELP}");
+                println!("{}", if preview { PREVIEW_HELP } else { HELP });
+                return Ok(());
+            }
+            "--version" | "-V" => {
+                println!("T3 Model Router {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--json" => as_json = true,
@@ -327,7 +365,7 @@ pub fn main(preview: bool) -> Result<()> {
         }
     }
     if words.is_empty() {
-        ensure!(!preview, "Usage: Preview [--json] MISSION");
+        ensure!(!preview, "{PREVIEW_HELP}");
         println!("{HELP}");
         return Ok(());
     }
@@ -344,7 +382,9 @@ pub fn main(preview: bool) -> Result<()> {
     );
     ensure!(cmd == "mode" || a.get("priorities").is_none(),"--priority requires mode");
     ensure!(cmd == "mode" || a.get("modelPreset").is_none(),"--model-preset requires mode");
-    for (key, flag) in [("effortPreset", "--effort-preset"), ("accountRouting", "--account-routing"), ("classOrder", "--class-order"), ("modelRouting", "--model-routing"), ("quotaRerouting", "--quota-rerouting"), ("improvePrompts", "--improve-prompts"), ("keepHistory", "--history")] {
+    for (key, flag) in [("effortPreset", "--effort-preset"), ("accountRouting", "--account-routing"), ("classOrder", "--class-order"), ("modelRouting", "--model-routing"), ("quotaRerouting", "--quota-rerouting"), ("improvePrompts", "--improve-prompts"), ("keepHistory", "--history"),
+        ("autoAcceptEnhanced", "--auto-accept-enhanced"), ("rotationLoop", "--rotation-loop"), ("rotationCheckSeconds", "--rotation-check-seconds"),
+        ("excludedAccounts", "--excluded-accounts"), ("fallbackAtOnePercent", "--fallback-at-one-percent")] {
         ensure!(cmd == "mode" || a.get(key).is_none(), "{flag} requires mode");
     }
     ensure!(matches!(cmd.as_str(),"mode"|"plan") || a.get("aiRouting").is_none(),"--ai-routing requires mode or plan");
@@ -360,7 +400,7 @@ pub fn main(preview: bool) -> Result<()> {
     let mut result = match cmd.as_str() {
         "connect-t3" if !preview => crate::setup::connect(&st, &crate::setup::data()?, import, folder.as_deref())?,
         "disconnect-t3" if !preview => crate::setup::disconnect(&st.root, &crate::setup::data()?, folder.as_deref())?,
-        "recover-chat" if !preview => live::recover_chat(&st,&serde_json::from_str(&stdin()?)?)?,
+        "doctor" if !preview => crate::doctor::report(&st),
         "open-router" if !preview => {
             crate::tray::open_router(&st.root)?;
             json!({"opened": true})
@@ -438,13 +478,26 @@ pub fn main(preview: bool) -> Result<()> {
             },
             &std::sync::atomic::AtomicBool::new(false),
         )?,
-        _ => bail!("Unknown command. {HELP}"),
+        _ => bail!("Unknown command: {cmd}. Run RouterCli --help for the list."),
     };
     if result["tasks"].is_array() && !preview {
         result = view(result, &st.mission()?)
     }
     if as_json {
         println!("{result}");
+    } else if let Some(checks) = result["checks"].as_array().filter(|_| cmd == "doctor") {
+        println!("T3 Model Router {}\n{}\n", s(&result["version"]), s(&result["root"]));
+        for c in checks {
+            let mark = match s(&c["state"]) {
+                "ok" => "OK     ",
+                "note" => "NOTE   ",
+                _ => "PROBLEM",
+            };
+            println!("{mark}  {}: {}", s(&c["name"]), s(&c["detail"]));
+            if !s(&c["fix"]).is_empty() {
+                println!("         {}", s(&c["fix"]));
+            }
+        }
     } else if let Some(text) = result["summaryMarkdown"].as_str() {
         println!("{text}");
     } else {

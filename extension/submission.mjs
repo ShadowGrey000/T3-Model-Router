@@ -22,7 +22,7 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
     item.runId === run.id && item.type === 'error')?.failure;
 
   async function waitFor(native, thread, message, signal, onRun) {
-    const limit = now() + 60 * 60 * 1000;
+    let limit = now() + 60 * 60 * 1000;
     let handlingMissing = now() + 65_000;
     let observed = false;
     while (!signal?.aborted && now() < limit) {
@@ -38,6 +38,8 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
         observed ||= run.status !== 'queued';
         handlingMissing = now() + 65_000;
         if (terminal.has(run.status)) return { projection, run };
+        // A long run that T3 still shows is not lost. Keep watching it.
+        limit = now() + 60 * 60 * 1000;
       }
       if (!run && now() >= handlingMissing) {
         throw Error(observed ? 'The routed run is no longer visible. Review its T3 conversation.'
@@ -125,8 +127,31 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
       active.delete(key);
     }
 
-    async function reserve(message, projection, extra = {}) {
-      const dispatch = await invoke('next', { message, ...extra });
+    // Waits, or stops early when the user cancels.
+    async function pause(ms) {
+      const { signal } = controller;
+      let stop;
+      const canceled = new Promise(resolve => {
+        stop = resolve;
+        signal.addEventListener('abort', stop, { once: true });
+      });
+      if (!signal.aborted) await Promise.race([delay(ms), canceled]);
+      signal.removeEventListener('abort', stop);
+      if (signal.aborted) throw Error('Router canceled');
+    }
+
+    async function waitForReset(result) {
+      const seconds = Math.max(5, Number(result.retryAfterSeconds) || 15);
+      scoped(`All accounts are limited · checking again in ${seconds}s`, cancelPlanning);
+      await pause(seconds * 1000);
+    }
+
+    async function reserve(message, projection) {
+      let dispatch = await invoke('next', { message });
+      while (dispatch.action === 'wait_and_retry') {
+        await waitForReset(dispatch);
+        dispatch = await invoke('next', { message });
+      }
       const target = dispatch.delegateTarget;
       const selection = input.selection(target, input.attachments, false, projection);
       if (!selection) throw Error('The selected target is unavailable or cannot preserve this conversation and its attachments.');
@@ -167,13 +192,7 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
           const waitLoop = result.result.action === 'wait_and_retry';
           const retry = waitLoop || ['retry_with_fallback', 'ask_user'].includes(result.result.action);
           if (waitLoop) {
-            const waitSecs = Math.max(5, Number(result.result.retryAfterSeconds) || 15);
-            scoped(`Rotation loop · checking again in ${waitSecs}s`, cancelPlanning);
-            await delay(waitSecs * 1000);
-            if (controller.signal.aborted) {
-              scoped('Router canceled');
-              return;
-            }
+            await waitForReset(result.result);
           }
           if (result.phase === 'approval') {
             scoped('Waiting for confirmation');
@@ -185,13 +204,19 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
           }
           // A person, T3 notification, or another client may have sent a turn
           // during confirmation. Never continue over an intervening run.
-          const latest = await input.native.read(thread);
-          if (latest.runs.at(-1)?.id !== run.id || latest.thread.runtimeMode !== command.input.runtimeMode ||
-              latest.thread.interactionMode !== command.input.interactionMode) {
-            throw Error('The conversation advanced or permissions changed. Review it before continuing.');
-          }
+          const unchanged = async () => {
+            const latest = await input.native.read(thread);
+            if (latest.runs.at(-1)?.id !== run.id || latest.thread.runtimeMode !== command.input.runtimeMode ||
+                latest.thread.interactionMode !== command.input.interactionMode) {
+              throw Error('The conversation advanced or permissions changed. Review it before continuing.');
+            }
+            return latest;
+          };
+          const latest = await unchanged();
           if (retry) scoped('Switching accounts');
-          turn = await reserve(uuid(), latest, waitLoop ? { retryLoop: true } : {});
+          turn = await reserve(uuid(), latest);
+          // Reserving can wait for an account, so look at the conversation again.
+          await unchanged();
           const approved = plan.plan.tasks?.[turn.dispatch.step - 1]?.primary?.delegateTarget;
           const changed = !retry && plan.confirm && approved && !matches(turn.selection, approved);
           if (changed) {
@@ -200,12 +225,7 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
               scoped('Router canceled');
               return;
             }
-            const afterApproval = await input.native.read(thread);
-            if (afterApproval.runs.at(-1)?.id !== run.id ||
-                afterApproval.thread.runtimeMode !== latest.thread.runtimeMode ||
-                afterApproval.thread.interactionMode !== latest.thread.interactionMode) {
-              throw Error('The conversation advanced or permissions changed. Review it before continuing.');
-            }
+            await unchanged();
           }
           const nextText = retry
             ? 'Continue the previous task after its confirmed provider usage limit. Inspect the prior conversation and existing work before acting. Avoid repeating completed actions.\n\n' + nativeTask(turn.dispatch)

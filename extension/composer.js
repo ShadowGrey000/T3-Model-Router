@@ -56,11 +56,13 @@ function reviewEnhancement(draft, original, improved) {
     node('pre', value, column);
   }
   const message = node('p', '', dialog);
+  message.setAttribute('role', 'alert');
   const actions = node('div', '', dialog);
   actions.className = 't3-router-enhance-actions';
   const keep = node('button', 'Keep original', actions);
   const replace = node('button', 'Replace draft', actions);
   keep.type = replace.type = 'button';
+  replace.dataset.primary = 'true';
   keep.addEventListener('click', () => dialog.close());
   replace.addEventListener('click', () => {
     if (draft.read() !== original) {
@@ -94,7 +96,8 @@ function showEnhanceError(message) {
 let snapshot;
 let lastError;
 let pending = false;
-let queued;
+// The newest change of each setting made while another request is running.
+const queued = new Map();
 const submissions = new Map();
 const toolbars = new Set();
 
@@ -377,12 +380,13 @@ function makeToolbar() {
       const sidePane = root.closest('[data-side-chat-pane]');
       const sideThread = sidePane?.getAttribute('data-side-chat-pane');
       const path = location.pathname;
-      const thread = sideThread || path.split('/').at(-1);
+      const route = location.hash.startsWith('#/') ? location.hash.slice(1).split('?')[0] : path;
+      const thread = sideThread || route.split('/').filter(Boolean).at(-1);
       const current = [...submissions.values()].findLast(({ detail, expires }) =>
         expires > Date.now() && (
           sideThread
             ? (detail.thread === sideThread || encodeURIComponent(detail.thread) === sideThread)
-            : (detail.path === path || encodeURIComponent(detail.thread) === thread || detail.thread === thread)
+            : ((detail.path === path && route === path) || encodeURIComponent(detail.thread) === thread || detail.thread === thread)
         ));
       submissionStatus.hidden = !current;
       if (current && submissionStatus.textContent !== current.detail.text) {
@@ -442,7 +446,8 @@ async function request(action = 'status', args = {}) {
   if (pending) {
     if (write) {
       for (const bar of toolbars) bar.setBusy(true);
-      queued = { action, args };
+      queued.delete(action);
+      queued.set(action, args);
     }
     return;
   }
@@ -457,19 +462,24 @@ async function request(action = 'status', args = {}) {
       signal: AbortSignal.timeout(10000),
     });
     const data = await response.json();
-    if (response.status === 409 && !write) return;
-    if (!response.ok) throw new Error(data.error);
-    if (typeof data.mode?.autoRoute !== 'boolean') throw new Error('Router mode unavailable');
-    snapshot = data.profiles ? data : { ...snapshot, mode: data.mode };
+    // Another window is using the bridge. The next check reads the settings.
+    if (response.status !== 409 || write) {
+      if (!response.ok) throw new Error(data.error);
+      if (typeof data.mode?.autoRoute !== 'boolean') throw new Error('Router mode unavailable');
+      snapshot = data.profiles ? data : { ...snapshot, mode: data.mode };
+    }
   } catch (error) {
     lastError = error.message || 'Router unavailable';
   } finally {
     pending = false;
   }
   renderAll();
-  const next = queued;
-  queued = undefined;
-  if (next && !lastError) request(next.action, next.args);
+  const [next] = queued;
+  if (lastError) queued.clear();
+  else if (next) {
+    queued.delete(next[0]);
+    request(...next);
+  }
 }
 
 function refresh() {
@@ -482,16 +492,24 @@ function refresh() {
 function hideInternalThreads() {
   for (const link of document.querySelectorAll('a[href], button, [role="button"]')) {
     const label = link.getAttribute('aria-label') || link.textContent.trim();
-    if (/^Router internal: (?:Prompt enhancer|Prompt planning)/.test(label)) {
-      link.style.display = 'none';
+    const internal = /^Router internal: (?:Prompt enhancer|Prompt planning)/.test(label);
+    // T3 can reuse a hidden row for another chat, so show it again.
+    if (internal !== (link.dataset.routerInternal === 'true')) {
+      if (internal) link.dataset.routerInternal = 'true';
+      else delete link.dataset.routerInternal;
     }
   }
 }
 
+// A reply streams in as many small changes. Add missing controls at once, and
+// leave the full pass, which looks at every link, for a few times a second.
+const missingControls = () => [...toolbars].some(bar => !bar.root.isConnected) ||
+  Boolean(document.querySelector('[data-chat-composer-footer] > :first-child:not([data-chat-composer-actions]):has(> button):not(:has(> .t3-router-tools))'));
 let frame;
+let pass;
 new MutationObserver(() => {
-  if (frame) return;
-  frame = requestAnimationFrame(() => { frame = 0; mountSwitches(); hideInternalThreads(); });
+  frame ||= requestAnimationFrame(() => { frame = 0; if (missingControls()) mountSwitches(); });
+  pass ||= setTimeout(() => { pass = 0; mountSwitches(); hideInternalThreads(); }, 250);
 }).observe(document.body, { childList: true, characterData: true, subtree: true });
 setInterval(refresh, 3000);
 document.addEventListener('visibilitychange', refresh);

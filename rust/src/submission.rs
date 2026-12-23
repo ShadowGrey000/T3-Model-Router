@@ -184,6 +184,10 @@ pub(crate) fn handle(root: &Store, request: &V) -> Result<V> {
             if request["useOriginal"] == true {
                 let mut saved = st.mission()?;
                 if let Some(original) = saved["OriginalPrompt"].as_str().map(str::to_owned) {
+                    // Prompt mode sends one task whose goal is the whole prompt.
+                    if saved["RoutingMode"] == "Prompt" {
+                        saved["Tasks"][0]["Goal"] = json!(original);
+                    }
                     saved["Objective"] = json!(original);
                     if let Some(map) = saved.as_object_mut() {
                         map.remove("OriginalPrompt");
@@ -208,10 +212,16 @@ pub(crate) fn handle(root: &Store, request: &V) -> Result<V> {
         "next" => {
             ensure!(journal["phase"] == "ready", "The request is not ready to dispatch");
             let message = id(&request["message"])?;
-            if request["retryLoop"] == true {
-                let _ = st.locked("router_policy", json!({"clearLimited": true}), None);
+            let mut dispatch = st.locked("router_next_dispatch", json!({"deferActivity":true}), None)?;
+            if dispatch["action"] == "wait_and_retry" {
+                st.probe_limits()?;
+                dispatch = st.locked("router_next_dispatch", json!({"deferActivity":true}), None)?;
             }
-            let dispatch = st.locked("router_next_dispatch", json!({"deferActivity":true}), None)?;
+            if dispatch["action"] == "wait_and_retry" {
+                // Nothing is reserved. The browser asks again after the interval.
+                st.submission_activity("router_next_dispatch", dispatch.clone())?;
+                return Ok(dispatch);
+            }
             ensure!(dispatch["finished"] != true, "This request already finished");
             journal["message"] = json!(message);
             journal["dispatch"] = json!({
@@ -313,13 +323,12 @@ pub(crate) fn handle(root: &Store, request: &V) -> Result<V> {
 
 fn save_phase(path: &Path, journal: &mut V, phase: &str) -> Result<()> {
     journal["phase"] = json!(phase);
-    if phase == "closed" {
-        if let Some(fields) = journal.as_object_mut() {
+    if phase == "closed"
+        && let Some(fields) = journal.as_object_mut() {
             for key in ["promptFingerprint", "thinkingThreads", "dispatch", "seen"] {
                 fields.remove(key);
             }
         }
-    }
     store::atomic(path, journal)?;
     if phase == "closed" {
         let parent = path.parent().context("Missing journal directory")?;
@@ -483,6 +492,12 @@ mod tests {
         handle(root, request)
     }
 
+    /// The saved plan of the fixture's request.
+    fn saved(root: &Store) -> Store {
+        Store::new(&root.root, "A project").unwrap().for_thread("env-1", "chat-1").unwrap()
+            .for_request(ActivityStore::new(&root.root).submission_id("env-1", "chat-1", "req-1"))
+    }
+
     #[test]
     fn disabled_submission_requires_a_per_request_override() {
         let (_directory, root, mut request) = fixture(false);
@@ -497,6 +512,49 @@ mod tests {
         assert!(!Store::new(&root.root, "A project").unwrap().desktop_owns("Check the parser.", None));
         request["explicit"] = json!(false);
         assert_eq!(call(&root, &mut request, "enabled").unwrap()["enabled"], false);
+    }
+
+    #[test]
+    fn a_limited_request_waits_and_stays_open_until_an_account_resets() {
+        let (_directory, root, mut request) = fixture(true);
+        let (mut bindings, _) = root.config().unwrap();
+        bindings["RotationLoop"] = json!(true);
+        bindings["Fallback"] = json!("Automatic");
+        store::atomic(&root.root.join("bindings.local.json"), &bindings).unwrap();
+        call(&root, &mut request, "start").unwrap();
+        let chat = saved(&root);
+        let aliases: Vec<_> = rows(&bindings["Accounts"]).iter().map(|a| a["Alias"].clone()).collect();
+        for alias in aliases {
+            chat.locked("router_policy", json!({"markLimited":alias}), None).unwrap();
+        }
+        let waiting = call(&root, &mut request, "next").unwrap();
+        assert_eq!(waiting["action"], "wait_and_retry");
+        assert!(waiting["delegateTarget"].is_null());
+        assert_eq!(call(&root, &mut request, "status").unwrap()["phase"], "ready");
+        assert_ne!(crate::activity::requests(&root.root)[0]["phase"], "failed");
+        chat.locked("router_policy", json!({"clearLimited":true}), None).unwrap();
+        assert!(call(&root, &mut request, "next").unwrap()["delegateTarget"].is_object());
+        call(&root, &mut request, "arm").unwrap();
+    }
+
+    #[test]
+    fn choosing_the_original_prompt_replaces_the_improved_goal() {
+        let (_directory, root, mut request) = fixture(true);
+        let (mut bindings, _) = root.config().unwrap();
+        bindings["AutoExecute"] = json!("ConfirmFirst");
+        store::atomic(&root.root.join("bindings.local.json"), &bindings).unwrap();
+        call(&root, &mut request, "start").unwrap();
+        let chat = saved(&root);
+        let mut plan = chat.mission().unwrap();
+        plan["OriginalPrompt"] = json!("Check the parser.");
+        plan["Objective"] = json!("An improved prompt");
+        plan["Tasks"][0]["Goal"] = json!("An improved prompt");
+        chat.save(&plan).unwrap();
+        request["useOriginal"] = json!(true);
+        call(&root, &mut request, "approve").unwrap();
+        let dispatch = call(&root, &mut request, "next").unwrap();
+        assert!(s(&dispatch["prompt"]).contains("Check the parser."));
+        assert!(!s(&dispatch["prompt"]).contains("improved"));
     }
 
     #[test]

@@ -344,7 +344,48 @@ impl ActivityStore {
                 self.finish(&mut record, keep)?;
             }
         }
+        self.prune(Duration::from_secs(30 * 24 * 60 * 60));
         Ok(())
+    }
+
+    /// Remove what finished requests leave behind once it is this old: closed
+    /// submission journals and the lock files of requests that are not live.
+    /// History stays until the user deletes it. The caller holds the root lock.
+    fn prune(&self, age: Duration) {
+        let old = |path: &Path| {
+            fs::symlink_metadata(path)
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|m| m.modified().ok())
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|passed| passed > age)
+        };
+        let files = |folder: PathBuf| {
+            (plain(&folder).is_ok().then(|| fs::read_dir(folder).ok()).flatten())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>()
+        };
+        for folder in files(self.dir.join("submissions")) {
+            for journal in files(folder.join("closed")) {
+                if journal.extension().is_some_and(|e| e == "json") && old(&journal) {
+                    let _ = fs::remove_file(journal);
+                }
+            }
+        }
+        for lock in files(self.dir.join("locks")) {
+            let id = lock.file_stem().and_then(|v| v.to_str()).and_then(|id| id.parse().ok());
+            if let Some(id) = id
+                && lock.extension().is_some_and(|e| e == "lock")
+                && valid_key(&id).is_ok()
+                && old(&lock)
+                && self.path("live", &id).is_ok_and(|live| !live.exists())
+            {
+                let _ = fs::remove_file(lock);
+            }
+        }
     }
 
     pub(crate) fn keep_history(&self) -> Result<bool> {
@@ -817,7 +858,10 @@ pub(crate) fn apply(record: &mut RequestRecord, event: ActivityEvent) -> Result<
         }
         (None, Some(_)) => anyhow::bail!("An attempt event requires its task ID"),
     };
+    // T3 reports a run again after each change to its chat. Repeating the same
+    // status would only make the saved record grow.
     if target.is_terminal()
+        || (event.source == EventSource::T3 && *target == event.status)
         || matches!(
             event.status,
             ObservedStatus::Unknown | ObservedStatus::Stale

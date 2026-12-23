@@ -28,7 +28,7 @@ pub fn levels(model: &str) -> Vec<&'static str> {
 
 /// The level T3 applies when no option is sent.
 pub fn usual(model: &str) -> &'static str {
-    if ["claude-fable-5", "claude-opus-5-5", "claude-haiku-5"]
+    if ["claude-fable-5", "claude-haiku-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"]
         .iter()
         .any(|n| model.starts_with(n))
     {

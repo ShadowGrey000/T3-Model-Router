@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.7.0
+
+**New**
+
+- A refreshed app: clearer type and colors, figures as tiles on Usage and Real time, two account cards side by side, and time left until each limit resets.
+- **Auto-route** is a switch in the sidebar and saves at once.
+- The app checks its installation and says how to repair what does not work. `RouterCli doctor` prints the same check.
+- Keyboard shortcuts: Ctrl+S saves, Ctrl+1 to Ctrl+6 open the pages, F5 reads everything again, Escape closes a question.
+- `RouterCli --version`, and help that lists every option.
+- Questions from several chats now stack in T3 Code instead of covering each other. Escape cancels one, and its buttons stay in view.
+
+**Fixed**
+
+- **Wait for a reset** (before: Unlimited rotation loop) stopped the request the first time every account was at its limit. It now waits and continues in the chat, in the app and over MCP, and you can cancel the wait.
+- With **Provider change** off, an excluded first account still decided which provider was used.
+- **Use original** still sent the improved text in Prompt mode.
+- Tool thinking could pick an excluded account.
+- The newest version of a model family was compared as text, so 6.10 counted as older than 6.9.
+- The chat could not change prompt acceptance, excluded accounts, the 1% switch or the reset wait. MCP clients that send `arguments: null` no longer get an error.
+- Changing two controls quickly beside the message box kept only the last change, and a busy bridge could leave them disabled.
+- The extension did a full pass over the page on every frame of a reply. It now does so a few times a second. A chat row it had hidden could stay hidden after T3 Code reused it for another chat.
+- A routed run longer than an hour was reported as lost while T3 Code still showed it.
+- The prompt improvement card was cut off at the default window size.
+- Repeated T3 status updates made activity files grow. Leftover files of finished requests are removed after 30 days.
+- History showed a request on its first step as "Not run", and a failed or canceled one the same way. It now says Running, Waiting for you, Failed or Canceled.
+- The plan table had one column too many in its header line, so chats showed it as plain text.
+
 ## 1.6.7
 
 - Added T3 Code Nightly `0.1.18-nightly.20261223.6656` to the tested builds. The extension's changes still fit without new code, so the installer no longer calls this build untested. Run the installer again after updating T3 Code, because the update leaves the extension built for the older version.

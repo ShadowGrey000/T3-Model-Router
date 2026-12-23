@@ -499,7 +499,7 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
                                 small(ui, route);
                             }
                             if let Some(estimate) = entry.estimate(index) {
-                                small(ui, format!("Estimated {estimate} tokens"));
+                                small(ui, format!("Estimated {} tokens", grouped(estimate as i64)));
                             }
                             if task.attempts.len() > 1 {
                                 small(ui, format!("{} recorded attempts", task.attempts.len()));
@@ -675,7 +675,7 @@ fn task_details(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
                 small(ui, route);
             }
             if let Some(estimate) = entry.estimate(index) {
-                small(ui, format!("Estimated {estimate} tokens"));
+                small(ui, format!("Estimated {} tokens", grouped(estimate as i64)));
             }
             if let Some(reason) = entry.mission_task(index)["Reason"]
                 .as_str()
@@ -705,7 +705,7 @@ fn task_details(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
                         );
                     });
                     if let Some(usage) = attempt.usage {
-                        small(ui, format!("{:?} {} tokens", usage.kind, usage.tokens));
+                        small(ui, format!("{:?} {} tokens", usage.kind, grouped(usage.tokens as i64)));
                     }
                     if let Some(outcome) = &attempt.outcome {
                         small(ui, format!("Outcome · {outcome}"));
@@ -777,7 +777,7 @@ pub(super) fn switch(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
         ui.vertical(|ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 2.;
-            ui.strong(title);
+            ui.label(bold(ui, title, 14.));
             note(ui, effect, DIM);
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, on, title))
@@ -797,7 +797,7 @@ fn choice<T: Copy + PartialEq>(
 ) -> bool {
     let changed = ui
         .horizontal(|ui| {
-            ui.strong(title);
+            ui.label(bold(ui, title, 14.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(enabled, |ui| segmented(ui, value, options)).inner
             })

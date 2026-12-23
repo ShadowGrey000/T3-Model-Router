@@ -1058,6 +1058,7 @@ fn replaced_requests_stay_in_history() {
     let objectives: Vec<_> = past.iter().map(|v| v["objective"].as_str().unwrap()).collect();
     assert_eq!(objectives, ["Explain the other project.", "Explain the cache."]);
     assert_eq!(past[0]["workspace"].as_str().unwrap().to_lowercase(), WORKSPACE.to_lowercase());
+    assert_eq!(past[1]["status"], "Completed");
     let task = &past[1]["tasks"][0];
     assert_eq!(task["state"], "Done");
     assert_eq!(task["handoff"], "It stores quota.");

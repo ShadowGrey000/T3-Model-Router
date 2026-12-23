@@ -26,6 +26,6 @@ When the `t3-model-router` MCP server is available:
      a. Call `router_next_dispatch(workspace=...)` to get `delegateTarget` (`providerInstanceId`, `model`, `options`) and the context-preserving `prompt`.
      b. Run the step via T3's `delegate_task` using that exact `delegateTarget` (call `orchestrator_capabilities` once per thread first).
      c. Call `router_record_result` with the same `workspace`, the dispatched `step`, the actual `account`, the `outcome` (`done`, `blocked`, `limit`, or `error`) and a concise `handoff` or error report.
-     d. On `retry_with_fallback`, immediately retry the step with `nextTarget`; on `ask_user`, ask before switching; on `stop`, stop and report to the user.
+     d. On `retry_with_fallback`, immediately retry the step with `nextTarget`; on `wait_and_retry`, wait `retryAfterSeconds` and call `router_next_dispatch` again; on `ask_user`, ask before switching; on `stop`, stop and report to the user.
 4. Never bypass `AccountOrder`, never invent credentials, and clearly state that `SoftTokenBudget` estimates are local heuristics (not live provider balances).
 ```

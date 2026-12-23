@@ -102,10 +102,10 @@ impl App {
             let mut model = json!(current_model);
             let mut effort = json!(current_effort);
             let row = Frame::new()
-                .fill(if i == 0 { Color32::from_rgb(23, 37, 39) } else { BG })
+                .fill(if i == 0 { MINT_SOFT } else { BG })
                 .stroke(Stroke::new(
                     1_f32,
-                    if i == 0 { Color32::from_rgb(38, 84, 77) } else { LINE },
+                    if i == 0 { MINT_EDGE } else { LINE },
                 ))
                 .corner_radius(9)
                 .inner_margin(Margin::symmetric(10, 7))

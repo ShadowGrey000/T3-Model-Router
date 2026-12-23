@@ -17,7 +17,7 @@ pub struct Enhancer {
 /// A rounded button that stays lit while its option is on.
 fn chip(ui: &mut Ui, label: &str, on: bool, hint: &str) -> bool {
     let button = Button::new(RichText::new(label).color(if on { TEXT } else { DIM }))
-        .fill(if on { Color32::from_rgb(30, 75, 71) } else { Color32::from_rgb(33, 38, 46) })
+        .fill(if on { MINT_DEEP } else { RAISED.gamma_multiply(0.7) })
         .stroke(Stroke::new(1_f32, if on { MINT.gamma_multiply(0.7) } else { LINE }))
         .corner_radius(14);
     let response = ui.add(button);
@@ -237,8 +237,10 @@ impl App {
             .cloned()
             .collect();
         let mut alias = s(&self.b["Enhance"]["Account"]).to_owned();
-        ui.horizontal_wrapped(|ui| {
-            combo("enhance-account").width(190.)
+        // Menus do not wrap by themselves, so each takes half of the card.
+        let half = (ui.available_width() - 13.) / 2.;
+        ui.horizontal(|ui| {
+            combo("enhance-account").width(half)
                 .selected_text(if alias.is_empty() { "Automatic".to_owned() } else { self.label(&alias) })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut alias, String::new(), "Automatic account");
@@ -247,16 +249,22 @@ impl App {
                     }
                 });
             self.set_enhance("Account", &alias);
-            if let Some(account) = accounts.iter().find(|a| a["Alias"] == alias) {
-                if let Some(models) = account["Models"].as_object() {
+            if let Some(account) = accounts.iter().find(|a| a["Alias"] == alias)
+                && let Some(models) = account["Models"].as_object() {
                     let mut model = s(&self.b["Enhance"]["Model"]).to_owned();
                     if !models.contains_key(&model) { model = models.keys().next().cloned().unwrap_or_default(); }
                     if let Some(picked) = model_menu(ui, "enhance", &model, models.keys(), &self.names,
-                        account["DefaultModel"].as_str(), 230.) { model = picked; }
+                        account["DefaultModel"].as_str(), half) { model = picked; }
                     self.set_enhance("Model", &model);
+                }
+        });
+        ui.horizontal(|ui| {
+            if let Some(account) = accounts.iter().find(|a| a["Alias"] == alias) {
+                if let Some(models) = account["Models"].as_object() {
+                    let model = s(&self.b["Enhance"]["Model"]).to_owned();
                     let levels = rows(&models[&model]);
                     let mut effort = s(&self.b["Enhance"]["Effort"]).to_owned();
-                    combo("enhance-effort").width(150.)
+                    combo("enhance-effort").width(half)
                         .selected_text(if effort.is_empty() { "Automatic effort" } else { &effort })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut effort, String::new(), "Automatic effort");

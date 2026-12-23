@@ -1155,17 +1155,9 @@ fn limit_result(
     }
 
     let pin = &mission.tasks[index].pin;
-    if mission.policy.fallback != "Off" && pin.is_empty() && settings.local.rotation_loop {
-        let secs = settings.local.rotation_check_seconds.clamp(5, 3600);
-        return Ok(json!({
-            "action": "wait_and_retry",
-            "step": step,
-            "limitedAccount": alias,
-            "limited": mission.limited,
-            "rotationLoop": true,
-            "retryAfterSeconds": secs,
-            "message": format!("All accounts are currently limited. Rotation loop will re-check availability in {secs}s.")
-        }));
+    if let Some(mut wait) = routing::waiting(settings, mission, index)? {
+        wait["limitedAccount"] = json!(alias);
+        return Ok(wait);
     }
     let reason = if mission.policy.fallback == "Off" {
         "Fallback is Off.".into()

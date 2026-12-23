@@ -1,6 +1,6 @@
 # User guide
 
-The desktop app, the CLI and T3 chats share the same settings. Click **Save changes** in the app to apply an edit. Edits apply to new requests. The current request keeps the settings it was planned with.
+The desktop app, the CLI and T3 chats share the same settings. Click **Save changes** in the app, or press **Ctrl+S**, to apply an edit. **Auto-route** in the sidebar saves at once. **Ctrl+1** to **Ctrl+6** open the pages and **F5** reads everything again. Edits apply to new requests. The current request keeps the settings it was planned with.
 
 [General](#general) · [Accounts](#accounts) · [Models](#models) · [Mission](#mission) · [Usage](#usage) · [History](#history) · [T3 chat](#t3-chat) · [CLI](#cli) · [Settings file](#settings-file)
 
@@ -12,9 +12,9 @@ Switch to **Real time** to track routed requests across projects and chats. **Al
 
 Select **Live**, **History** or **Both**. Click a summary counter to filter by that metric. Search project names and paths, chat names, prompts, task descriptions, accounts and models. Open **Filters** to narrow results by project, chat, account, provider, model, effort, routing mode, execution status, request state or time. Sort, pin requests or freeze their order while they update. **Reset filters** clears the selected filters and search.
 
-Choose **Compact** or **Detailed** and expand the cards you want to compare. Each card has its own execution map, task details and execution history. Token usage is marked as reported, estimated or unavailable. The dashboard remembers its view, filters, layout, pins and expanded cards. Search text stays in memory while **Save history** is off.
+Choose **Compact** or **Detailed** and expand the cards you want to compare. Each card has its own execution map, **Tasks** and **Timeline**. Token usage is marked as reported, estimated or unavailable. The dashboard remembers its view, filters, layout, pins and expanded cards. Search text stays in memory while **Save history** is off.
 
-**Open T3 Code chat** uses the canonical link for the matching chat when the T3 CLI supplies one. Otherwise, the dashboard shows the project and chat ID for manual navigation. A local request without trusted chat metadata displays **Local identity / chat association unavailable**. The dashboard tracks router requests and can reconcile matching T3 runs. Lost observations can leave a request marked **Stale**.
+**Open chat** uses the canonical link for the matching chat when the T3 CLI supplies one. Otherwise, the dashboard shows the project and chat ID for manual navigation. A local request without trusted chat metadata displays **No linked chat**. The dashboard tracks router requests and can reconcile matching T3 runs. Lost observations can leave a request marked **Stale**.
 
 Use **Improve prompts with AI** to rewrite new requests automatically. Choose its account, model, effort, styles and guidance. With automatic acceptance off, review the original and improved text before sending. Choose **Enhance manually** to turn automatic improvement off and show an Enhance prompt button beside the paperclip in T3 Code. The button uses the same settings, previews both versions and replaces only the draft text when you choose Replace draft; it does not send the message or remove attachments. In Prompt mode, an automatically improved prompt is sent to the worker. In Auto and Mission, your original wording takes priority if the two differ.
 
@@ -48,11 +48,11 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose it
 | **Account switching** | Work can move to another account when one hits its limit | The task stops |
 | **Ask before switching** | You confirm each move | Moves happen by themselves |
 | **Quota rerouting** | Accounts that T3 reports as out of quota are skipped | Reports are ignored. A limit that stopped a run still counts |
-| **Fallback at 1% limit** | An account counts as used up at 1% left | It counts as used up at 0% left |
-| **Unlimited rotation loop** | With every account at its limit, the router keeps checking until one resets | The router stops when every eligible account has hit its limit |
-| **Provider change** | Tasks can move to another provider | Tasks stay with the first account's provider |
+| **Switch at 1% left** | An account counts as used up at 1% left | It counts as used up at 0% left |
+| **Wait for a reset** | With every account at its limit, the request waits and continues once one resets. **Cancel** beside the message box ends the wait | The router stops when every eligible account has hit its limit |
+| **Provider change** | Tasks can move to another provider | Tasks stay with the provider of the first account that is not excluded |
 
-**Rotation check interval** sets how often limits and resets are checked, from 5 to 3600 seconds.
+**Limit check interval** sets how often limits and resets are checked, from 5 to 3600 seconds.
 
 ## Accounts
 
@@ -103,7 +103,7 @@ The steps each prompt follows in Mission mode. The switch at the top turns the m
 
 ## Usage
 
-Remaining limits for each account with their reset times, as reported by T3 Code. They can be a few minutes old. **Refresh usage** asks again and clears limits that have reset. **Token details** shows estimates for the current request.
+The figures at the top count the accounts in routing that still have quota and show when the next empty one resets. Below are the remaining limits of each account and the time until they reset, as reported by T3 Code. Point at a time for the exact date. They can be a few minutes old. **Refresh usage** asks again and clears limits that have reset. **Token details** shows estimates for the current request.
 
 Token counts and budgets are local estimates. They improve as finished runs report their real totals.
 
@@ -164,7 +164,10 @@ Change the defaults with `mode`:
 .\RouterCli.exe mode --fallback Ask --allow-provider-change true
 .\RouterCli.exe mode --model-routing false --quota-rerouting false
 .\RouterCli.exe mode --improve-prompts true --history false
+.\RouterCli.exe mode --rotation-loop true --rotation-check-seconds 60 --excluded-accounts studio
 ```
+
+`RouterCli.exe doctor` checks the installation and says how to repair it.
 
 `connect-t3` and `disconnect-t3` add and remove the router in T3 Code's settings. The installer uses them. Close T3 Code first.
 
@@ -184,6 +187,8 @@ For a plan with AI choices, run `plan` once, then again with `--ai-decision FILE
 | `Enhance`, `KeepHistory` | Prompt improvement settings and the history switch |
 | `RoutingMode` | `Prompt`, `Auto` or `Mission` |
 | `Fallback` | `Off`, `Ask` or `Automatic` |
+| `ExcludedAccounts` | Accounts that stay in the order but take no tasks |
+| `FallbackAtOnePercent`, `RotationLoop`, `RotationCheckSeconds` | **Switch at 1% left**, **Wait for a reset** and **Limit check interval** |
 | `ProjectId`, `Workspace` | The T3 project for live runs from the app and CLI |
 
 Settings from earlier versions are converted when the desktop app starts. Update all programs together, because older ones reject the new values.

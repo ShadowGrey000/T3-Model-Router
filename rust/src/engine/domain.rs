@@ -277,7 +277,7 @@ pub fn default_model<'a>(
         models
             .clone()
             .filter(|id| id.starts_with("claude-") && id.contains(name))
-            .max()
+            .max_by_key(|id| release(id))
     };
     let preferred = match profile {
         "Quick" | "Survey" => ["haiku", "sonnet", "opus"],
@@ -321,6 +321,12 @@ impl Profile {
     fn shared(&self, driver: &str) -> &str {
         if driver == "codex" { &self.codex } else { &self.antigravity }
     }
+}
+
+/// Version numbers that compare by size, so 5-10 is newer than 5-9. A build date
+/// such as 20260115 is left out, because it only marks a snapshot of a version.
+fn release(id: &str) -> Vec<u32> {
+    version(id).1.into_iter().filter(|n| *n < 10_000).collect()
 }
 
 /// A model ID without its version numbers, and those numbers.
@@ -640,6 +646,19 @@ impl Mission {
             targets[&account.instance].as_array().is_some_and(|models| !models.is_empty())
         }) && (self.policy.allow_provider_change
             || self.extra.get("HostDriver").is_none_or(|driver| driver == &account.driver))
+    }
+
+    /// The account whose provider every task stays with when provider change is
+    /// off. An excluded account cannot run a task, so it does not decide this.
+    pub fn anchor<'a>(&self, settings: &'a Settings) -> Result<&'a Account> {
+        let excluded = &settings.local.excluded_accounts;
+        let alias = self
+            .order
+            .iter()
+            .find(|alias| !excluded.contains(alias))
+            .or(self.order.first())
+            .context("Select at least one authorized account.")?;
+        settings.account(alias)
     }
 
     pub fn create(settings: &Settings, objective: String, workspace_key: String) -> Result<Self> {

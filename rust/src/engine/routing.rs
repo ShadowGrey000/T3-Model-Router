@@ -149,7 +149,7 @@ pub(super) fn ranked<'a>(
         && let Some(preferred) = preferred
         && let Some(i) = order.iter().position(|alias| *alias == preferred)
         && (mission.policy.allow_provider_change
-            || find(order[i])?.driver == find(order[0])?.driver)
+            || find(order[i])?.driver == mission.anchor(settings)?.driver)
     {
         order[..=i].rotate_right(1);
     }
@@ -157,7 +157,7 @@ pub(super) fn ranked<'a>(
     // profile preferences are tie breakers inside a tier, never above it.
     let mut accounts = order.into_iter().map(find).collect::<Result<Vec<_>>>()?;
     if !pinned && !mission.policy.allow_provider_change {
-        let driver = &find(&mission.order[0])?.driver;
+        let driver = &mission.anchor(settings)?.driver;
         accounts.retain(|a| a.driver == *driver);
     }
     accounts.sort_by_key(|account| account.priority);
@@ -240,12 +240,22 @@ pub(super) fn options<'a>(
     mission: &'a Mission,
     step: usize,
 ) -> Result<Vec<Choice<'a>>> {
+    options_without(settings, mission, step, &mission.limited)
+}
+
+/// The usable accounts for a task, leaving out the ones in `limited`.
+fn options_without<'a>(
+    settings: &'a Settings,
+    mission: &'a Mission,
+    step: usize,
+    limited: &[String],
+) -> Result<Vec<Choice<'a>>> {
     let task = &mission.tasks[step];
     let can_fallback = task.pin.is_empty() && mission.policy.fallback != "Off";
     let mut choices = Vec::new();
     for (position, account) in ranked(settings, mission, task)?.into_iter().enumerate() {
         let alias = &account.alias;
-        if mission.limited.contains(alias) {
+        if limited.contains(alias) {
             if !can_fallback {
                 break;
             }
@@ -366,7 +376,7 @@ pub(super) fn mission_view(settings: &Settings, mission: &Mission) -> Result<Val
     summary.push_str(
         "\n| # | State | Kind | Account | Model | Effort | Est. Tokens | Reason | Goal |\n",
     );
-    summary.push_str("|---|---|---|---|---|---|---|---|---|---|\n");
+    summary.push_str("|---|---|---|---|---|---|---|---|---|\n");
 
     let mut tasks = Vec::with_capacity(mission.tasks.len());
     for (index, task) in mission.tasks.iter().enumerate() {
@@ -484,6 +494,28 @@ fn fallback_views(options: &[Choice<'_>]) -> Vec<Value> {
         .collect()
 }
 
+/// The reply while every account of a task is out of quota and the user asked to
+/// keep trying. None when the task has another problem, such as a wrong model.
+pub(super) fn waiting(settings: &Settings, mission: &Mission, index: usize) -> Result<Option<Value>> {
+    let local = &settings.local;
+    if !local.rotation_loop || mission.policy.fallback == "Off" || !mission.tasks[index].pin.is_empty() {
+        return Ok(None);
+    }
+    if options_without(settings, mission, index, &[])?.is_empty() {
+        return Ok(None);
+    }
+    let seconds = local.rotation_check_seconds.clamp(5, 3600);
+    Ok(Some(json!({
+        "action": "wait_and_retry",
+        "finished": false,
+        "step": index + 1,
+        "limited": mission.limited,
+        "rotationLoop": true,
+        "retryAfterSeconds": seconds,
+        "message": format!("Every account for this step has reached its limit. Wait {seconds} seconds, then call router_next_dispatch again.")
+    })))
+}
+
 pub(super) fn dispatch(settings: &Settings, mission: &Mission, index: usize) -> Result<Value> {
     let step = index + 1;
     let task = &mission.tasks[index];
@@ -494,6 +526,11 @@ pub(super) fn dispatch(settings: &Settings, mission: &Mission, index: usize) -> 
         task.state
     );
     let options = options(settings, mission, index)?;
+    if options.is_empty()
+        && let Some(wait) = waiting(settings, mission, index)?
+    {
+        return Ok(wait);
+    }
     let primary = options.first().with_context(|| format!(
         "No compatible authorized account for step {step} [{kind}]. Check account order, limits, pin, model and effort. Limited accounts: {:?}", mission.limited
     ))?;

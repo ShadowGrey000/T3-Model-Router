@@ -39,7 +39,7 @@ fn allowed(settings: &Settings, plan: &Mission, alias: &str) -> Result<bool> {
         && !plan.limited.iter().any(|a| a == alias)
         && plan.host_accepts(settings.account(alias)?)
         && (plan.policy.allow_provider_change
-            || settings.account(alias)?.driver == settings.account(&plan.order[0])?.driver))
+            || settings.account(alias)?.driver == plan.anchor(settings)?.driver))
 }
 
 /// How the AI chooses under settings with one combined preset.

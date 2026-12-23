@@ -61,10 +61,13 @@ pub(super) fn view(
             }));
         }
     }
+    // An excluded account never thinks by itself. It still can as the sender or
+    // when the user picked it for thinking.
     let ordered = settings
         .local
         .account_order
         .iter()
+        .filter(|alias| !settings.local.excluded_accounts.contains(alias))
         .map(|alias| settings.account(alias));
     let configured = if config.is_null() {
         None

@@ -311,8 +311,7 @@ impl Now {
                 self.prefs.filters.metric = None;
             }
             ui.add(
-                eg::TextEdit::singleline(&mut self.prefs.filters.search)
-                    .hint_text("Search activity")
+                input(&mut self.prefs.filters.search, "Search activity")
                     .desired_width(175.)
                     .char_limit(512),
             );
@@ -699,7 +698,7 @@ impl App {
             });
             ui.add_space(4.);
             if turn_on {
-                self.keep_history();
+                self.save_one("KeepHistory", json!(true), "Save history is on");
             }
         }
         self.now.render(ui, &self.original.0);

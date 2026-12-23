@@ -400,3 +400,85 @@ test('missing bridge or incompatible model cannot fall through to native send', 
   });
   await assert.rejects(router({ id: 'a', environment: 'local', thread: 'chat' }), /Bridge unavailable/);
 });
+
+// A router whose gateway answers from a script, for cases that need every account to be limited.
+async function scripted(next, delay = async () => {}) {
+  const { makeSubmissionRouter } = await import('../submission.mjs');
+  const target = { providerInstanceId: 'codex', model: 'gpt-6.2-sol', options: {} };
+  const calls = [];
+  const reports = [];
+  const projection = { thread: { runtimeMode: 'full-access', interactionMode: 'default' }, runs: [], messages: [], turnItems: [] };
+  const wait = { action: 'wait_and_retry', finished: false, retryAfterSeconds: 25 };
+  const ready = { delegateTarget: target, step: 1, totalSteps: 1, routingMode: 'Prompt', prompt: 'Fix it' };
+  const replies = {
+    enabled: () => ({ enabled: true }),
+    start: () => ({ plan: { tasks: [] } }),
+    next: () => next(calls.filter(c => c.action === 'next').length) === 'wait' ? wait : ready,
+    receipt: ({ status }) => status === 'failed' ? { phase: 'ready', result: wait } : { phase: 'closed', result: { action: 'mission_complete' } },
+  };
+  let sent = 0;
+  const prepare = makeSubmissionRouter({
+    request: async args => { calls.push(args); return replies[args.action]?.(args) ?? {}; },
+    report: detail => reports.push(detail), promptUser: async () => true,
+    uuid: randomUUID, now: () => Date.now(), delay,
+  });
+  const input = {
+    id: 'message-1', thread: 'thread', environment: 'env', workspace: 'project', project: 'project',
+    prompt: 'Fix it', existing: true, attachments: false,
+    sender: { instanceId: 'codex', model: 'gpt-6.2-sol' },
+    selection: () => ({ instanceId: 'codex', model: 'gpt-6.2-sol', options: [] }),
+    native: { read: async () => structuredClone(projection), interrupt: async () => {} },
+  };
+  const send = async ({ input: { message, modelSelection } }) => {
+    const limited = ++sent === 1 && calls.limited;
+    const id = 'run-' + sent;
+    projection.runs.push({ id, userMessageId: message.messageId, modelSelection,
+      providerInstanceId: 'codex', status: limited ? 'failed' : 'completed' });
+  };
+  const command = route => ({ environmentId: 'env', input: {
+    threadId: 'thread', modelSelection: route.selection, runtimeMode: 'full-access', interactionMode: 'default',
+    message: { role: 'user', messageId: 'message-1', text: 'Fix it', attachments: [] },
+  } });
+  const settled = async text => {
+    for (let i = 0; i < 200 && !reports.some(r => r.text === text); i += 1) await new Promise(r => setTimeout(r, 5));
+    assert.ok(reports.some(r => r.text === text), reports.map(r => r.text).join('\n'));
+  };
+  return { prepare, input, calls, reports, projection, send, command, settled, count: () => sent };
+}
+
+test('a request waits while every account is limited, then sends once', async () => {
+  const waits = [];
+  const f = await scripted(call => call < 3 ? 'wait' : 'ready', async ms => { waits.push(ms); });
+  const route = await f.prepare(f.input);
+  assert.deepEqual(waits, [25000, 25000]);
+  assert.match(f.reports.find(r => /limited/.test(r.text)).text, /checking again in 25s/);
+  await route.send(f.send, f.command(route));
+  await f.settled('Router completed');
+  assert.equal(f.count(), 1);
+});
+
+test('canceling stops the wait at once and sends nothing', async () => {
+  const f = await scripted(() => 'wait', () => new Promise(() => {}));
+  const pending = assert.rejects(f.prepare(f.input), /canceled/);
+  await f.settled('All accounts are limited · checking again in 25s');
+  f.reports.at(-1).cancel();
+  await pending;
+  assert.equal(f.calls.at(-1).action, 'cancel');
+  assert.equal(f.count(), 0);
+});
+
+test('a limited run continues after the wait, unless the chat moved on', async () => {
+  for (const moved of [false, true]) {
+    const f = await scripted(call => call === 2 ? 'wait' : 'ready', async ms => {
+      // Someone sends their own message during the second wait.
+      if (moved && ms === 25000 && f.calls.filter(c => c.action === 'next').length === 2) {
+        f.projection.runs.push({ id: 'other', userMessageId: 'other', status: 'completed' });
+      }
+    });
+    f.calls.limited = true;
+    const route = await f.prepare(f.input);
+    await route.send(f.send, f.command(route));
+    await f.settled(moved ? 'The conversation advanced or permissions changed. Review it before continuing.' : 'Router completed');
+    assert.equal(f.count(), moved ? 1 : 2);
+  }
+});

@@ -1,5 +1,5 @@
 use crate::{
-    Color32, DIM, GOLD, Label, MINT, ProgressBar, RED, RichText, Ui, VIOLET, card, pill, small,
+    Color32, DIM, GOLD, Label, MINT, ProgressBar, RED, Ui, VIOLET, card, pill, small,
 };
 use chrono::{DateTime, Local, Utc};
 use router::activity::{ObservedStatus, UsageTotals};
@@ -69,10 +69,10 @@ pub(super) fn status_badge(ui: &mut Ui, status: ObservedStatus, animate: bool) {
 pub(super) fn usage_text(usage: &UsageTotals) -> String {
     let mut parts = Vec::new();
     if let Some(actual) = usage.actual {
-        parts.push(format!("Actual {actual}"));
+        parts.push(format!("Actual {}", crate::grouped(actual as i64)));
     }
     if let Some(estimated) = usage.estimated {
-        parts.push(format!("Estimated {estimated}"));
+        parts.push(format!("Estimated {}", crate::grouped(estimated as i64)));
     }
     if usage.unknown_attempts != 0 {
         parts.push(format!("{} unreported", usage.unknown_attempts));
@@ -86,7 +86,7 @@ pub(super) fn usage_text(usage: &UsageTotals) -> String {
 
 pub(super) fn timestamp(time: DateTime<Utc>) -> String {
     time.with_timezone(&Local)
-        .format("%b %d, %H:%M:%S")
+        .format("%b %-d, %-I:%M:%S %p")
         .to_string()
 }
 
@@ -163,10 +163,11 @@ pub(super) fn show(
             small(ui, if entry.history { "History" } else { "Live" });
             status_badge(ui, entry.status, entry.live());
             if entry.chat_key.is_none() {
-                pill(ui, "Local identity / chat association unavailable", DIM);
+                pill(ui, "No linked chat", DIM)
+                    .on_hover_text("This request did not come from a chat that T3 Code identified.");
             }
         });
-        ui.add(Label::new(RichText::new(&entry.chat).strong().size(17.)).truncate())
+        ui.add(Label::new(crate::bold(ui, &entry.chat, 16.)).truncate())
             .on_hover_text(&entry.chat);
         if let Some(prompt) = &entry.record.prompt {
             let excerpt = preview(&readable(prompt), if view.compact { 105 } else { 280 });
@@ -213,14 +214,20 @@ pub(super) fn show(
             }
         }
         let usage = usage_text(&entry.record.usage());
+        // Leave out what is empty, so a card shows only what happened.
+        let mut facts = Vec::new();
+        if !workers.is_empty() {
+            facts.push(format!("Workers {} · Delegated {}", workers.len(), delegated.len()));
+        }
+        if usage != "Unknown" {
+            facts.push(format!("Tokens · {usage}"));
+        }
         if view.compact && !view.expanded {
             ui.horizontal_wrapped(|ui| {
                 small(ui, format!("{} elapsed", span(entry.elapsed)));
-                small(ui, format!("Tokens · {usage}"));
-                small(
-                    ui,
-                    format!("Workers {} · Delegated {}", workers.len(), delegated.len()),
-                );
+                for fact in &facts {
+                    small(ui, fact);
+                }
             })
             .response
             .on_hover_text(format!(
@@ -240,13 +247,13 @@ pub(super) fn show(
                     format!("Last activity {}", timestamp(entry.last_activity)),
                 );
             });
-            ui.horizontal_wrapped(|ui| {
-                small(
-                    ui,
-                    format!("Workers {} · Delegated {}", workers.len(), delegated.len()),
-                );
-                small(ui, format!("Tokens · {usage}"));
-            });
+            if !facts.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for fact in &facts {
+                        small(ui, fact);
+                    }
+                });
+            }
         }
         if let Some(fallback) = entry.record.fallbacks.last() {
             pill(
@@ -280,7 +287,7 @@ pub(super) fn show(
                     crate::Button::new(if view.opening {
                         "Resolving chat…"
                     } else {
-                        "Open T3 Code chat"
+                        "Open chat"
                     }),
                 )
                 .on_disabled_hover_text("A verified T3 chat identity is required.");
@@ -290,15 +297,15 @@ pub(super) fn show(
             if ui
                 .add_enabled(
                     entry.record.prompt.is_some(),
-                    crate::Button::new("Copy original prompt"),
+                    crate::Button::new("Copy prompt"),
                 )
                 .clicked()
             {
                 action = Some(Action::Copy);
             }
             for (detail, label) in [
-                (Detail::Tasks, "Full task details"),
-                (Detail::History, "Execution history"),
+                (Detail::Tasks, "Tasks"),
+                (Detail::History, "Timeline"),
             ] {
                 if ui
                     .selectable_label(view.expanded && view.detail == detail, label)

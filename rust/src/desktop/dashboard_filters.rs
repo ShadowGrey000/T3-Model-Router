@@ -302,11 +302,11 @@ fn metric_name(metric: DashboardMetric) -> &'static str {
         RunningRequests => "Running requests",
         RunningTasks => "Running tasks",
         QueuedTasks => "Queued tasks",
-        AwaitingConfirmation => "Tasks awaiting confirmation",
+        AwaitingConfirmation => "Awaiting you",
         CompletedRequests => "Completed requests",
         FailedRequests => "Failed requests",
         ActiveAccounts => "Active accounts",
-        TokenUsage => "Current token usage",
+        TokenUsage => "Tokens",
     }
 }
 
@@ -331,35 +331,51 @@ pub(super) fn metric_bar(ui: &mut Ui, filter: &mut DashboardFilters, summary: &S
         (FailedRequests, summary.failed),
         (ActiveAccounts, summary.accounts.len()),
     ];
+    let usage = &summary.usage;
+    let mut hint = super::dashboard_cards::usage_text(usage);
+    if summary.requests_without_attempts > 0 {
+        hint.push_str(&format!(
+            " · {} requests without usage records",
+            summary.requests_without_attempts
+        ));
+    }
+    // What a run reported comes first. An estimate only stands in for it.
+    let tokens = match (usage.actual, usage.estimated) {
+        (Some(n), _) => crate::grouped(n as i64),
+        (None, Some(n)) => format!("~{}", crate::grouped(n as i64)),
+        _ => "—".into(),
+    };
+    let width = crate::tile_width(ui, 128., 5);
     ui.horizontal_wrapped(|ui| {
         for (metric, count) in metrics {
-            let text = format!("{} · {count}", metric_name(metric));
-            metric_button(ui, filter, metric, text);
+            let color = match metric {
+                _ if count == 0 => crate::DIM,
+                FailedRequests => crate::RED,
+                AwaitingConfirmation => crate::GOLD,
+                RunningRequests | RunningTasks => crate::MINT,
+                _ => crate::TEXT,
+            };
+            metric_tile(ui, filter, metric, width, &count.to_string(), color, "");
         }
-        let mut usage = super::dashboard_cards::usage_text(&summary.usage);
-        if summary.requests_without_attempts > 0 {
-            usage.push_str(&format!(
-                " · {} requests without usage records",
-                summary.requests_without_attempts
-            ));
-        }
-        metric_button(
-            ui,
-            filter,
-            TokenUsage,
-            format!("Current token usage · {usage}"),
-        );
+        metric_tile(ui, filter, TokenUsage, width, &tokens, crate::TEXT, &hint);
     });
 }
 
-fn metric_button(
+fn metric_tile(
     ui: &mut Ui,
     filter: &mut DashboardFilters,
     metric: DashboardMetric,
-    label: String,
+    width: f32,
+    value: &str,
+    color: crate::Color32,
+    hint: &str,
 ) {
     let active = filter.metric == Some(metric);
-    if ui.selectable_label(active, label).clicked() {
+    let mut response = crate::tile(ui, width, metric_name(metric), value, color, Some(active));
+    if !hint.is_empty() {
+        response = response.on_hover_text(hint);
+    }
+    if response.clicked() {
         filter.metric = (!active).then_some(metric);
         if !active {
             filter.source = match metric {
@@ -526,7 +542,7 @@ mod tests {
                     },
                     |ctx| {
                         eg::CentralPanel::default().show(ctx, |ui| {
-                            metric_button(ui, &mut filters, metric, "Summary metric".into());
+                            metric_tile(ui, &mut filters, metric, 160., "1", crate::TEXT, "");
                         });
                     },
                 );

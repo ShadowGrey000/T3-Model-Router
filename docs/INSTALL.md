@@ -31,7 +31,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | --- | --- |
 | `-SkipExtension` | Install the app and MCP server only |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.6.7` | Install a specific release |
+| `-Version v1.7.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
@@ -82,6 +82,12 @@ This removes the programs, the MCP entry, the extension and the shortcuts, and r
 T3 chats need no further setup. The live controls in **History**, and `RouterCli step` and `run`, work on one T3 project. Run `t3 thread list --json`, copy the `projectId` of a thread in that project, and set `ProjectId` and `Workspace` in `bindings.local.json`. Write backslashes twice, as in `"C:\\Projects\\MyApp"`.
 
 ## Troubleshooting
+
+Start with the installation check. It looks at the settings, T3's command line, your accounts, the MCP server and the extension's bridge, and says how to repair what does not work. Click the line under **Auto-route** in the app's sidebar, or run:
+
+```powershell
+& "$env:LOCALAPPDATA\T3 Model Router\RouterCli.exe" doctor
+```
 
 ### Retry the extension without reinstalling the app
 

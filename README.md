@@ -44,7 +44,7 @@ Run the same command to update. Your settings and history are kept. To remove ev
 
 ## T3 Code version
 
-Router 1.6.7 is tested with **T3 Code Nightly [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.7.0 is tested with **T3 Code Nightly [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |
@@ -88,7 +88,7 @@ The router never talks to a model provider for this. It returns the choices, and
 
 - **Several accounts and providers.** Codex, Claude, Antigravity and gateways such as OpenRouter, read from T3 Code.
 - **Priority and custom order.** Set High, Medium or Low for each account, or a different order for each kind of task.
-- **Limits.** Skip accounts that are out of quota, switch when a limit hits, and return when it resets. Switch at 1% left instead of 0%, or keep checking until an account is free again.
+- **Limits.** Skip accounts that are out of quota, switch when a limit hits, and return when it resets. Switch at 1% left instead of 0%, or let a request wait until an account is free again.
 - **Exclude an account** from routing without removing it.
 
 **Models**
@@ -100,6 +100,7 @@ The router never talks to a model provider for this. It returns the choices, and
 
 - **Usage.** Remaining provider limits with their reset times, and soft token budgets.
 - **History.** Browse saved requests, task results and account fallbacks in Real time. Turn **Save history** off to exclude active and future requests from the archive, or delete saved history from the History page.
+- **Installation check.** The app and `RouterCli doctor` test every part of the setup and say how to repair it.
 - **Dry run.** See the exact prompt and target of each task before anything is sent.
 
 | Accounts | Models |

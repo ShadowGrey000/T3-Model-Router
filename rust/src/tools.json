@@ -64,6 +64,29 @@
           "type": "boolean",
           "description": "True asks Chat AI to improve each prompt before the router splits and sends it. The user picks the style in the desktop app."
         },
+        "autoAcceptEnhanced": {
+          "type": "boolean",
+          "description": "True sends an improved prompt without showing it first. False asks the user to accept it."
+        },
+        "excludedAccounts": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Account aliases that automatic routing skips. They stay configured. An empty list includes every account."
+        },
+        "fallbackAtOnePercent": {
+          "type": "boolean",
+          "description": "True leaves an account when a quota window has 1% left. False waits until it is empty."
+        },
+        "rotationLoop": {
+          "type": "boolean",
+          "description": "True keeps a request waiting when every account is out of quota and continues it once one resets. False stops."
+        },
+        "rotationCheckSeconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 3600,
+          "description": "Seconds between checks of account limits."
+        },
         "keepHistory": {
           "type": "boolean",
           "description": "False stops saving past requests and results. The current request is kept until the next one."
@@ -453,7 +476,7 @@
   },
   {
     "name": "router_next_dispatch",
-    "description": "Get the next Ready task's resolved delegateTarget (for T3 delegate_task), local token estimate, proactive budget note, fallback list, CLI commands, and prompt. In Prompt mode send it verbatim and accept ordinary text.",
+    "description": "Returns action=wait_and_retry when every account is out of quota and the user keeps the rotation loop on. Wait retryAfterSeconds, then call again. Otherwise get the next Ready task's resolved delegateTarget (for T3 delegate_task), local token estimate, proactive budget note, fallback list, CLI commands, and prompt. In Prompt mode send it verbatim and accept ordinary text.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -507,7 +530,7 @@
         },
         "tokensUsed": {
           "type": "integer",
-          "description": "Optional observed/estimated tokens consumed by this step (defaults to the step's local estimate)."
+          "description": "Tokens this run explicitly reported. Omit it when the run reported none. The router then uses its own estimate."
         }
       },
       "additionalProperties": false,

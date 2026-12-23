@@ -2,6 +2,7 @@
 use anyhow::Result;
 use eframe::egui::{self as eg, *};
 use router::{
+    doctor::{self, Check, State},
     engine, live, mission_profiles as profiles,
     providers::{self, Usage},
     store::{self, Store, rows, s},
@@ -36,12 +37,21 @@ mod map;
 #[path = "../desktop/now.rs"]
 mod now;
 
-const BG: Color32 = Color32::from_rgb(17, 19, 23);
-const PANEL: Color32 = Color32::from_rgb(27, 30, 36);
-const LINE: Color32 = Color32::from_rgb(49, 54, 63);
-const DIM: Color32 = Color32::from_rgb(157, 171, 190);
-const TEXT: Color32 = Color32::from_rgb(231, 237, 244);
-const MINT: Color32 = Color32::from_rgb(100, 224, 193);
+// Surfaces, from the back to the front.
+const BG: Color32 = Color32::from_rgb(13, 15, 19);
+const NAV: Color32 = Color32::from_rgb(18, 20, 25);
+const PANEL: Color32 = Color32::from_rgb(24, 27, 33);
+const RAISED: Color32 = Color32::from_rgb(37, 42, 52);
+const LINE: Color32 = Color32::from_rgb(45, 50, 61);
+const DIM: Color32 = Color32::from_rgb(153, 165, 184);
+const TEXT: Color32 = Color32::from_rgb(231, 236, 243);
+const MINT: Color32 = Color32::from_rgb(98, 224, 191);
+/// Behind the active choice, behind a card that is on, and around it.
+const MINT_DEEP: Color32 = Color32::from_rgb(27, 72, 66);
+const MINT_SOFT: Color32 = Color32::from_rgb(19, 34, 35);
+const MINT_EDGE: Color32 = Color32::from_rgb(36, 82, 74);
+/// Switches and meters.
+const MINT_FILL: Color32 = Color32::from_rgb(34, 140, 114);
 const VIOLET: Color32 = Color32::from_rgb(171, 162, 251);
 const CORAL: Color32 = Color32::from_rgb(240, 156, 122);
 const RED: Color32 = Color32::from_rgb(240, 112, 112);
@@ -75,6 +85,56 @@ fn highlight(t: &str) -> Button<'_> {
     Button::new(RichText::new(t).color(INK).strong())
         .fill(MINT)
         .min_size(vec2(90., 30.))
+}
+/// The semibold typeface, or the usual one where Windows does not have it.
+fn heavy(ui: &Ui) -> FontFamily {
+    let family = FontFamily::Name("Semibold".into());
+    if ui.fonts(|f| f.families().contains(&family)) { family } else { FontFamily::Proportional }
+}
+fn bold(ui: &Ui, t: impl Into<String>, size: f32) -> RichText {
+    RichText::new(t).family(heavy(ui)).size(size).strong()
+}
+/// One figure with its name. Tiles that can be pressed light up on hover.
+fn tile(ui: &mut Ui, width: f32, name: &str, value: &str, color: Color32, active: Option<bool>) -> Response {
+    let sense = if active.is_some() { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 54.), sense);
+    let label = format!("{name}: {value}");
+    response.widget_info(|| match active {
+        Some(on) => WidgetInfo::selected(WidgetType::SelectableLabel, true, on, &label),
+        None => WidgetInfo::labeled(WidgetType::Label, true, &label),
+    });
+    let on = active == Some(true);
+    let hot = active.is_some() && (response.hovered() || response.has_focus());
+    ui.painter().rect(
+        rect,
+        10,
+        if on { MINT_SOFT } else { PANEL },
+        Stroke::new(1_f32, if on || hot { MINT } else { LINE }),
+        StrokeKind::Inside,
+    );
+    let paint = ui.painter().with_clip_rect(rect.shrink2(vec2(10., 0.)));
+    let left = rect.left() + 12.;
+    paint.text(pos2(left, rect.top() + 17.), Align2::LEFT_CENTER, name, FontId::proportional(12.), DIM);
+    paint.text(pos2(left, rect.top() + 36.), Align2::LEFT_CENTER, value, FontId::new(17., heavy(ui)), color);
+    if active.is_some() { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
+}
+/// Tile width that fills a row with as many tiles as fit, up to a maximum.
+fn tile_width(ui: &Ui, least: f32, most: usize) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    let width = ui.available_width();
+    let count = (((width + gap) / (least + gap)) as usize).clamp(1, most);
+    ((width - gap * (count - 1) as f32) / count as f32).floor()
+}
+/// Time left until a moment, in its two largest units.
+fn until(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+    let minutes = (chrono::DateTime::parse_from_rfc3339(value).ok()?.with_timezone(&chrono::Utc) - now)
+        .num_minutes();
+    Some(match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        _ if minutes < 1 => "now".into(),
+        (0, 0, m) => format!("in {m}m"),
+        (0, h, m) => format!("in {h}h {m:02}m"),
+        (d, h, _) => format!("in {d}d {h}h"),
+    })
 }
 fn small(ui: &mut Ui, t: impl Into<String>) {
     ui.label(RichText::new(t).color(DIM).size(12.));
@@ -115,11 +175,11 @@ fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
 /// One setting: its name and effect on the left, its control on the right.
 fn row<R>(ui: &mut Ui, title: &str, effect: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - 330.).max(260.);
+        let width = (ui.available_width() - 170.).max(260.);
         ui.vertical(|ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 2.;
-            ui.strong(title);
+            ui.label(bold(ui, title, 14.));
             ui.add(Label::new(RichText::new(effect).color(DIM).size(12.5)).wrap());
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control)
@@ -153,8 +213,8 @@ fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &st
 /// The switch at the top of a page that turns its settings on or off.
 fn master(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
     let clicked = card()
-        .fill(if on { Color32::from_rgb(23, 37, 39) } else { PANEL })
-        .stroke(Stroke::new(1_f32, if on { Color32::from_rgb(38, 84, 77) } else { LINE }))
+        .fill(if on { MINT_SOFT } else { PANEL })
+        .stroke(Stroke::new(1_f32, if on { MINT_EDGE } else { LINE }))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             row(ui, title, effect, |ui| {
@@ -237,8 +297,8 @@ fn local_time(value: &str, format: &str) -> Option<String> {
 }
 fn section(ui: &mut Ui, t: &str) {
     ui.add_space(11.);
-    ui.label(RichText::new(t).size(16.).strong());
-    ui.add_space(5.);
+    ui.label(bold(ui, t, 16.));
+    ui.add_space(4.);
 }
 fn choose(
     ui: &mut Ui,
@@ -331,6 +391,14 @@ fn workflow_script(b: &V, r: &V) -> V {
     );
     json!(steps)
 }
+fn usage_group(driver: &str) -> &'static str {
+    match driver {
+        "codex" => "ChatGPT",
+        "antigravity" => "Antigravity",
+        "claudeAgent" => "Claude",
+        _ => "Other accounts",
+    }
+}
 /// Returns true when clicked.
 fn toggle(ui: &mut Ui, on: bool, label: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(38., 28.), Sense::click());
@@ -347,7 +415,7 @@ fn toggle(ui: &mut Ui, on: bool, label: &str) -> bool {
     paint.rect(
         track,
         10,
-        if on { Color32::from_rgb(34, 134, 110) } else { Color32::from_rgb(58, 64, 75) },
+        if on { MINT_FILL } else { Color32::from_rgb(58, 64, 75) },
         Stroke::new(1_f32, edge),
         StrokeKind::Outside,
     );
@@ -373,7 +441,7 @@ fn presets(ui: &mut Ui, b: &mut V) {
     let current: engine::ModelPreset =
         serde_json::from_value(b["ModelPreset"].clone()).unwrap_or_default();
     let mut model = current;
-    ui.strong("Model preset");
+    ui.label(bold(ui, "Model preset", 14.));
     small(ui, current.hint(true));
     if segmented(ui, &mut model, &model_choices(current)) {
         b["ModelPreset"] = json!(model);
@@ -382,7 +450,7 @@ fn presets(ui: &mut Ui, b: &mut V) {
     ui.separator();
     let mut effort: engine::EffortPreset =
         serde_json::from_value(b["EffortPreset"].clone()).unwrap_or_default();
-    ui.strong("Effort preset");
+    ui.label(bold(ui, "Effort preset", 14.));
     small(ui, effort.hint());
     if segmented(ui, &mut effort, &effort_choices()) {
         b["EffortPreset"] = json!(effort);
@@ -558,6 +626,12 @@ fn theme(ctx: &eg::Context) {
             }
         }
     }
+    if let Ok(bytes) = std::fs::read(folder.join("seguisb.ttf")) {
+        fonts.font_data.insert("Segoe Semibold".into(), FontData::from_owned(bytes).into());
+        let mut family = vec!["Segoe Semibold".to_owned()];
+        family.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
+        fonts.families.insert(FontFamily::Name("Semibold".into()), family);
+    }
     ctx.set_fonts(fonts);
     let mut v = Visuals::dark();
     v.panel_fill = BG;
@@ -572,13 +646,16 @@ fn theme(ctx: &eg::Context) {
     v.widgets.active.fg_stroke.color = Color32::WHITE;
     v.widgets.open.fg_stroke.color = TEXT;
     v.widgets.inactive.bg_stroke = Stroke::new(1_f32, LINE);
-    v.selection.bg_fill = Color32::from_rgb(30, 75, 71);
+    v.selection.bg_fill = MINT_DEEP;
     v.selection.stroke = Stroke::new(1_f32, MINT);
     v.widgets.noninteractive.bg_stroke.color = LINE;
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 46, 59);
+    v.widgets.inactive.weak_bg_fill = RAISED;
     v.widgets.inactive.bg_fill = LINE;
-    v.widgets.open.weak_bg_fill = Color32::from_rgb(38, 46, 59);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(53, 66, 79);
+    v.widgets.open.weak_bg_fill = RAISED;
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 60, 73);
+    v.window_stroke = Stroke::new(1_f32, LINE);
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(10);
     v.widgets.hovered.bg_stroke.color = MINT;
     for widget in [
         &mut v.widgets.inactive,
@@ -592,7 +669,7 @@ fn theme(ctx: &eg::Context) {
     ctx.style_mut(|st| {
         st.spacing.item_spacing = vec2(9., 8.);
         st.spacing.button_padding = vec2(10., 6.);
-        st.spacing.interact_size.y = 28.;
+        st.spacing.interact_size.y = 31.;
         st.spacing.window_margin = Margin::same(16);
         st.text_styles
             .insert(TextStyle::Body, FontId::proportional(14.));
@@ -606,6 +683,7 @@ enum Msg {
     Threads(Result<Vec<V>>),
     Improved(Result<V>),
     Usage(Result<BTreeMap<String, Usage>>),
+    Health(Vec<Check>),
     Ask(String, mpsc::Sender<bool>),
 }
 struct App {
@@ -659,6 +737,10 @@ struct App {
     frame: usize,
     confirm: Option<String>,
     closing: bool,
+    /// Results of the last installation check, and whether its window is open.
+    health: Vec<Check>,
+    checking: bool,
+    show_health: bool,
 }
 impl App {
     fn new(ctx: &eg::Context, db: Store) -> Result<Self> {
@@ -729,10 +811,14 @@ impl App {
             frame: 0,
             confirm: None,
             closing: false,
+            health: vec![],
+            checking: false,
+            show_health: false,
         };
         app.refresh(true);
         app.sync_models();
         app.fetch(false);
+        app.check_health();
         Ok(app)
     }
     /// Keep saved accounts in line with the models T3 lists. Edits wait until
@@ -865,6 +951,32 @@ impl App {
         }
         self.refresh = Instant::now();
     }
+    /// Check the installation in the background.
+    fn check_health(&mut self) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        let tx = self.tx.clone();
+        let db = self.db.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Health(doctor::run(&db)));
+        });
+    }
+    /// Accounts that automatic routing can use.
+    fn routed(&self) -> usize {
+        let excluded = rows(&self.original.0["ExcludedAccounts"]);
+        rows(&self.original.0["AccountOrder"]).iter().filter(|a| !excluded.contains(a)).count()
+    }
+    /// Driver of the first account in priority that routing can use.
+    fn first_driver(&self) -> &str {
+        let excluded = rows(&self.b["ExcludedAccounts"]);
+        rows(&self.b["AccountOrder"])
+            .iter()
+            .find(|alias| !excluded.contains(alias))
+            .and_then(|alias| rows(&self.b["Accounts"]).iter().find(|a| a["Alias"] == *alias))
+            .map_or("", |a| s(&a["Driver"]))
+    }
     fn fetch(&mut self, probe: bool) {
         self.reading = true;
         let tx = self.tx.clone();
@@ -935,6 +1047,10 @@ impl App {
                     self.refresh(false)
                 }
                 Msg::Improved(v) => self.improved(v),
+                Msg::Health(found) => {
+                    self.checking = false;
+                    self.health = found;
+                }
                 Msg::Usage(v) => {
                     self.reading = false;
                     match v {
@@ -982,20 +1098,16 @@ impl App {
                 .cloned()
                 .unwrap_or_default()
         };
-        let mixed = rows(&order)
-            .first()
-            .map(|first| account(&self.b, first)["Driver"].clone())
-            .filter(|first| {
-                rows(&order)
-                    .iter()
-                    .any(|key| account(&self.b, key)["Driver"] != *first)
-            });
-        if let Some(first) = mixed.filter(|_| self.b["AllowProviderChange"] != true) {
+        let first = self.first_driver().to_owned();
+        let mixed = rows(&order).iter().any(|key| {
+            !rows(&self.b["ExcludedAccounts"]).contains(key) && account(&self.b, key)["Driver"] != first.as_str()
+        });
+        if mixed && self.b["AllowProviderChange"] != true {
             ui.colored_label(
                 GOLD,
                 format!(
                     "Only {} accounts are used. Turn on Provider change to use the others.",
-                    provider(s(&first)).0
+                    provider(&first).0
                 ),
             );
         }
@@ -1258,11 +1370,7 @@ impl App {
 
     /// The settings behind account switching, shown in Accounts and General.
     fn switching_rows(&mut self, ui: &mut Ui, switch: impl Fn(&mut Ui, &str, &str, bool) -> bool) {
-        let first = rows(&self.b["Accounts"])
-            .iter()
-            .find(|a| a["Alias"] == self.b["AccountOrder"][0])
-            .map_or("", |a| provider(s(&a["Driver"])).0)
-            .to_owned();
+        let first = provider(self.first_driver()).0.to_owned();
         let b = &mut self.b;
         let fallback = !matches!(s(&b["Fallback"]), "" | "Off");
         if fallback {
@@ -1289,21 +1397,21 @@ impl App {
         ui.separator();
         let one_pct = b["FallbackAtOnePercent"] == true;
         let one_pct_effect = if one_pct {
-            "Fallback to the next account as soon as a quota window hits 1% remaining."
+            "Leave an account when a quota window has 1% left."
         } else {
-            "Wait until a quota window reaches 0% remaining before switching."
+            "Use an account until a quota window is empty."
         };
-        if switch(ui, "Fallback at 1% limit", one_pct_effect, one_pct) {
+        if switch(ui, "Switch at 1% left", one_pct_effect, one_pct) {
             b["FallbackAtOnePercent"] = json!(!one_pct);
         }
         ui.separator();
         let rot_loop = b["RotationLoop"] == true;
         let rot_effect = if rot_loop {
-            "When all accounts hit their limits, keep checking and rotating indefinitely until an account resets."
+            "When every account is out of quota, the request waits and continues once one resets."
         } else {
-            "Stop when every eligible account has hit its limit."
+            "The request stops when every account is out of quota."
         };
-        if switch(ui, "Unlimited rotation loop", rot_effect, rot_loop) {
+        if switch(ui, "Wait for a reset", rot_effect, rot_loop) {
             b["RotationLoop"] = json!(!rot_loop);
         }
         ui.separator();
@@ -1311,8 +1419,8 @@ impl App {
         let mut secs = before_secs;
         row(
             ui,
-            "Rotation check interval",
-            "How often (in seconds) to re-check account limits and resets.",
+            "Limit check interval",
+            "How often account limits are read again.",
             |ui| {
                 ui.add_sized(
                     [96., 28.],
@@ -1334,7 +1442,7 @@ impl App {
         } else if b["AccountRouting"] == "Custom" {
             "A task stays with the provider of the first account in its list.".to_owned()
         } else {
-            format!("Only {first} accounts are used, matching the first account in Accounts.")
+            format!("Only {first} accounts are used, like the first account in priority.")
         };
         if switch(ui, "Provider change", &effect, on) {
             b["AllowProviderChange"] = json!(!on);
@@ -1345,7 +1453,7 @@ impl App {
     fn available(&mut self, ui: &mut Ui, order: &V) {
         ui.add_space(6.);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Add accounts from T3").size(16.).strong());
+            ui.label(bold(ui, "Add accounts from T3", 16.));
             if ui
                 .button("Scan again")
                 .on_hover_text("Read the latest T3 provider metadata.")
@@ -1572,7 +1680,6 @@ impl App {
             Some(Ok(())) => {
                 self.new_profile[tab].clear();
                 self.removing_profile = None;
-                self.removing_profile = None;
                 self.naming_profile = None;
                 self.info(format!("{title} · {}", kind.active(&self.original.0)));
             }
@@ -1781,12 +1888,11 @@ impl App {
         let shown = if alias.is_empty() { "Automatic".to_owned() } else { self.label(&alias) };
         let frame = card()
             .fill(Color32::from_rgb(33, 31, 50))
-            .stroke(Stroke::new(1.5_f32, VIOLET))
-            .inner_margin(Margin::symmetric(18, 14));
+            .stroke(Stroke::new(1_f32, VIOLET.gamma_multiply(0.6)));
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Tool thinking").size(17.).strong().color(Color32::WHITE));
+                ui.label(bold(ui, "Tool thinking", 16.));
                 pill(ui, "Separate thinking runs", VIOLET);
             });
             small(ui, "The account and model used when a task thinks in its own run. Planning still starts in your chat.");
@@ -1998,7 +2104,7 @@ impl App {
 
     /// The latest request, its progress and everything that edits or runs it.
     fn request(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Current request").size(16.).strong());
+        ui.label(bold(ui, "Current request", 16.));
         ui.add_space(5.);
         if self.m.is_null() {
             small(
@@ -2254,175 +2360,26 @@ impl App {
         );
         accounts.sort_by_key(|a| (match s(&a["Driver"]) {"codex"=>0,"antigravity"=>1,"claudeAgent"=>2,_=>3},s(&a["Label"]).to_lowercase()));
         ui.add_space(4.);
-        let mut group = "";
+        self.usage_summary(ui, &accounts);
         let mut retry = false;
-        for a in &accounts {
-            let driver = s(&a["Driver"]);
-            let title = match driver {
-                "codex" => "ChatGPT",
-                "antigravity" => "Antigravity",
-                "claudeAgent" => "Claude",
-                _ => "Other accounts",
-            };
-            if group != title {
-                group = title;
-                section(ui, title);
+        for title in ["ChatGPT", "Antigravity", "Claude", "Other accounts"] {
+            let group: Vec<_> = accounts.iter().filter(|a| usage_group(s(&a["Driver"])) == title).collect();
+            if group.is_empty() {
+                continue;
             }
-            let metadata = self
-                .usage_accounts
-                .iter()
-                .find(|p| p["Instance"] == a["Instance"]);
-            let key = s(&a["Alias"]);
-            let used = self.m["SessionTokens"][key].as_u64().unwrap_or(0);
-            let budget = a["SoftTokenBudget"].as_u64().unwrap_or(0);
-            let allowed =
-                metadata.is_some_and(|p| p["Enabled"] == true && p["Usage"] == true);
-            let report = self
-                .usage
-                .get(s(&a["Instance"]))
-                .filter(|_| allowed);
-            // The reading on screen decides. A saved record fills in without one.
-            let limited = report.and_then(Usage::lowest).map_or_else(
-                || self.limited.iter().any(|alias| alias == key),
-                |(left, _)| left <= 0.,
-            );
-            // Set aside for the current request, by hand or by a run that stopped.
-            let set_aside = !limited
-                && rows(&self.m["Limited"]).contains(&a["Alias"])
-                && !rows(&self.m["QuotaLimited"]).contains(&a["Alias"]);
-            card().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.strong(s(&a["Label"])).on_hover_text(s(&a["Instance"]));
-                    if limited {
-                        pill(ui, "Limit reached", GOLD).on_hover_text(
-                            "The router skips this account until the limit resets.",
-                        );
-                    }
-                    if set_aside {
-                        pill(ui, "Skipped in current request", DIM).on_hover_text(
-                            "The current request stopped using this account. New limits are not recorded.",
-                        );
-                        if ui.small_button("Use again").clicked() {
-                            retry = true;
-                        }
-                    }
-                    if !key.is_empty() && !rows(&self.original.0["AccountOrder"]).contains(&a["Alias"])
-                        || key.is_empty()
-                    {
-                        small(ui, "Not in priority");
-                    }
-                    if report.is_none_or(|u| u.quota.is_empty()) {
-                        small(
-                            ui,
-                            match metadata {
-                                None => "Not found in T3",
-                                Some(p) if p["Enabled"] != true => "Disabled in T3",
-                                Some(p) if p["Usage"] != true => "Usage access is off in T3",
-                                _ if self.reading => "Checking…",
-                                _ => "No limits reported",
-                            },
-                        );
-                    }
-                });
-                for q in report.map(|u| u.quota.as_slice()).unwrap_or_default() {
-                    let Ok(left) = q.percentage.trim_end_matches('%').parse::<f32>() else {
-                        continue;
-                    };
-                    let left = left.clamp(0., 100.);
-                    let color = level(left);
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} {}", q.name, q.window).trim());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{left:.0}% left"))
-                                    .strong()
-                                    .color(if left <= 25. { color } else { TEXT }),
-                            );
-                            let reset = local_time(&q.reset, "%a %-I:%M %p")
-                                .unwrap_or_else(|| q.reset.clone());
-                            if !reset.is_empty() {
-                                small(ui, format!("Resets {reset}"));
-                            }
+            section(ui, title);
+            let width = tile_width(ui, 340., 2);
+            let columns = if width < ui.available_width() - 1. { 2 } else { 1 };
+            for pair in group.chunks(columns) {
+                ui.horizontal_top(|ui| {
+                    for account in pair {
+                        ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+                            ui.set_width(width);
+                            retry |= self.usage_card(ui, account);
                         });
-                    });
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
-                    ui.painter().rect_filled(rect, 3, LINE);
-                    if left > 0. {
-                        let width = (rect.width() * left / 100.).max(6.);
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(rect.min, vec2(width, rect.height())),
-                            3,
-                            color,
-                        );
                     }
-                    response.on_hover_text(format!("{} remaining", q.percentage));
-                }
-                let samples = report.filter(|u| u.samples > 0);
-                let pending = rows(&self.view["accountBudgets"]).iter().find(|b| {
-                    b["account"] == key && b["pendingTasks"].as_u64().unwrap_or(0) > 0
                 });
-                if budget == 0 && used == 0 && samples.is_none() && pending.is_none() {
-                    return;
-                }
-                ui.push_id(("usage", s(&a["Instance"])), |ui| {
-                    ui.collapsing(RichText::new("Token details").size(12.5).color(DIM), |ui| {
-                        if budget > 0 {
-                            small(
-                                ui,
-                                format!(
-                                    "Mission: {} of {} budgeted tokens used",
-                                    grouped(used as i64),
-                                    grouped(budget as i64)
-                                ),
-                            );
-                            ui.add(
-                                ProgressBar::new((used as f32 / budget as f32).min(1.))
-                                    .fill(MINT)
-                                    .desired_height(6.),
-                            );
-                        } else if used > 0 {
-                            small(
-                                ui,
-                                format!(
-                                    "Mission: {} tokens recorded, including estimates. No local budget.",
-                                    grouped(used as i64)
-                                ),
-                            );
-                        }
-                        if let Some(b) = pending {
-                            let count = |k: &str| grouped(b[k].as_i64().unwrap_or(0));
-                            let share = b["pendingPercent"]
-                                .as_f64()
-                                .map(|n| format!(" ({n:.1}% of local budget)"))
-                                .unwrap_or_default();
-                            small(
-                                ui,
-                                format!(
-                                    "Ready: {} tasks, about {} tokens in total{share}, {} per task",
-                                    count("pendingTasks"),
-                                    count("pendingTokens"),
-                                    count("averageTaskTokens")
-                                ),
-                            );
-                        }
-                        if let Some(u) = samples {
-                            small(
-                                ui,
-                                format!(
-                                    "T3 samples: {} input, {} output tokens over {} runs. Latest {}",
-                                    grouped(u.input as i64),
-                                    grouped(u.output as i64),
-                                    grouped(u.samples as i64),
-                                    local_time(&u.when, "%b %-d, %-I:%M %p")
-                                        .unwrap_or_else(|| u.when.clone())
-                                ),
-                            );
-                        }
-                    });
-                });
-            });
+            }
         }
         if retry {
             self.apply("router_policy", json!({"clearLimited":true}));
@@ -2462,18 +2419,232 @@ impl App {
             });
         }
     }
-    /// Save this one setting. Other unsaved edits stay unsaved.
-    fn keep_history(&mut self) {
+    /// What is left across every account that routing uses.
+    fn usage_summary(&self, ui: &mut Ui, accounts: &[V]) {
+        let excluded = rows(&self.original.0["ExcludedAccounts"]);
+        let routed: Vec<_> = accounts
+            .iter()
+            .filter(|a| {
+                rows(&self.original.0["AccountOrder"]).contains(&a["Alias"]) && !excluded.contains(&a["Alias"])
+            })
+            .collect();
+        let empty: Vec<_> = routed
+            .iter()
+            .filter(|a| {
+                self.usage.get(s(&a["Instance"])).and_then(Usage::lowest).map_or_else(
+                    || self.limited.iter().any(|alias| a["Alias"] == alias.as_str()),
+                    |(left, _)| left <= 0.,
+                )
+            })
+            .collect();
+        let most = routed
+            .iter()
+            .filter_map(|a| Some((self.usage.get(s(&a["Instance"]))?.lowest()?.0, s(&a["Label"]))))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let now = chrono::Utc::now();
+        // Only a window that is empty keeps its account from being used.
+        let reset = empty
+            .iter()
+            .filter_map(|a| {
+                let quota = &self.usage.get(s(&a["Instance"]))?.quota;
+                let blocked = quota.iter().filter(|q| !q.third_party && q.percentage.trim_end_matches('%').parse::<f32>().is_ok_and(|n| n <= 0.));
+                Some((blocked.map(|q| q.reset.as_str()).max()?, s(&a["Label"])))
+            })
+            .min();
+        let width = tile_width(ui, 165., 4);
+        ui.horizontal_wrapped(|ui| {
+            let ready = routed.len() - empty.len();
+            tile(ui, width, "Accounts ready", &format!("{ready} of {}", routed.len()), if ready == 0 { RED } else { MINT }, None)
+                .on_hover_text("Accounts in priority that still have quota.");
+            let names = empty.iter().map(|a| s(&a["Label"])).collect::<Vec<_>>().join(", ");
+            let hint = if names.is_empty() { "No account in priority is out of quota." } else { &names };
+            tile(ui, width, "Out of quota", &empty.len().to_string(), if empty.is_empty() { TEXT } else { GOLD }, None)
+                .on_hover_text(hint);
+            let (value, hint) = most.map_or(("—".to_owned(), "No limits reported"), |(left, label)| (format!("{left:.0}%"), label));
+            tile(ui, width, "Most quota left", &value, TEXT, None).on_hover_text(hint);
+            let (value, hint) = reset.map_or(("—".to_owned(), "Nothing is waiting for a reset"), |(at, label)| {
+                (until(at, now).unwrap_or_else(|| at.to_owned()), label)
+            });
+            tile(ui, width, "Next account back", &value, TEXT, None).on_hover_text(hint);
+        });
+    }
+
+    /// One account's limits. Returns true when the user puts it back into use.
+    fn usage_card(&self, ui: &mut Ui, a: &V) -> bool {
+        let mut retry = false;
+        let metadata = self
+            .usage_accounts
+            .iter()
+            .find(|p| p["Instance"] == a["Instance"]);
+        let key = s(&a["Alias"]);
+        let used = self.m["SessionTokens"][key].as_u64().unwrap_or(0);
+        let budget = a["SoftTokenBudget"].as_u64().unwrap_or(0);
+        let allowed =
+            metadata.is_some_and(|p| p["Enabled"] == true && p["Usage"] == true);
+        let report = self
+            .usage
+            .get(s(&a["Instance"]))
+            .filter(|_| allowed);
+        // The reading on screen decides. A saved record fills in without one.
+        let limited = report.and_then(Usage::lowest).map_or_else(
+            || self.limited.iter().any(|alias| alias == key),
+            |(left, _)| left <= 0.,
+        );
+        // Set aside for the current request, by hand or by a run that stopped.
+        let set_aside = !limited
+            && rows(&self.m["Limited"]).contains(&a["Alias"])
+            && !rows(&self.m["QuotaLimited"]).contains(&a["Alias"]);
+        card().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(bold(ui, s(&a["Label"]), 14.5)).on_hover_text(s(&a["Instance"]));
+                if limited {
+                    pill(ui, "Limit reached", GOLD).on_hover_text(
+                        "The router skips this account until the limit resets.",
+                    );
+                }
+                if set_aside {
+                    pill(ui, "Skipped in current request", DIM).on_hover_text(
+                        "The current request stopped using this account. New limits are not recorded.",
+                    );
+                    if ui.small_button("Use again").clicked() {
+                        retry = true;
+                    }
+                }
+                if !key.is_empty() && !rows(&self.original.0["AccountOrder"]).contains(&a["Alias"])
+                    || key.is_empty()
+                {
+                    small(ui, "Not in priority");
+                } else if rows(&self.original.0["ExcludedAccounts"]).contains(&a["Alias"]) {
+                    small(ui, "Excluded from routing");
+                }
+                if report.is_none_or(|u| u.quota.is_empty()) {
+                    small(
+                        ui,
+                        match metadata {
+                            None => "Not found in T3",
+                            Some(p) if p["Enabled"] != true => "Disabled in T3",
+                            Some(p) if p["Usage"] != true => "Usage access is off in T3",
+                            _ if self.reading => "Checking…",
+                            _ => "No limits reported",
+                        },
+                    );
+                }
+            });
+            for q in report.map(|u| u.quota.as_slice()).unwrap_or_default() {
+                let Ok(left) = q.percentage.trim_end_matches('%').parse::<f32>() else {
+                    continue;
+                };
+                let left = left.clamp(0., 100.);
+                let color = level(left);
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} {}", q.name, q.window).trim());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{left:.0}% left"))
+                                .strong()
+                                .color(if left <= 25. { color } else { TEXT }),
+                        );
+                        if let Some(wait) = until(&q.reset, chrono::Utc::now()) {
+                            ui.label(RichText::new(format!("Resets {wait}")).color(DIM).size(12.))
+                                .on_hover_text(local_time(&q.reset, "%A, %B %-d, %-I:%M %p").unwrap_or_default());
+                        } else if !q.reset.is_empty() {
+                            small(ui, format!("Resets {}", q.reset));
+                        }
+                    });
+                });
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
+                ui.painter().rect_filled(rect, 3, LINE);
+                if left > 0. {
+                    let width = (rect.width() * left / 100.).max(6.);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(rect.min, vec2(width, rect.height())),
+                        3,
+                        color,
+                    );
+                }
+                response.on_hover_text(format!("{} remaining", q.percentage));
+            }
+            let samples = report.filter(|u| u.samples > 0);
+            let pending = rows(&self.view["accountBudgets"]).iter().find(|b| {
+                b["account"] == key && b["pendingTasks"].as_u64().unwrap_or(0) > 0
+            });
+            if budget == 0 && used == 0 && samples.is_none() && pending.is_none() {
+                return;
+            }
+            ui.push_id(("usage", s(&a["Instance"])), |ui| {
+                ui.collapsing(RichText::new("Token details").size(12.5).color(DIM), |ui| {
+                    if budget > 0 {
+                        small(
+                            ui,
+                            format!(
+                                "Mission: {} of {} budgeted tokens used",
+                                grouped(used as i64),
+                                grouped(budget as i64)
+                            ),
+                        );
+                        ui.add(
+                            ProgressBar::new((used as f32 / budget as f32).min(1.))
+                                .fill(MINT)
+                                .desired_height(6.),
+                        );
+                    } else if used > 0 {
+                        small(
+                            ui,
+                            format!(
+                                "Mission: {} tokens recorded, including estimates. No local budget.",
+                                grouped(used as i64)
+                            ),
+                        );
+                    }
+                    if let Some(b) = pending {
+                        let count = |k: &str| grouped(b[k].as_i64().unwrap_or(0));
+                        let share = b["pendingPercent"]
+                            .as_f64()
+                            .map(|n| format!(" ({n:.1}% of local budget)"))
+                            .unwrap_or_default();
+                        small(
+                            ui,
+                            format!(
+                                "Ready: {} tasks, about {} tokens in total{share}, {} per task",
+                                count("pendingTasks"),
+                                count("pendingTokens"),
+                                count("averageTaskTokens")
+                            ),
+                        );
+                    }
+                    if let Some(u) = samples {
+                        small(
+                            ui,
+                            format!(
+                                "T3 samples: {} input, {} output tokens over {} runs. Latest {}",
+                                grouped(u.input as i64),
+                                grouped(u.output as i64),
+                                grouped(u.samples as i64),
+                                local_time(&u.when, "%b %-d, %-I:%M %p")
+                                    .unwrap_or_else(|| u.when.clone())
+                            ),
+                        );
+                    }
+                });
+            });
+        });
+        retry
+    }
+
+    /// Save one setting now. Other unsaved edits stay unsaved.
+    fn save_one(&mut self, key: &str, value: V, message: &str) {
         let mut next = self.original.0.clone();
-        next["KeepHistory"] = json!(true);
+        next[key] = value.clone();
         match self
             .db
             .settings_for_mission(&self.original, &next, &self.original.1, None)
         {
             Ok(()) => {
                 self.original.0 = next;
-                self.b["KeepHistory"] = json!(true);
-                self.info("Save history is on");
+                self.b[key] = value;
+                self.info(message);
             }
             Err(e) => self.error(e),
         }
@@ -2544,6 +2715,9 @@ impl App {
                 ("Needs review".to_owned(), GOLD)
             } else if done == tasks.len() {
                 ("Finished".to_owned(), MINT)
+            } else if let Some((label, color)) = past_status(s(&v["status"])) {
+                let steps = if done > 0 { format!(" · {done} of {}", tasks.len()) } else { String::new() };
+                (format!("{label}{steps}"), color)
             } else if done == 0 {
                 ("Not run".to_owned(), DIM)
             } else {
@@ -2840,8 +3014,8 @@ impl App {
             }
         }
         if let Some(action) = self.confirm.clone() {
-            Modal::new(Id::new("confirm")).show(ctx, |ui| {
-                ui.heading("Send work to T3?");
+            let modal = Modal::new(Id::new("confirm")).show(ctx, |ui| {
+                ui.label(bold(ui, "Send work to T3?", 18.));
                 ui.label(format!("{action}    /    {}", s(&self.m["ThreadId"])));
                 ui.label("The attached thread may switch models and use provider quota.");
                 ui.horizontal(|ui| {
@@ -2854,11 +3028,15 @@ impl App {
                     }
                 });
             });
+            if modal.should_close() {
+                self.confirm = None;
+            }
         }
+        self.health_window(ctx);
         if self.closing {
             let modal = Modal::new(Id::new("closing")).show(ctx, |ui| {
                 ui.set_width(330.);
-                ui.heading("Save your changes?");
+                ui.label(bold(ui, "Save your changes?", 18.));
                 ui.label("Your edits to accounts, models or workflows are not saved yet.");
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
@@ -2884,16 +3062,107 @@ impl App {
             }
         }
         if let Some((text, tx)) = self.question.clone() {
-            Modal::new(Id::new("ask")).show(ctx, |ui| {
-                ui.label(text);
-                for (name, value) in [("Retry", true), ("Stop", false)] {
-                    if ui.button(name).clicked() {
-                        let _ = tx.send(value);
-                        self.question = None;
+            let mut answer = None;
+            let modal = Modal::new(Id::new("ask")).show(ctx, |ui| {
+                ui.set_width(380.);
+                ui.add(Label::new(text).wrap());
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    if ui.add(highlight("Continue")).clicked() {
+                        answer = Some(true);
                     }
-                }
+                    if ui.button("Stop").clicked() {
+                        answer = Some(false);
+                    }
+                });
             });
+            if modal.should_close() {
+                answer = answer.or(Some(false));
+            }
+            if let Some(answer) = answer {
+                let _ = tx.send(answer);
+                self.question = None;
+            }
         }
+    }
+
+    fn health_window(&mut self, ctx: &eg::Context) {
+        let mut open = self.show_health;
+        Window::new("Installation check")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
+            .show(ctx, |ui| {
+                ui.set_width(480.);
+                for check in &self.health {
+                    let (mark, color) = match check.state {
+                        State::Ok => ("✔", MINT),
+                        State::Note => ("●", VIOLET),
+                        State::Problem => ("!", GOLD),
+                    };
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui(vec2(16., 20.), |ui| ui.colored_label(color, mark));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            ui.label(bold(ui, check.name, 14.));
+                            ui.add(Label::new(RichText::new(&check.detail).color(DIM).size(12.5)).wrap());
+                            if !check.fix.is_empty() {
+                                ui.add(Label::new(RichText::new(check.fix).color(color).size(12.5)).wrap());
+                            }
+                        });
+                    });
+                    ui.add_space(4.);
+                }
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!self.checking, Button::new("Check again")).clicked() {
+                        self.check_health();
+                    }
+                    if self.checking {
+                        ui.spinner();
+                    }
+                });
+            });
+        self.show_health = open;
+    }
+
+    /// Ctrl+S saves, Ctrl+1 to Ctrl+6 open a page and F5 reads everything again.
+    fn shortcuts(&mut self, ctx: &eg::Context) {
+        let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        // Text fields and dialogs keep their own keys.
+        if self.closing || self.confirm.is_some() || self.question.is_some() || self.editor.is_some() {
+            return;
+        }
+        if pressed(Modifiers::COMMAND, Key::S) && self.dirty() && !self.busy {
+            self.save();
+        }
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+        for (page, key) in keys.into_iter().enumerate() {
+            if pressed(Modifiers::COMMAND, key) {
+                self.open_page(page);
+            }
+        }
+        if pressed(Modifiers::NONE, Key::F5) {
+            self.refresh(true);
+            if !self.reading {
+                self.fetch(self.page == USAGE);
+            }
+            self.check_health();
+        }
+    }
+
+    fn open_page(&mut self, page: usize) {
+        self.page = page;
+        // An old input hint does not apply to another page.
+        if !self.ok && !self.busy {
+            self.info("Ready");
+        }
+        if page == USAGE && !self.reading {
+            self.fetch(false);
+        }
+        self.refresh(false);
     }
 }
 
@@ -2904,6 +3173,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
         self.events();
+        self.shortcuts(ctx);
         self.now.apply_updates(ctx, &self.original.0);
         ctx.request_repaint_after(Duration::from_millis(if self.busy || self.reading {
             150
@@ -2922,8 +3192,8 @@ impl eframe::App for App {
         TopBottomPanel::bottom("status")
             .frame(
                 Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(20, 8)),
+                    .fill(NAV)
+                    .inner_margin(Margin::symmetric(20, 7)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -2953,7 +3223,7 @@ impl eframe::App for App {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgb(22, 25, 30))
+                    .fill(NAV)
                     .inner_margin(16),
             )
             .show(ctx, |ui| {
@@ -2970,7 +3240,7 @@ impl eframe::App for App {
                     ui.painter().circle_filled(p(10., 17.), 3.8, INK);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
-                        ui.label(RichText::new("Model Router").size(17.).strong());
+                        ui.label(bold(ui, "Model Router", 16.5));
                         small(ui, "T3 CODE");
                     });
                 });
@@ -2982,7 +3252,7 @@ impl eframe::App for App {
                     }
                     let active = self.page == i;
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
                     response.widget_info(|| {
                         WidgetInfo::selected(WidgetType::SelectableLabel, true, active, page.title)
                     });
@@ -2993,11 +3263,15 @@ impl eframe::App for App {
                             rect,
                             7,
                             if active {
-                                Color32::from_rgb(26, 55, 54)
+                                MINT_SOFT
                             } else {
-                                LINE
+                                PANEL
                             },
                         );
+                        if active {
+                            let bar = Rect::from_center_size(rect.left_center() + vec2(1.5, 0.), vec2(3., 18.));
+                            paint.rect_filled(bar, 2, MINT);
+                        }
                     }
                     let p = rect.left_center();
                     paint.text(
@@ -3011,8 +3285,8 @@ impl eframe::App for App {
                         p + vec2(48., 0.),
                         Align2::LEFT_CENTER,
                         page.title,
-                        FontId::proportional(15.),
-                        col,
+                        if active { FontId::new(14.5, heavy(ui)) } else { FontId::proportional(14.5) },
+                        if active { TEXT } else { DIM },
                     );
                     let fresh = if i == ACCOUNTS { self.unknown_accounts() } else { 0 };
                     if fresh > 0 {
@@ -3025,11 +3299,7 @@ impl eframe::App for App {
                         .on_hover_text(if fresh > 0 { "T3 has accounts that are not in the router yet" } else { page.about })
                         .clicked()
                     {
-                        self.page = i;
-                        // An old input hint does not apply to another page.
-                        if !self.ok && !self.busy { self.info("Ready"); }
-                        if i==USAGE && !self.reading { self.fetch(false); }
-                        self.refresh(false);
+                        self.open_page(i);
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -3037,35 +3307,58 @@ impl eframe::App for App {
                         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                     }
                     ui.separator();
-                    small(
-                        ui,
-                        format!(
-                            "{} active accounts",
-                            rows(&self.original.0["AccountOrder"]).len()
-                        ),
-                    );
+                    let problems = self.health.iter().filter(|c| c.state == State::Problem).count();
+                    let (text, color) = match problems {
+                        _ if self.checking || self.health.is_empty() => ("Checking the installation…".to_owned(), DIM),
+                        0 => ("●  Installation is fine".to_owned(), MINT),
+                        1 => ("!  1 thing needs repair".to_owned(), GOLD),
+                        n => (format!("!  {n} things need repair"), GOLD),
+                    };
+                    if ui
+                        .add(Label::new(RichText::new(text).color(color).size(12.)).sense(Sense::click()))
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Show the installation check.")
+                        .clicked()
+                    {
+                        self.show_health = true;
+                    }
+                    small(ui, match self.routed() {
+                        1 => "1 account in routing".to_owned(),
+                        n => format!("{n} accounts in routing"),
+                    });
+                    ui.add_space(2.);
                     let on = self.original.0["AutoRoute"] == true;
-                    ui.colored_label(
-                        if on { MINT } else { DIM },
-                        if on { "●  Auto-route on" } else { "○  Auto-route off" },
-                    )
-                    .on_hover_text("Change this in General.");
+                    ui.horizontal(|ui| {
+                        ui.label(bold(ui, "Auto-route", 13.5));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // A run in progress keeps the settings it started with.
+                            let clicked = ui
+                                .add_enabled_ui(!self.busy, |ui| toggle(ui, on, "Auto-route"))
+                                .inner;
+                            if clicked {
+                                self.save_one("AutoRoute", json!(!on),
+                                    if on { "Automatic routing is off" } else { "Automatic routing is on" });
+                            }
+                        });
+                    })
+                    .response
+                    .on_hover_text("Route each new prompt automatically. Saved at once.");
                 });
             });
-        CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(28,22))).show(ctx,|ui|{
+        CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(28,20))).show(ctx,|ui|{
         let dirty=self.dirty();
         ui.horizontal(|ui|{
             ui.vertical(|ui|{
                 ui.spacing_mut().item_spacing.y=4.;
-                ui.label(RichText::new(PAGES[self.page].title).strong().size(27.));
+                ui.label(bold(ui,PAGES[self.page].title,25.));
                 small(ui,PAGES[self.page].about);
             });
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                 if self.page<USAGE||dirty{
-                    if ui.add_enabled(dirty&&!self.busy,highlight("Save changes")).on_hover_text("Save the edited account, model and mission settings.").clicked(){
+                    if dirty&&ui.add_enabled(!self.busy,highlight("Save changes")).on_hover_text("Save the edited settings (Ctrl+S).").clicked(){
                         self.save();
                     }
-                    if ui.button(if dirty{"Discard edits"}else{"Reload"}).clicked(){(self.b,self.r)=self.original.clone();self.info(if dirty {"Edits discarded"} else {"Settings reloaded"});self.refresh(true);}
+                    if ui.button(if dirty{"Discard edits"}else{"Reload"}).on_hover_text(if dirty{"Return to the saved settings."}else{"Read the settings and accounts again (F5)."}).clicked(){(self.b,self.r)=self.original.clone();self.info(if dirty {"Edits discarded"} else {"Settings reloaded"});self.refresh(true);}
                     if dirty { pill(ui,"Unsaved changes",GOLD); }
                 }
             });
@@ -3117,10 +3410,24 @@ impl eframe::App for App {
         }
     }
 }
-/// Taller screenshots for reviewing whole pages with T3_ROUTER_CAPTURE_DIR.
-fn capture_height() -> Option<f32> {
+/// How an unfinished request stands when its step count alone would mislead:
+/// one that is on its first step has no finished steps, but it did run.
+fn past_status(status: &str) -> Option<(&'static str, Color32)> {
+    Some(match status {
+        "Failed" => ("Failed", RED),
+        "Blocked" => ("Blocked", RED),
+        "Canceled" => ("Canceled", DIM),
+        "WaitingForConfirmation" | "WaitingForUserInput" => ("Waiting for you", GOLD),
+        "Paused" => ("Paused", GOLD),
+        "Executing" | "Delegating" | "Verifying" | "Reviewing" | "SwitchingAccounts" | "Retrying" => ("Running", MINT),
+        _ => return None,
+    })
+}
+
+/// Other window sizes for screenshots with T3_ROUTER_CAPTURE_DIR.
+fn capture_size(side: &str) -> Option<f32> {
     std::env::var_os("T3_ROUTER_CAPTURE_DIR")?;
-    std::env::var("T3_ROUTER_CAPTURE_HEIGHT").ok()?.parse().ok()
+    std::env::var(format!("T3_ROUTER_CAPTURE_{side}")).ok()?.parse().ok()
 }
 fn launch() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -3136,7 +3443,7 @@ fn launch() -> Result<()> {
     let db = Store::new(&store::root(root.as_deref())?, &key)?;
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1200., capture_height().unwrap_or(860.)])
+            .with_inner_size([capture_size("WIDTH").unwrap_or(1200.), capture_size("HEIGHT").unwrap_or(860.)])
             .with_min_inner_size([990., 590.])
             .with_icon(IconData {
                 rgba: router::tray::icon(64),
@@ -3164,5 +3471,33 @@ fn main() {
                 0x10,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_on_its_first_step_is_not_listed_as_not_run() {
+        assert_eq!(past_status("Executing").unwrap().0, "Running");
+        assert_eq!(past_status("WaitingForConfirmation").unwrap().0, "Waiting for you");
+        for quiet in ["", "Queued", "Completed", "Unknown"] {
+            assert!(past_status(quiet).is_none());
+        }
+    }
+
+    #[test]
+    fn a_reset_is_counted_down_in_its_two_largest_units() {
+        let now = "2026-12-23T12:00:00Z".parse().unwrap();
+        for (at, text) in [
+            ("2026-12-23T11:00:00Z", "now"),
+            ("2026-12-23T12:12:30Z", "in 12m"),
+            ("2026-12-23T15:05:00Z", "in 3h 05m"),
+            ("2026-12-26T16:30:00Z", "in 3d 4h"),
+        ] {
+            assert_eq!(until(at, now).as_deref(), Some(text));
+        }
+        assert_eq!(until("soon", now), None);
     }
 }

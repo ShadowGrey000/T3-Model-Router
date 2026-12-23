@@ -88,6 +88,25 @@ fn excluded_accounts_are_skipped_in_routing_while_staying_configured() {
 }
 
 #[test]
+fn an_excluded_first_account_does_not_decide_the_provider() {
+    let (mut bindings, routes) = sample_config();
+    bindings["AllowProviderChange"] = json!(false);
+    bindings["Accounts"][0]["Driver"] = json!("claudeAgent");
+    bindings["Accounts"][0]["Models"] = json!({ "claude-opus-5-6": ["low", "medium", "high"] });
+    bindings["ExcludedAccounts"] = json!(["acct_a"]);
+    let mut mission = V::Null;
+    for (name, args) in [
+        ("router_plan", json!({ "mission": "Fix the button", "workspace": "Z:\\Projects\\Demo" })),
+        ("router_next_dispatch", json!({ "workspace": "Z:\\Projects\\Demo" })),
+    ] {
+        let reply = engine::call(name, &args, &mut bindings, &routes, &mut mission).unwrap();
+        if name == "router_next_dispatch" {
+            assert_eq!(reply["account"], "acct_b");
+        }
+    }
+}
+
+#[test]
 fn unlimited_rotation_loop_returns_wait_and_retry_when_all_accounts_limited() {
     let (mut bindings, routes) = sample_config();
     let mut mission = V::Null;

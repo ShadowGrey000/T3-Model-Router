@@ -42,13 +42,13 @@ Planning turns, continuation steps and fallback attempts use native commands dir
 
 The desktop dashboard builds All activity, By project, By chat, Latest activity and Focus mode from a shared snapshot. Project and chat groups use scoped identities, with the full workspace path as the project fallback. The live feed includes local-only requests when the router lacks trusted chat metadata. Cards, pins, expanded maps and selected details use the request ID.
 
-The background monitor loads snapshots from disk and polls T3 metadata for up to four known projects per batch. Observations must match the request's scope and the recorded attempt run ID. A matching T3 receipt can update an individual attempt. The router's result handling determines the request's terminal state. An aging observation can appear as Stale without changing the saved outcome. Dashboard startup completes interrupted terminal archive moves using the current history setting. Chat opening verifies the CLI's canonical thread link and falls back to the workspace and thread ID when the link is unavailable.
+The background monitor loads snapshots from disk and polls T3 metadata for up to four known projects per batch. Observations must match the request's scope and the recorded attempt run ID. A matching T3 receipt can update an individual attempt. The router's result handling determines the request's terminal state. An aging observation can appear as Stale without changing the saved outcome. Dashboard startup completes interrupted terminal archive moves using the current history setting, and removes closed submission journals and lock files of finished requests after 30 days. Chat opening verifies the CLI's canonical thread link and falls back to the workspace and thread ID when the link is unavailable.
 
 Each v2 request keeps an execution map, stable task and attempt IDs, dependencies, fallback decisions, and an event stream. Event writes deduplicate by event ID and reject older sequence numbers or timestamps for the same target. Terminal records are sealed. Shared mutations acquire the appropriate scope and root locks before the request lock. Individual T3 observations use the request lock. Atomic replacement keeps readers from seeing partially written JSON.
 
 Activity saved before v2 is read without being rewritten. A plan joins its activity entry only when the workspace, exact prompt, time window and any known chat agree and exactly one pair fits. Step receipts join the single request that covers their workspace, step and time. Other receipts appear only on the History page.
 
-Dashboard polling requests thread metadata only, so cards show the last activity time but not the latest assistant message. Set `T3_ROUTER_CAPTURE_REAL_TIME` with `T3_ROUTER_CAPTURE_DIR` to start page screenshots on Real time.
+Dashboard polling requests thread metadata only, so cards show the last activity time but not the latest assistant message. Set `T3_ROUTER_CAPTURE_DIR` to save a picture of every page and close. `T3_ROUTER_CAPTURE_REAL_TIME` starts on Real time, `T3_ROUTER_CAPTURE_CUSTOM` on the Custom table, and `T3_ROUTER_CAPTURE_WIDTH` and `T3_ROUTER_CAPTURE_HEIGHT` set the window size.
 
 ## Manual MCP routing
 
@@ -75,7 +75,7 @@ sequenceDiagram
         Chat->>Task: delegate_task
         Task-->>Chat: Result
         Chat->>Mcp: router_record_result
-        Mcp-->>Chat: continue, retry_with_fallback, ask_user or stop
+        Mcp-->>Chat: continue, retry_with_fallback, wait_and_retry, ask_user or stop
     end
 ```
 
@@ -90,6 +90,8 @@ For each task the engine ranks the accounts, then checks them in that order:
 3. **Limit.** Accounts with a confirmed limit are skipped. So are accounts that T3 reports as out of quota, when **Quota rerouting** is on.
 4. **Model.** Built-in presets adapt to the models and effort levels on each account. An explicit assignment still has to be supported.
 5. **Budget.** If the estimate is over the first account's soft token budget and another candidate has room, that one goes first. If none has room, the task runs with a warning.
+
+When every candidate is at its limit and **Wait for a reset** is on, dispatch returns `wait_and_retry` with a number of seconds instead of a target. Nothing is reserved. The desktop app, the extension and an MCP chat each wait that long and ask again. The extension checks that the conversation did not change during the wait before it sends.
 
 With **Account switching** off there is no second candidate: if the first account cannot take the task, the task stops.
 
@@ -140,6 +142,7 @@ rust/src/
   providers.rs         accounts, models and limits from T3
   availability.rs      which accounts are at their limit, and until when
   setup.rs             connects the router to T3 Code
+  doctor.rs            checks the installation for the app and the CLI
   cli.rs               commands
   tools.json           MCP tool definitions
   instructions.txt     instructions sent to MCP clients

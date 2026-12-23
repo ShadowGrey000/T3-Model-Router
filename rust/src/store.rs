@@ -542,6 +542,27 @@ impl Store {
         crate::availability::refresh(&self.root, &b)
     }
 
+    /// Let a waiting request try accounts again whose limit has no known reset time.
+    pub(crate) fn probe_limits(&self) -> Result<()> {
+        const AFTER_MS: i64 = 10 * 60 * 1000;
+        let shared = {
+            let _root = self.global_lock()?;
+            let (b, _) = self.config()?;
+            crate::availability::probe(&self.root, &b, AFTER_MS)?
+        };
+        if shared.is_some() {
+            return Ok(());
+        }
+        // Older settings keep limits only in the request itself.
+        let Some(id) = self.execution_request(self.request_id()?)? else { return Ok(()) };
+        if self.checked_request(&id)?.is_some_and(|record| {
+            !record.sealed && (chrono::Utc::now() - record.updated_at).num_milliseconds() >= AFTER_MS
+        }) {
+            self.locked("router_policy", json!({"clearLimited":true}), None)?;
+        }
+        Ok(())
+    }
+
     /// Read T3's limits now, and drop limits that have reset from the saved request.
     pub fn sync_limits(&self) -> Result<()> {
         self.refresh_limits()?;
@@ -838,7 +859,11 @@ impl Store {
                     && r.history_eligible && r.mission.is_object()
                     && workspaces.insert(r.scope.workspace.to_lowercase())
             })
-        ).filter(|r| r.history_eligible && r.mission.is_object()).map(|r| summary(&r.mission)));
+        ).filter(|r| r.history_eligible && r.mission.is_object()).map(|r| {
+            let mut entry = summary(&r.mission);
+            entry["status"] = json!(r.status);
+            entry
+        }));
         let time = |v: &V| chrono::DateTime::parse_from_rfc3339(s(&v["at"])).ok();
         list.sort_by_key(|v| std::cmp::Reverse(time(v)));
         list

@@ -2,6 +2,7 @@ pub mod activity;
 pub mod availability;
 pub mod claude;
 pub mod cli;
+pub mod doctor;
 pub mod engine;
 pub mod live;
 pub mod mission_profiles;
