@@ -123,12 +123,15 @@ test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, asyn
     archive(path.join(resources, 'server.asar'), Object.fromEntries(Object.entries(client).filter(([, text]) => text !== null).map(([name, text]) => ['apps/server/dist/client/' + name, text])), /\.zst$/);
   };
   const config = () => JSON.parse(fs.readFileSync(path.join(bundle, 'bridge.json'), 'utf8'));
-  const until = async (what, ready) => { for (let i = 0; i < 150; i++) { try { if (ready()) return; } catch {} await delay(100); } assert.fail(what); };
+  const until = async (what, ready) => { for (let i = 0; i < 150; i++) { try { if (await ready()) return; } catch {} await delay(100); } assert.fail(what); };
   const ask = async body => {
     const { port, token } = config();
     const response = await fetch(`http://127.0.0.1:${port}/panel`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
     return [response.status, await response.json()];
   };
+
+  // The bridge uses a new page only after the process that built it has ended.
+  const rebuilt = version => until(`the rebuild for ${version}`, async () => config().version === version && (await ask({ action: 'status' }))[0] !== 503);
 
   release('1.0.0');
   const made = spawnSync(process.execPath, [path.join(__dirname, '../prepare.cjs'), resources, bundle, box, path.join(box, 'none.exe')], { encoding: 'utf8' });
@@ -142,18 +145,17 @@ test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, asyn
 
   release('1.0.1', { 'fonts/a.txt': null, 'fonts/large.zst': 'large font' });
   assert.equal((await ask({ action: 'status' }))[0], 503, 'an old page is not used with a new T3 Code');
-  await until('the rebuild', () => config().version === '1.0.1');
+  await rebuilt('1.0.1');
   assert.deepEqual([config().port, config().token, config().missing], [first.port, first.token, []]);
   const names = fs.readdirSync(path.join(page, 'assets'));
   assert.ok(names.every(name => name.endsWith('-1.0.1.js')) && names.length === 4, names.join());
   assert.ok(!fs.existsSync(path.join(page, 'fonts/a.txt')), 'files of the old page are gone');
   assert.equal(fs.readFileSync(path.join(page, 'fonts/large.zst'), 'utf8'), 'large font', 'files beside the archive are included');
   assert.match(fs.readFileSync(path.join(page, 'index.html'), 'utf8'), /ChatView-1\.0\.1\.js\?router=/);
-  assert.notEqual((await ask({ action: 'status' }))[0], 503);
 
   // Routing has no place any more: the current page of T3 still opens, and says so.
   release('1.0.2', { 'assets/ChatView-1.0.2.js': script('ChatView').replace('multipleModelSelections', 'other') });
-  await until('the second rebuild', () => config().version === '1.0.2');
+  await rebuilt('1.0.2');
   assert.deepEqual(config().missing.map(({ id }) => id), ['routing']);
   assert.match(fs.readFileSync(path.join(page, 'router-gateway.mjs'), 'utf8'), /"missing":\[\{"id":"routing"/);
 
@@ -166,10 +168,9 @@ test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, asyn
 
   // No page at all: T3 Code starts with its own interface when the folder has none.
   release('1.0.3', { 'index.html': null });
-  await until('giving up', () => config().problem);
-  assert.ok(!fs.existsSync(path.join(page, 'index.html')));
+  await until('giving up', () => config().problem && !fs.existsSync(path.join(page, 'index.html')));
   release('1.0.4');
-  await until('recovery', () => config().version === '1.0.4');
+  await rebuilt('1.0.4');
   assert.deepEqual([config().problem, config().plain, config().missing], [undefined, false, []]);
   assert.ok(fs.existsSync(path.join(page, 'index.html')));
 });
