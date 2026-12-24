@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.1
+
+**Fixed**
+
+- The extension did not follow the update to T3 Code Nightly `0.1.18-nightly.20261223.6701`, and T3 Code opened with its own interface. T3 now keeps large files, such as fonts and document viewers, beside its archive. The router reads them there.
+
+If this happened to you, install 1.8.1. The installer selects the extension in T3 Code again.
+
 ## 1.8.0
 
 **New**

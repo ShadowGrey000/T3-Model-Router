@@ -81,20 +81,28 @@ test('the watcher waits for a finished update, retries, and gives up on one buil
   assert.deepEqual([rebuilt, built], [4, 'four']);
 });
 
-function archive(files) {
+/** Writes an archive. Files whose name matches `beside` go in the folder next to it, as T3 does with large ones. */
+function archive(target, files, beside = /$^/) {
   const data = [];
   let offset = 0;
   const root = { files: {} };
   for (const [name, text] of Object.entries(files)) {
     const parts = name.split('/'), last = parts.pop(), body = Buffer.from(text);
-    parts.reduce((entry, part) => entry.files[part] ??= { files: {} }, root).files[last] = { size: body.length, offset: String(offset) };
+    const folder = parts.reduce((entry, part) => entry.files[part] ??= { files: {} }, root);
+    if (beside.test(name)) {
+      folder.files[last] = { size: body.length, unpacked: true };
+      fs.mkdirSync(path.join(target + '.unpacked', ...parts), { recursive: true });
+      fs.writeFileSync(path.join(target + '.unpacked', name), body);
+      continue;
+    }
+    folder.files[last] = { size: body.length, offset: String(offset) };
     data.push(body);
     offset += body.length;
   }
   const json = Buffer.from(JSON.stringify(root));
   const header = Buffer.alloc(16);
   header.writeUInt32LE(4, 0); header.writeUInt32LE(json.length + 8, 4); header.writeUInt32LE(json.length + 4, 8); header.writeUInt32LE(json.length, 12);
-  return Buffer.concat([header, json, ...data]);
+  fs.writeFileSync(target, Buffer.concat([header, json, ...data]));
 }
 
 test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, async t => {
@@ -111,8 +119,8 @@ test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, asyn
     const files = Object.fromEntries(Object.keys(places).map(name => [`assets/${name}-${version}.js`, script(name)]));
     const client = { 'index.html': `<html><head></head>${version}</html>`, 'fonts/a.txt': 'font', ...files, ...changes };
     fs.mkdirSync(resources, { recursive: true });
-    fs.writeFileSync(path.join(resources, 'app.asar'), archive({ 'package.json': JSON.stringify({ version }) }));
-    fs.writeFileSync(path.join(resources, 'server.asar'), archive(Object.fromEntries(Object.entries(client).filter(([, text]) => text !== null).map(([name, text]) => ['apps/server/dist/client/' + name, text]))));
+    archive(path.join(resources, 'app.asar'), { 'package.json': JSON.stringify({ version }) });
+    archive(path.join(resources, 'server.asar'), Object.fromEntries(Object.entries(client).filter(([, text]) => text !== null).map(([name, text]) => ['apps/server/dist/client/' + name, text])), /\.zst$/);
   };
   const config = () => JSON.parse(fs.readFileSync(path.join(bundle, 'bridge.json'), 'utf8'));
   const until = async (what, ready) => { for (let i = 0; i < 150; i++) { try { if (ready()) return; } catch {} await delay(100); } assert.fail(what); };
@@ -132,13 +140,14 @@ test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, asyn
   service = spawn(process.execPath, [path.join(bundle, 'bridge.cjs')], { stdio: 'ignore', windowsHide: true });
   await until('the bridge starts', () => fs.existsSync(path.join(bundle, 'bridge.pid')));
 
-  release('1.0.1', { 'fonts/a.txt': null });
+  release('1.0.1', { 'fonts/a.txt': null, 'fonts/large.zst': 'large font' });
   assert.equal((await ask({ action: 'status' }))[0], 503, 'an old page is not used with a new T3 Code');
   await until('the rebuild', () => config().version === '1.0.1');
   assert.deepEqual([config().port, config().token, config().missing], [first.port, first.token, []]);
   const names = fs.readdirSync(path.join(page, 'assets'));
   assert.ok(names.every(name => name.endsWith('-1.0.1.js')) && names.length === 4, names.join());
   assert.ok(!fs.existsSync(path.join(page, 'fonts/a.txt')), 'files of the old page are gone');
+  assert.equal(fs.readFileSync(path.join(page, 'fonts/large.zst'), 'utf8'), 'large font', 'files beside the archive are included');
   assert.match(fs.readFileSync(path.join(page, 'index.html'), 'utf8'), /ChatView-1\.0\.1\.js\?router=/);
   assert.notEqual((await ask({ action: 'status' }))[0], 503);
 

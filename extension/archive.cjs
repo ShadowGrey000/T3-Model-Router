@@ -10,13 +10,22 @@ function openArchive(filename) {
   fs.readSync(fd, header);
   const tree = JSON.parse(header);
   const offset = 8 + prefix.readUInt32LE(4);
+  // Large files can be kept beside the archive, in a folder with the same layout.
+  const beside = new Map();
+  (function collect(entry, folder) {
+    for (const [name, child] of Object.entries(entry.files)) {
+      if (child.files) collect(child, path.join(folder, name));
+      else if (child.unpacked) beside.set(child, path.join(folder, name));
+    }
+  })(tree, filename + '.unpacked');
   return {
     lookup(name) {
       return name.split('/').reduce((entry, part) => entry.files[part], tree);
     },
     read(entry) {
-      const contents = Buffer.alloc(entry.size);
-      if (entry.unpacked || fs.readSync(fd, contents, 0, contents.length, offset + Number(entry.offset)) !== contents.length) {
+      const contents = beside.has(entry) ? fs.readFileSync(beside.get(entry)) : Buffer.alloc(entry.size);
+      if (contents.length !== entry.size ||
+          (!beside.has(entry) && fs.readSync(fd, contents, 0, contents.length, offset + Number(entry.offset)) !== contents.length)) {
         throw new Error('Missing packed frontend asset');
       }
       if (entry.integrity && createHash('sha256').update(contents).digest('hex') !== entry.integrity.hash) {
