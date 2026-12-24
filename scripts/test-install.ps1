@@ -38,6 +38,7 @@ try {
     Assert ($settings.mcpServers.'t3-model-router'.transport.command -eq "$app\RouterMcp.exe") 'MCP entry'
     Assert ("$((Read-Json "$app\bindings.local.json").AccountOrder)" -eq 'spare work') 'accounts from T3'
     Assert (Test-Path "$box\Roaming\Microsoft\Windows\Start Menu\Programs\T3 Model Router.lnk") 'Start menu entry'
+    Assert (!(Test-Path "$userdata\themes")) 'no theme unless asked for'
     if ($T3App) {
         $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
         Assert (Test-Path "$folder\router-composer.js") 'patched frontend'
@@ -62,8 +63,9 @@ try {
 
     # An update keeps the settings.
     & "$app\RouterCli.exe" --root $app mode --auto-route true --json | Out-Null
-    Invoke-Installed $options
+    Invoke-Installed ($options + '-Theme')
     Assert ((Read-Json "$app\bindings.local.json").AutoRoute -eq $true) 'settings survive an update'
+    Assert ((Read-Json "$userdata\themes\system24.json").name -eq 'system24') 'theme installed'
     if ($T3App) {
         Assert (@(Get-ChildItem "$app\Control Center" -Directory).Count -eq 1) 'old extension removed'
         $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory

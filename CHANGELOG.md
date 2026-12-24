@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.0
+
+**New**
+
+- The installer asks if you also want the [system24 theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme) for T3 Code: square labeled frames, dark greys and an accent color you choose. It is off unless you say yes. Add `-Theme` to install it without the question.
+
 ## 1.8.1
 
 **Fixed**

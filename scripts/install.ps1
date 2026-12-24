@@ -15,8 +15,10 @@
   Use a downloaded T3-Model-Router-Windows-x64.zip instead of downloading one.
 .PARAMETER SkipExtension
   Install without the T3 Code extension.
+.PARAMETER Theme
+  Also install the system24 theme for T3 Code, without asking.
 .PARAMETER Yes
-  Answer yes to every question. Stops if T3 Code or the router is still open.
+  Answer yes to every question, but add the theme only with -Theme. Stops if T3 Code or the router is still open.
 .PARAMETER Uninstall
   Remove the router, its MCP entry and the extension. Settings and history stay unless you agree to delete them.
 #>
@@ -26,6 +28,7 @@ param(
     [string]$Version = 'latest',
     [string]$Package,
     [switch]$SkipExtension,
+    [switch]$Theme,
     [switch]$Yes,
     [switch]$Uninstall
 )
@@ -35,6 +38,7 @@ param(
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     $releases = 'https://github.com/ShadowGrey000/T3-Model-Router/releases'
+    $themeSetup = 'https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/main/install.ps1'
     $zipName = 'T3-Model-Router-Windows-x64.zip'
     $programs = 'Router.exe', 'RouterCli.exe', 'RouterMcp.exe', 'Preview.exe'
     $folders = 'schemas', 'extension', 'docs'
@@ -230,7 +234,20 @@ param(
             }
         }
 
-        # 5. Check the result.
+        # 5. Theme. It has its own repository and installer, which asks for the accent color.
+        #    Someone who already has it is not asked again.
+        $hasTheme = Test-Path -LiteralPath (Join-Path $t3Home 'userdata\themes\system24.json')
+        if ($t3 -and ($Theme -or (!$Yes -and !$hasTheme -and
+            (Confirm-Choice 'Also install the system24 theme? It gives all of T3 Code a terminal look, with an accent color you choose.' $false)))) {
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                & ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing $themeSetup))) -Yes:$Yes
+            } catch {
+                Write-Note "Theme not installed. $($_.Exception.Message)"
+            }
+        }
+
+        # 6. Check the result.
         $mode = Invoke-Router 'mode'
         $reply = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | & (Join-Path $Directory 'RouterMcp.exe') --root $Directory | ConvertFrom-Json
         if ($LASTEXITCODE -or !$reply.result.tools) { throw 'The MCP server did not answer' }

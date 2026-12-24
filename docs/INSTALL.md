@@ -21,6 +21,7 @@ T3 Code must be closed because it rewrites its settings while it is open. If it 
 | Programs, settings and history | `%LOCALAPPDATA%\T3 Model Router` |
 | Start menu entry | `T3 Model Router` |
 | MCP server `t3-model-router` | `~\.t3\userdata\settings.json`. Other entries are not touched |
+| [system24 theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme), if you agree | `~\.t3\userdata\themes\system24.json`, and the default theme in `~\.t3\userdata\settings.json` |
 | Extension, if you agree | `%LOCALAPPDATA%\T3 Model Router\Control Center`, a sign-in shortcut for its bridge, and the custom frontend in `~\.t3\userdata\desktop-settings.json` |
 
 ### Options
@@ -29,11 +30,12 @@ Pass options to the `.cmd` file or to `install.ps1`.
 
 | Option | Effect |
 | --- | --- |
-| `-SkipExtension` | Install the app and MCP server only |
+| `-SkipExtension` | Install without the extension |
+| `-Theme` | Also install the system24 theme, without asking |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.8.1` | Install a specific release |
+| `-Version v1.9.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
-| `-Yes` | Answer yes to every question. Stops if T3 Code is open |
+| `-Yes` | Answer yes to every question. Adds the theme only together with `-Theme`. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
 
 ## After installing
@@ -60,7 +62,7 @@ Run the same command again, or `Install-T3-Model-Router.cmd` in the install fold
 & "$env:LOCALAPPDATA\T3 Model Router\Install-T3-Model-Router.cmd" -Uninstall
 ```
 
-This removes the programs, the MCP entry, the extension and the shortcuts, and returns T3 Code to its own interface. It asks before deleting your settings and history.
+This removes the programs, the MCP entry, the extension and the shortcuts, and returns T3 Code to its own interface. It asks before deleting your settings and history. The system24 theme stays. [Its page](https://github.com/ShadowGrey000/T3-Code-system24-Theme#remove) says how to remove it.
 
 ## Manual setup
 

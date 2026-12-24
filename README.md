@@ -30,7 +30,8 @@ The installer:
 3. Adds the accounts you have enabled in T3 Code.
 4. Registers the MCP server in T3 Code, so chats can use the router.
 5. Asks before it installs the T3 Code extension.
-6. Checks that the router and the MCP server answer.
+6. Asks if you also want the [system24 theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme) for T3 Code, with an accent color you choose. The router works the same without it.
+7. Checks that the router and the MCP server answer.
 
 Then open T3 Code, turn on **Router** beside the paperclip and send a normal message in a new or existing chat. Automatic routing starts off. Plans wait for confirmation until you enable **Run without asking**. With Router off, start a message with `/route` to route it once.
 
@@ -44,7 +45,7 @@ Run the same command to update. Your settings and history are kept. To remove ev
 
 ## T3 Code version
 
-Router 1.8.1 is tested with **T3 Code Nightly [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.9.0 is tested with **T3 Code Nightly [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |
