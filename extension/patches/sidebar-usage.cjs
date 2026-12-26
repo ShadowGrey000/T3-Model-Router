@@ -1,127 +1,198 @@
-// Restored from the previous custom frontend. Nightly bindings are supplied by the installer.
-function AllCodexUsage(props, { getProviders, useShowUsed, Section, NativeUsage, runtime }) {
+// The limits of all accounts in Thread Details: the figures of T3's own Usage page in the look
+// of a terminal, after the system24 theme. router.css has the style. The installer copies this one function into T3's code, so everything it needs is inside it.
+function AllCodexUsage(props, { getProviders, useShowUsed, Section, NativeUsage, Icon, runtime, now = Date.now() }) {
  const providers = getProviders(props.environmentId, props.cwd);
  const showUsed = useShowUsed();
  const { jsx, jsxs, Fragment } = runtime;
- const codexProviders = providers.filter(provider => provider.driver === "codex" && provider.enabled !== false);
- const antigravityProviders = providers.filter(provider => provider.driver === "antigravity" && provider.enabled !== false);
- // Gateways such as OpenRouter share the Claude driver but report no limits.
- const claudeProviders = providers.filter(provider => provider.driver === "claudeAgent" && provider.enabled !== false
-  && !provider.usageLimits?.unavailable && provider.usageLimits?.windows?.length);
+ const drivers = [
+  { driver: "codex", name: "Codex", color: "currentColor" },
+  // Gateways such as OpenRouter share the Claude driver but report no limits.
+  { driver: "claudeAgent", name: "Claude", color: "#d97757", reportedOnly: true },
+  { driver: "antigravity", name: "Antigravity", color: "#8c7bd1" }
+ ];
+ // T3 weighs plans by size, but only when it knows the plan of every account in a group.
+ const planSizes = {
+  codex: { "ChatGPT Plus Subscription": 1, "ChatGPT Pro 100 Subscription": 5, "ChatGPT Pro 200 Subscription": 20 }
+ };
  const isActive = provider => provider.instanceId === props.providerInstanceId;
- const availableWindows = provider => {
-  const limits = provider.usageLimits;
-  return limits?.unavailable ? [] : limits?.windows ?? [];
+ const nameOf = provider => provider.displayName?.trim() || provider.instanceId;
+ const windowsOf = provider => provider.usageLimits?.unavailable ? [] : provider.usageLimits?.windows ?? [];
+ const percent = value => Math.max(0, Math.min(100, value));
+ const shown = used => Math.round(showUsed ? used : 100 - used);
+ const timeOf = window => {
+  const time = Date.parse(window.resetsAt ?? "");
+  return Number.isFinite(time) ? time : null;
+ };
+ const duration = ms => {
+  const minutes = Math.max(1, Math.floor(ms / 60000)), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+  return days ? `${days}d ${hours % 24}h` : hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+ };
+ // The part of the window that is over, from 0 to 1.
+ const elapsedOf = window => {
+  const resets = timeOf(window), length = window.windowDurationMins * 60000;
+  return resets === null || !(length > 0) ? null : Math.max(0, Math.min(1, 1 - (resets - now) / length));
  };
  const identityOf = provider => {
   const email = provider.auth?.email?.trim().toLowerCase();
-  return email ? JSON.stringify([email, provider.auth?.workspaceId || null]) : null;
+  return provider.driver === "codex" && email ? JSON.stringify([email, provider.auth?.workspaceId || null]) : provider.instanceId;
  };
-
- const renderBar = (label, window, key) => {
-  const used = Number.isFinite(window?.usedPercent) ? Math.max(0, Math.min(100, window.usedPercent)) : null;
-  const left = used === null ? null : 100 - used;
-  const value = showUsed ? used : left;
-  const date = new Date(window?.resetsAt ?? NaN);
-  const reset = Number.isFinite(date.getTime())
-   ? date.toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })
-   : null;
-  const color = left <= 10 ? "#ef6666" : left <= 25 ? "#e9ad49" : "#48b99b";
-  return jsxs("div", {
-   className: "mt-1",
-   title: reset ? "Resets " + date.toLocaleString() : undefined,
-   children: [
-    jsxs("div", {
-     className: "flex flex-wrap items-baseline gap-x-1.5",
-     children: [
-      jsx("span", { children: label }),
-      jsx("span", { className: "ms-auto text-muted-foreground", children: reset ? "Reset " + reset : null }),
-      jsx("span", { className: "tabular-nums", children: value === null ? "Unavailable" : Math.round(value) + "%" })
-     ]
-    }),
-    jsx("div", {
-     className: "h-1 overflow-hidden rounded bg-muted",
-     "aria-hidden": true,
-     children: value === null ? null : jsx("div", { style: { height: "100%", width: value + "%", background: color } })
-    })
-   ]
-  }, key);
+ // A session has nothing left while the weekly limit is used up, whatever it reports.
+ const effective = (provider, window) => {
+  const used = percent(window.usedPercent);
+  const weekly = window.kind === "session" && windowsOf(provider).find(other => other.usedPercent >= 100
+   && (provider.driver === "codex" ? other.kind === "weekly" : provider.driver === "claudeAgent" && other.id === "seven_day"));
+  if (!weekly) return { provider, window, used, refill: used };
+  const ends = timeOf(weekly), own = timeOf(window);
+  const outlasts = own !== null && ends !== null && own > ends;
+  return {
+   provider, used: 100, refill: outlasts && used < 100 ? 100 - used : 100,
+   window: { ...window, resetsAt: (outlasts && used >= 100 ? window : weekly).resetsAt, windowDurationMins: undefined }
+  };
  };
+ const labelOf = window => {
+  const label = window.label?.trim() || window.kind?.replace(/^./, first => first.toUpperCase()) || "Limit";
+  const id = window.id?.toLowerCase() ?? "";
+  if (id.startsWith("gemini-") && !/\bGemini\b/i.test(label)) return "Gemini " + label.toLowerCase();
+  if (id.startsWith("3p-") && !/\b(?:Claude|GPT)\b/i.test(label)) return "Claude and GPT " + label.toLowerCase();
+  return label;
+ };
+ const svg = (paths, className) => jsx("svg", {
+  className, viewBox: "0 0 24 24", "aria-hidden": true, children: paths.map(d => jsx("path", { d }, d))
+ });
+ const paces = {
+  ahead: ["Ahead of pace: spending faster than the window elapses", ["M16 7h6v6", "m22 7-8.5 8.5-5-5L2 17"]],
+  on: ["On pace with the window", ["m12 14 4-4", "M3.34 19a10 10 0 1 1 17.32 0"]],
+  under: ["Under pace: headroom left for the rest of the window", ["M16 17h6v-6", "m22 17-8.5-8.5-5 5L2 7"]]
+ };
+ const lowness = left => left <= 10 ? "empty" : left <= 25 ? "low" : undefined;
+ const ticket = ["M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z", "M13 5v2", "M13 17v2", "M13 11v2"];
 
- const renderProvider = (provider, bars, shared = false) => {
-  const name = provider.displayName?.trim() || provider.instanceId;
+ // One account in one limit.
+ const renderBar = ({ provider, window, used, refill }, color, named) => {
+  const name = nameOf(provider), value = shown(used), left = 100 - used;
+  const resets = timeOf(window), elapsed = elapsedOf(window);
+  const credits = provider.usageLimits.resetCredits?.availableCount ?? 0;
+  const time = resets === null ? null : resets > now ? duration(resets - now) : "now";
+  // Stripes mark what the next reset gives back.
+  const restores = resets === null ? 0 : Math.min(used, refill);
+  const facts = [
+   `${name}: ${value}% ${showUsed ? "used" : "left"}`,
+   isActive(provider) ? "Active in this chat" : null,
+   resets === null ? null : "Resets " + new Date(resets).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }),
+   elapsed === null ? null : `Even pace: ${shown(elapsed * 100)}% ${showUsed ? "used" : "left"} by now`,
+   credits ? `${credits} reset ${credits === 1 ? "credit" : "credits"} banked` : null
+  ].filter(Boolean);
+  const width = percent(showUsed ? used : left);
+  const content = () => [
+   named ? jsxs("span", { className: "t3-router-limit-name", "data-active": isActive(provider), children: [
+    jsx("span", { children: name }),
+    jsx("b", { "data-low": lowness(left), children: value + "%" })
+   ] }, "name") : null,
+   time || credits ? jsxs("span", { className: "t3-router-limit-reset", children: [
+    time ? "↻ " + time + (credits ? " ·" : "") : null,
+    credits ? svg(ticket) : null,
+    credits || null
+   ] }, "reset") : null
+  ];
   return jsxs("div", {
-   className: "mt-2",
+   className: "t3-router-limit-bar", role: "img", title: facts.join("\n"), "aria-label": facts.join(", "),
+   style: { "--account-color": /^#[0-9a-f]{6}$/i.test(provider.accentColor?.trim() ?? "") ? provider.accentColor.trim() : color },
    children: [
-    jsxs("div", {
-     className: "flex items-baseline gap-x-1.5",
-     children: [
-      jsx("span", { className: "min-w-0 truncate", title: name, children: name }),
-      isActive(provider) ? jsx("span", { className: "text-muted-foreground", children: "Active" }) : null,
-      shared ? jsx("span", {
-       className: "text-muted-foreground",
-       title: "Another enabled Codex instance uses the same sign-in",
-       children: "Same sign-in"
-      }) : null
-     ]
-    }),
-    ...bars
+    restores > 0 ? jsx("s", { style: showUsed ? { left: used - restores + "%", width: restores + "%" } : { right: 0, width: restores + "%" } }) : null,
+    ...content(),
+    // The same text once more in dark, cut off where the filled part ends.
+    jsx("div", { className: "t3-router-limit-fill", style: { clipPath: `inset(0 ${100 - width}% 0 0)` }, children: content() }),
+    elapsed === null ? null : jsx("u", { style: { left: `clamp(3px, ${shown(elapsed * 100)}%, calc(100% - 3px))` } })
    ]
   }, provider.instanceId);
  };
 
- const renderSection = (key, title, rows) => rows.length ? jsx(Section, {
-  headingId: "all-" + key,
-  showHeading: false,
-  title,
-  children: jsx("div", {
-   className: "px-2.5 text-xs",
-   children: jsxs(Fragment, {
-    children: [
-     jsx("div", { className: "text-muted-foreground", children: title + (showUsed ? " (used)" : " (left)") }),
-     rows
-    ]
-   })
-  })
- }, key) : null;
+ // One limit of all accounts of a provider.
+ const renderLimit = ({ key, label, members }, { driver, color }, named) => {
+  // Two instances with the same sign-in share one limit, so it counts once.
+  const counted = members.filter((member, i) => members.findIndex(other => identityOf(other.provider) === identityOf(member.provider)) === i);
+  const plans = counted.map(member => /^(?:session|weekly)$/.test(member.window.kind) ? planSizes[driver]?.[member.provider.auth?.label] : undefined);
+  const sizes = plans.every(Boolean) ? plans : counted.map(() => 1);
+  const average = (list, value) => {
+   const total = list.reduce((sum, i) => sum + sizes[i], 0);
+   return total ? list.reduce((sum, i) => sum + value(counted[i]) * sizes[i], 0) / total : null;
+  };
+  const all = counted.map((_, i) => i), timed = all.filter(i => elapsedOf(counted[i].window) !== null);
+  const used = average(all, member => member.used), left = 100 - used;
+  const ahead = timed.length ? average(timed, member => member.used - elapsedOf(member.window) * 100) : null;
+  const pace = ahead === null ? null : paces[ahead > 5 ? "ahead" : ahead < -5 ? "under" : "on"];
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  const next = counted.map((member, i) => ({ at: timeOf(member.window), restores: Math.round(member.refill * sizes[i] / total) }))
+   .filter(reset => reset.at > now && reset.restores > 0).sort((a, b) => a.at - b.at)[0];
+  return jsxs("div", {
+   className: "t3-router-limit",
+   children: [
+    jsxs("header", { children: [
+     jsx("span", { children: label }),
+     jsxs("p", { children: [
+      jsx("strong", { "data-low": lowness(left), children: shown(used) + "%" }),
+      showUsed ? "used" : "left",
+      pace ? jsx("span", { role: "img", title: pace[0], "aria-label": pace[0], children: svg(pace[1]) }) : null
+     ] })
+    ] }),
+    ...members.map(member => renderBar(member, color, named)),
+    next && counted.length > 1 ? jsxs("small", {
+     title: "The next reset gives back this much of the total",
+     children: [jsx("b", { children: `↻ +${next.restores}%` }), "in " + duration(next.at - now)]
+    }) : null
+   ]
+  }, key);
+ };
 
- const codexRows = codexProviders.map(provider => {
-  const identity = identityOf(provider);
-  const shared = identity !== null && codexProviders.some(other => other !== provider && identityOf(other) === identity);
-  const windows = availableWindows(provider);
-  const session = windows.find(window => window.windowDurationMins === 300)
-   ?? windows.find(window => window.kind === "session" || /5\s*-?\s*h|session/i.test(window.label ?? ""));
-  const weekly = windows.find(window => window.windowDurationMins === 10080)
-   ?? windows.find(window => window.kind === "weekly" || /week|7\s*-?\s*day/i.test(window.label ?? ""));
-  return renderProvider(provider, [renderBar("5h", session, "5h"), renderBar("Weekly", weekly, "Weekly")], shared);
- });
-
- const antigravityRows = antigravityProviders.map(provider => {
-  const windows = availableWindows(provider);
-  const bars = windows.map((window, index) => {
-   const kind = window.kind?.replace(/^./, first => first.toUpperCase());
-   let label = window.label?.trim() || kind || "Limits";
-   const id = window.id?.toLowerCase() ?? "";
-   if (id.startsWith("gemini-") && !/\bGemini\b/i.test(label)) {
-    label = "Gemini " + label;
-   } else if (id.startsWith("3p-") && !/\b(?:Claude|GPT)\b/i.test(label)) {
-    label = "Claude/GPT " + label;
+ const renderProvider = entry => {
+  const accounts = providers.filter(provider => provider.driver === entry.driver && provider.enabled !== false
+   && (!entry.reportedOnly || windowsOf(provider).length));
+  if (!accounts.length) return null;
+  const limits = new Map();
+  for (const provider of accounts) {
+   for (const window of windowsOf(provider)) {
+    if (!Number.isFinite(window.usedPercent)) continue;
+    const full = `${window.kind}:${window.id}`;
+    let key = entry.driver === "codex" && window.id !== "individual" ? window.kind : full;
+    if (limits.get(key)?.members.some(member => member.provider === provider)) key = full;
+    if (!limits.has(key)) limits.set(key, { key, label: labelOf(window), members: [] });
+    limits.get(key).members.push(effective(provider, window));
    }
-   return renderBar(label, window, window.id ? `${window.kind}:${window.id}` : index);
-  });
-  return renderProvider(provider, bars.length ? bars : [renderBar("Limits", null, "unavailable")]);
- });
- const claudeRows = claudeProviders.map(provider => renderProvider(provider, availableWindows(provider).map((window, index) =>
-  renderBar(window.windowDurationMins === 300 ? "5h" : window.label?.trim() || "Limit", window, window.id ?? index))));
- const activeHasCustomUsage = codexProviders.some(isActive) || claudeProviders.some(isActive)
-  || antigravityProviders.some(provider => isActive(provider) && availableWindows(provider).length > 0);
+  }
+  const order = { session: 0, weekly: 1, monthly: 2 };
+  const family = limit => /^(?:weekly:|session:)?3p-/.test(limit.key) ? 1 : 0;
+  const groups = [...limits.values()].sort((a, b) => family(a) - family(b)
+   || (order[a.members[0].window.kind] ?? 3) - (order[b.members[0].window.kind] ?? 3));
+  // The account that resets first comes first, as on T3's page.
+  for (const { members } of groups) {
+   members.sort((a, b) => (timeOf(a.window) ?? Infinity) - (timeOf(b.window) ?? Infinity) || nameOf(a.provider).localeCompare(nameOf(b.provider)));
+  }
+  const silent = accounts.filter(provider => !groups.some(group => group.members.some(member => member.provider === provider)));
+  const shared = accounts.filter(provider => accounts.some(other => other !== provider && identityOf(other) === identityOf(provider)));
+  return jsxs("fieldset", {
+   className: "t3-router-limits", "aria-label": entry.name + " usage",
+   // router.css hides the text beside the bars until the pointer is on the card. A click focuses it, which keeps the text.
+   tabIndex: 0,
+   children: [
+    jsxs("legend", { children: [
+     Icon ? jsx(Icon, { driverKind: entry.driver, displayName: entry.name, showBadge: false, className: "size-3.5 shrink-0", iconClassName: "size-3.5" }) : null,
+     entry.name
+    ] }),
+    ...groups.map(group => renderLimit(group, entry, accounts.length > 1)),
+    shared.length ? jsx("p", { className: "t3-router-limit-note", children: "Same sign-in: " + shared.map(nameOf).join(", ") }) : null,
+    silent.length ? jsx("p", { className: "t3-router-limit-note", children: "Limits unavailable: " + silent.map(nameOf).join(", ") }) : null
+   ]
+  }, entry.driver);
+ };
 
+ const sections = drivers.map(renderProvider).filter(Boolean);
+ const active = providers.find(isActive);
+ const activeShown = active && active.enabled !== false && (active.driver === "codex"
+  || ["claudeAgent", "antigravity"].includes(active.driver) && windowsOf(active).length > 0);
  return jsxs(Fragment, {
   children: [
-   renderSection("codex-usage", "Codex usage", codexRows),
-   renderSection("claude-usage", "Claude usage", claudeRows),
-   renderSection("antigravity-usage", "Antigravity usage", antigravityRows),
-   activeHasCustomUsage ? null : jsx(NativeUsage, props, "original")
+   sections.length ? jsx(Section, { headingId: "all-usage", showHeading: false, title: "Usage limits", children: jsx(Fragment, { children: sections }) }, "all") : null,
+   activeShown ? null : jsx(NativeUsage, props, "original")
   ]
  });
 }

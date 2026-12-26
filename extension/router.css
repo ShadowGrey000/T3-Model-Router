@@ -7,13 +7,8 @@
   --router-dim: var(--muted-foreground, color-mix(in srgb, currentColor 65%, transparent));
 }
 
-/* Stays in view while the rest of Thread Details scrolls. */
+/* The card with the account, model and effort of a chat */
 .t3-router-running {
-  position: sticky;
-  top: 8px;
-  z-index: 5;
-  margin: 8px;
-  padding: 10px 12px;
   border: 1px solid var(--router-line);
   border-radius: 10px;
   background: var(--popover, var(--background, Canvas));
@@ -21,19 +16,13 @@
   font-size: 12px;
   line-height: 1.5;
 }
-.t3-router-running header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .t3-router-running strong { font-size: 13px; font-weight: 600; }
-.t3-router-running header span { display: inline-flex; align-items: center; gap: 6px; color: var(--router-dim); }
-.t3-router-running header span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .5; }
-.t3-router-running header span[data-running="true"] { color: var(--router-accent); }
-.t3-router-running header span[data-running="true"]::before { opacity: 1; animation: t3-router-pulse 1.6s ease-in-out infinite; }
-.t3-router-running p { margin: 4px 0 0; color: var(--router-dim); }
 .t3-router-running dl { display: grid; gap: 4px; margin: 8px 0 0; }
 .t3-router-running dl div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
 .t3-router-running dt { color: var(--router-dim); }
 .t3-router-running dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 
-/* The same card at the top right of the chat. Like the prompts below, it stays under
+/* Its place is the top right of the chat. Like the prompts below, it stays under
    T3's banners, message box and Thread Details. */
 .t3-router-card {
   position: absolute;
@@ -117,7 +106,7 @@
 .t3-router-prompt-list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes t3-router-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) {
-  .t3-router-running header span::before, .t3-router-chat b::before, .t3-router-card span { animation: none !important; }
+  .t3-router-chat b::before, .t3-router-card span { animation: none !important; }
 }
 
 /* First line of the message box */
@@ -248,6 +237,50 @@
 .t3-working-target { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; overflow: hidden; white-space: nowrap; font-size: .92em; opacity: .9; }
 .t3-working-target > .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .t3-working-target::before { content: "·"; }
+
+/* Limits of all accounts in Thread Details, in the look of the system24 theme: square panels
+   with the title in their border, one text size and flat colors. */
+.t3-router-limits { --limit-hover: var(--app-theme-accent, oklch(70% .12 310)); min-width: 0; padding: 2px 8px 8px; border: 2px solid color-mix(in srgb, currentColor 14%, transparent); color: var(--foreground, inherit); font: 400 12px/16px var(--font-mono, monospace); letter-spacing: -.05ch; transition: border-color .2s; }
+.t3-router-limits + .t3-router-limits { margin-top: 6px; }
+/* At rest a card shows its bars and the names of the provider and its limits. The rest keeps its place, so nothing moves. */
+.t3-router-limits :is(.t3-router-limit p, .t3-router-limit small, .t3-router-limit-name, .t3-router-limit-reset, .t3-router-limit-note) { transition: opacity .2s; }
+.t3-router-limits:not(:hover, :focus) :is(.t3-router-limit p, .t3-router-limit small, .t3-router-limit-name, .t3-router-limit-reset, .t3-router-limit-note) { opacity: 0; }
+.t3-router-limits:focus { outline: none; }
+.t3-router-limits > legend { display: flex; align-items: center; gap: 6px; margin-inline-start: 2px; padding-inline: 5px; color: var(--muted-foreground, inherit); font-weight: 500; text-transform: lowercase; transition: color .2s; }
+.t3-router-limits:is(:hover, :focus) { border-color: var(--limit-hover); }
+.t3-router-limits:is(:hover, :focus) > legend { color: color-mix(in srgb, var(--limit-hover) 80%, var(--foreground, currentColor)); }
+.t3-router-limit { display: grid; gap: 3px; min-width: 0; padding-block: 4px 7px; }
+.t3-router-limit + .t3-router-limit { border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+.t3-router-limit:last-child { padding-bottom: 0; }
+.t3-router-limit header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; }
+.t3-router-limit header > span { text-transform: lowercase; }
+.t3-router-limit p, .t3-router-limit small { display: flex; align-items: baseline; gap: 6px; margin: 0 0 0 auto; color: var(--muted-foreground, inherit); font-size: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.t3-router-limit strong { color: var(--foreground, inherit); font-weight: 700; }
+.t3-router-limit small b { font-weight: 500; }
+.t3-router-limits [data-low="low"] { color: color-mix(in srgb, oklch(75% .12 90) 80%, var(--foreground, currentColor)); }
+.t3-router-limits [data-low="empty"] { color: color-mix(in srgb, oklch(70% .13 0) 80%, var(--foreground, currentColor)); }
+.t3-router-limit svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; }
+.t3-router-limit p svg { display: inline; vertical-align: -2px; }
+/* The accent color, never so dark that the dark text on it is hard to read. */
+/* A theme can set --router-bars to another color, or on .t3-router-limit-bar to var(--account-color) for the color of each account. */
+.t3-router-limit-bar { --limit-color: oklch(from var(--router-bars, var(--limit-hover)) max(l, .65) c h); --limit-track: color-mix(in srgb, currentColor 9%, var(--background, Canvas)); position: relative; overflow: hidden; background: var(--limit-track); }
+.t3-router-limit-bar, .t3-router-limit-fill { display: flex; align-items: center; gap: 6px; height: 18px; min-width: 0; padding-inline: 6px; }
+.t3-router-limit-fill { position: absolute; inset: 0; background: var(--limit-color); color: oklch(19% 0 0); }
+.t3-router-limit-fill [data-low] { color: inherit; }
+/* Dots mark what the next reset gives back. */
+.t3-router-limit-bar > s { position: absolute; inset-block: 0; background: radial-gradient(circle at 1px 1px, var(--limit-color) .8px, transparent 1px) 0 0 / 4px 4px; opacity: .45; }
+/* Where even spending would be now: a mark at the top and bottom edge. */
+.t3-router-limit-bar > u { position: absolute; inset-block: 0; width: 6px; transform: translateX(-50%); }
+.t3-router-limit-bar > u::before, .t3-router-limit-bar > u::after { content: ""; position: absolute; left: 0; width: 2px; height: 2px; border: solid var(--background, Canvas); border-width: 0 2px 1px; background: var(--foreground, currentColor); box-sizing: content-box; }
+.t3-router-limit-bar > u::before { top: 0; }
+.t3-router-limit-bar > u::after { bottom: 0; border-width: 1px 2px 0; }
+.t3-router-limit-name { position: relative; display: flex; gap: 6px; min-width: 0; }
+.t3-router-limit-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t3-router-limit-name > b { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
+.t3-router-limit-name[data-active="true"]::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; background: currentColor; }
+.t3-router-limit-reset { position: relative; display: inline-flex; flex: none; align-items: center; gap: 3px; margin-inline: auto -6px; padding-inline: 4px 6px; font-variant-numeric: tabular-nums; white-space: pre; }
+.t3-router-limit-bar > .t3-router-limit-reset { background: var(--limit-track); }
+.t3-router-limit-note { margin: 4px 0 0; color: var(--muted-foreground, inherit); overflow-wrap: anywhere; }
 
 /* Lowest remaining limit in the model picker */
 [data-model-picker-provider] .t3-account-button { flex-direction: column; gap: 5px; height: 46px; min-height: 46px; padding: 2px 0; aspect-ratio: auto; }

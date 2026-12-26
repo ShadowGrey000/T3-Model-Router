@@ -224,7 +224,9 @@ param(
                     Write-Note 'Extension skipped. Check for a router release matching your T3 Code build. Routing in chat still works through the MCP server.'
                 } elseif (Confirm-Choice 'Use the extension? T3 Code will load a patched copy of its interface from this PC.' $true) {
                     try {
-                        $folder = & (Join-Path $Directory 'extension\install.ps1') -Root $Directory -Cli (Join-Path $Directory 'RouterCli.exe') -Activate
+                        # Run its text, not the file. Windows blocks script files by default, but not this.
+                        $setup = [scriptblock]::Create((Get-Content -LiteralPath (Join-Path $Directory 'extension\install.ps1') -Raw))
+                        $folder = & $setup -Root $Directory -Cli (Join-Path $Directory 'RouterCli.exe') -Activate
                         $extension = $true
                         Write-Step "Extension installed in $folder"
                     } catch {

@@ -16,6 +16,8 @@ param([string]$Root, [string]$Cli, [switch]$Activate)
 $ErrorActionPreference = 'Stop'
 if (!$Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Root = (Resolve-Path -LiteralPath $Root).Path
+# Empty when scripts/install.ps1 runs this as text.
+$here = if ($PSScriptRoot) { $PSScriptRoot } else { Join-Path $Root 'extension' }
 $node = (Get-Command node.exe).Source
 $resources = Join-Path $env:LOCALAPPDATA 'Programs\t3code\resources'
 $parent = Join-Path $env:LOCALAPPDATA 'T3 Model Router\Control Center'
@@ -40,7 +42,7 @@ if (!$Cli) {
 }
 $Cli = (Resolve-Path -LiteralPath $Cli).Path
 New-Item -ItemType Directory -Force $parent | Out-Null
-$frontend = & $node (Join-Path $PSScriptRoot 'prepare.cjs') $resources $bundle $Root (Join-Path $bundle 'RouterCli.exe')
+$frontend = & $node (Join-Path $here 'prepare.cjs') $resources $bundle $Root (Join-Path $bundle 'RouterCli.exe')
 if ($LASTEXITCODE) {
     if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force }
     throw 'The extension could not be prepared for this T3 Code build'

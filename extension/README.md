@@ -11,8 +11,8 @@ T3 Code has no plugin system for its interface, but it can load the interface fr
 | Where | What |
 | --- | --- |
 | First line of the message box | Account, model and effort. **Running** during a task, **Next** between tasks |
-| Thread Details | The same facts in a card that stays in view, then limit bars for Codex, Claude and Antigravity accounts |
-| Top right of the chat | **Running now** shows the account, model and effort even with Thread Details closed. Click the compact card to expand it in narrow windows |
+| Thread Details | A card for each limit of the Codex, Claude and Antigravity accounts: the total left, the pace, and a bar per account with the time until its reset. At rest only the bars show, in the accent color. Point at a card for the rest, or click it to keep it |
+| Top right of the chat | **Running now** shows the account, model and effort while Thread Details is closed. Click the compact card to expand it in narrow windows |
 | Right edge of the chat | Arrows move to the previous or next prompt. Point at the counter for a list, then pick a prompt or choose **Load earlier prompts** |
 | Model picker | The lowest remaining limit of each account |
 | Beside the paperclip | Router switch, ✨ Enhance prompt (with **Enhance manually** on), first account, routing mode, workflow (in Mission mode), model preset, effort preset and a button that opens the desktop app |
@@ -35,7 +35,7 @@ T3 builds this frontend from internal, version-specific assets. After a T3 updat
 | Step | File | What it does |
 | --- | --- | --- |
 | 1 | `prepare.cjs` | Reads the interface from `server.asar`, verifies the packed hashes, applies every feature that fits and writes the copy |
-| 2 | `patches/thread-ui.cjs` | Adds the account, model and effort line, the Thread Details card and the limit bars |
+| 2 | `patches/thread-ui.cjs` | Adds the account, model and effort line, the card in the chat and the limits |
 | 3 | `patches/account-limit.cjs` | Adds the remaining limit to the model picker |
 | 4 | `composer.js`, `router.css` | Added to the page as its own script and styles |
 | 5 | `install.ps1` | Starts the bridge, adds it to sign-in, and selects the copy in T3 Code |

@@ -12,7 +12,7 @@ const features = [
   { id: 'rail', label: 'prompt navigation', run: ui.patchPromptRail },
   { id: 'running', label: 'account, model and effort of a chat', run: ui.patchRunning },
   { id: 'row', label: 'account and model beside Working', run: ui.patchWorkingRow, needs: 'running' },
-  { id: 'details', label: 'account, model and effort in Thread Details', run: ui.patchDetailsCard, needs: 'running' },
+  { id: 'details', label: 'hiding the chat card beside open Thread Details', run: ui.patchDetailsOpen, needs: 'running' },
   { id: 'line', label: 'account, model and effort in the message box', run: ui.patchComposerLine, needs: 'running' },
   { id: 'pick', label: 'unsent model choice', run: ui.patchPick, needs: 'running' },
   { id: 'background', label: 'account and model of a background task', run: ui.patchBackgroundTask, needs: 'running' },

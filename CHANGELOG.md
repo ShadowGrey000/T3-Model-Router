@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.9.2
+
+**New**
+
+- The limits in Thread Details show the same figures as T3 Code's own Usage page: the total left, the pace and the next reset, and one bar per account. The look follows the [system24](https://github.com/refact0r/system24) theme, with the accent color of your T3 Code theme.
+- These cards show only the bars, in the accent color, and the names of the limits. Point at a card for the accounts, figures and reset times, or click it to keep them. A theme can give the bars another color with `--router-bars`.
+- A session shows 0% left while the weekly limit of that account is used up.
+
+**Changed**
+
+- Thread Details no longer repeats the account, model and effort. The first line of the message box shows them.
+
+**Fixed**
+
+- The one-line install could not add the extension on PCs where Windows blocks PowerShell script files, which is the default. It ended with "Extension not installed" and "running scripts is disabled on this system".
+
 ## 1.9.1
 
 **Fixed**

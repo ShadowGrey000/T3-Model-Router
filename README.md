@@ -45,7 +45,7 @@ Run the same command to update. Your settings and history are kept. To remove ev
 
 ## T3 Code version
 
-Router 1.9.1 is tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.9.2 is tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |
@@ -154,7 +154,7 @@ T3 Code can load its interface from a folder you choose. The extension uses that
 ```mermaid
 flowchart LR
     subgraph t3["T3 Code window, patched copy"]
-        line["Account, model and effort<br/>message box and Thread Details"]
+        line["Account, model and effort<br/>message box and chat"]
         controls["Router controls<br/>beside the paperclip"]
         bars["Limits in the model picker<br/>and Thread Details"]
     end
@@ -166,11 +166,11 @@ flowchart LR
 
 | It adds | Where |
 | --- | --- |
-| Account, model and effort that are running, or come next | First line of the message box, and a card beside the conversation or in Thread Details |
+| Account, model and effort that are running, or come next | First line of the message box, and a card beside the conversation while Thread Details is closed |
 | Router switch, ✨ Enhance prompt, account, routing mode, workflow, model preset, effort preset, open app | Beside the paperclip |
 | Plan approval and routing progress | Beside the message box |
 | Lowest remaining limit of each account | Model picker |
-| Limit bars for Codex, Claude and Antigravity | Thread Details |
+| Limits of all Codex, Claude and Antigravity accounts, with totals, pace and time until each reset | Thread Details |
 | Prompt indicator and navigation | Conversation |
 
 After a T3 Code update the bridge rebuilds the copy by itself. If the bridge is stopped, the custom interface can refuse to send messages until you start it again or choose **View → Restore Bundled Frontend**. The MCP server keeps working either way. More in the [extension README](extension/README.md).

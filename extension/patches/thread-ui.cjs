@@ -127,15 +127,14 @@ function RouterFacts({current}){
   return routerJsx.jsx("dl",{children:rows.map(([name,value])=>routerJsx.jsxs("div",{children:[
     routerJsx.jsx("dt",{children:name}),routerJsx.jsx("dd",{title:value,children:value||"Unknown"})]},name))});
 }
-// Threads whose Thread Details are open. Those show the card themselves.
+// Threads whose Thread Details are open. The card makes way for those.
 const routerDetails=new Map();
 function routerShowDetails(id,change){
   const count=(routerDetails.get(id)??0)+change;
   count>0 ? routerDetails.set(id,count) : routerDetails.delete(id);
   for(const listener of routerListeners) listener();
 }
-// The same card at the top right of the chat, so it shows without opening
-// Thread Details. It starts as one line where it would cover messages.
+// The card at the top right of the chat. It starts as one line where it would cover messages.
 const routerCardKey="t3-router-card";
 function RouterCard({threadId}){
   const current=useRouterRun(threadId);
@@ -210,26 +209,19 @@ function RouterThread({router:{threadId,...props},children,...native}){
   chat.save();
 }
 
-// The same facts in a card that stays in view in Thread Details.
-function patchDetailsCard(frontend) {
+// Tells the card at the top right of the chat to make way for open Thread Details.
+function patchDetailsOpen(frontend) {
   const chat = openAsset(frontend, 'ChatView');
   chat.find('(0,«jsx».jsx)(«_u»,{...«details».usage,environmentId:«details».environmentId,');
   change(chat, 'className:`group/details-items«~»`,children:[', () => 'children:[',
-    n => `children:[(0,${n.jsx}.jsx)(RouterRunning,{threadId:${n.details}.threadId}),`);
+    n => `children:[(0,${n.jsx}.jsx)(RouterDetailsOpen,{threadId:${n.details}.threadId}),`);
   chat.append(`
-// Pinned to the top of Thread Details.
-function RouterRunning({threadId}){
-  const current=useRouterRun(threadId);
+function RouterDetailsOpen({threadId}){
   routerReact.useEffect(()=>{
     routerShowDetails(threadId,1);
     return ()=>routerShowDetails(threadId,-1);
   },[threadId]);
-  return routerJsx.jsxs("section",{className:"t3-router-running","aria-label":"Model Router",children:[
-    routerJsx.jsxs("header",{children:[routerJsx.jsx("strong",{children:current?.running?"Running now":"Next message"}),
-      routerJsx.jsx("span",{role:"status","data-running":Boolean(current?.running),children:current?.running?"Running":"Idle"})]}),
-    current ? routerJsx.jsx(RouterFacts,{current})
-      : routerJsx.jsx("p",{children:"Open a chat to see its account, model and effort."})
-  ]});
+  return null;
 }
 `);
   chat.save();
@@ -242,12 +234,20 @@ function patchUsageBars(frontend) {
   change(chat, '«_n».usage?(0,«jsx».jsx)(«usage»,{...«details».usage,environmentId:«details».environmentId,', () => `(${n.usage},{`, () => '(RouterUsage,{');
   find('=«visible»(«useValue»(«config».providersValueAtom(«_n»))??«none»,«_o»),«_u»=«useSetting»(«showUsed»)');
   find('let «_o»=«section»,«_k»;«_c»[«#»]===«_s»?«_k»=«_c»[«#»]:(«_k»=«_s»({$_hash:`«~»`,$_tree:`Usage limits`})');
+  find('(0,«jsx».jsx)(«icon»,{driverKind:', { repeated: true });
+  find('(0,«react».useRef)(«_v»)', { repeated: true });
   chat.append(`
 ${AllCodexUsage.toString()}
 function RouterUsage(props){
+  // The times until a reset count down while nothing else changes.
+  const [,tick]=${n.react}.useState(0);
+  ${n.react}.useEffect(()=>{
+    const timer=setInterval(()=>tick(Date.now()),30000);
+    return ()=>clearInterval(timer);
+  },[]);
   const runtime=${n.jsx},providers=${n.visible}(${n.useValue}(${n.config}.providersValueAtom(props.environmentId))??${n.none},props.cwd),showUsed=${n.useSetting}(${n.showUsed});
   try{
-    return AllCodexUsage(props,{getProviders:()=>providers,useShowUsed:()=>showUsed,Section:${n.section},NativeUsage:${n.usage},runtime});
+    return AllCodexUsage(props,{getProviders:()=>providers,useShowUsed:()=>showUsed,Section:${n.section},NativeUsage:${n.usage},Icon:${n.icon},runtime});
   }catch{ return runtime.jsx(${n.usage},props); }
 }
 `);
@@ -300,5 +300,5 @@ function RouterBackgroundTarget({taskId}){
 }
 
 module.exports = {
-  patchRunning, patchWorkingRow, patchPromptRail, patchDetailsCard, patchUsageBars, patchComposerLine, patchPick, patchBackgroundTask,
+  patchRunning, patchWorkingRow, patchPromptRail, patchDetailsOpen, patchUsageBars, patchComposerLine, patchPick, patchBackgroundTask,
 };

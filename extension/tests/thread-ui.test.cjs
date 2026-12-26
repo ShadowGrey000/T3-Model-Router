@@ -19,7 +19,7 @@ function chat({ pane = 1244, side = 254, box = true } = {}) {
   const localStorage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) };
   class ResizeObserver { constructor(run) { this.run = run; } observe(element) { watched.set(element, this.run); } disconnect() { watched.clear(); } }
   const code = Function('t3_react', 't3_jsx', 'routerEffortLabel', 't3_icon', 't3_context', 't3_composer', 'RouterTargetContext', 'localStorage', 'ResizeObserver',
-    added + '\nreturn { RouterCard, RouterComposer, RouterRunning, RouterThread, useRouterPick };')(
+    added + '\nreturn { RouterCard, RouterComposer, RouterDetailsOpen, RouterThread, useRouterPick };')(
     React, runtime, selection => selection.options?.[0]?.value, 'icon', 'provider', 'message-box', 'context', localStorage, ResizeObserver);
   const shown = [];
   const show = (component, props) => { const view = mount(component, props, () => ({ parentElement })); shown.push(view); return view; };
@@ -31,7 +31,7 @@ function chat({ pane = 1244, side = 254, box = true } = {}) {
       return { ...view, update: changes => view.update({ router: router = { ...router, ...changes } }) };
     },
     card: () => show(code.RouterCard, { threadId: 'chat' }),
-    details: () => show(code.RouterRunning, { threadId: 'chat' }),
+    details: () => show(code.RouterDetailsOpen, { threadId: 'chat' }),
     line: () => show(code.RouterComposer, { activeThreadId: 'chat' }),
     pick: selection => show(props => { code.useRouterPick('chat', props.selection); return null; }, { selection }),
     resize: changes => { Object.assign(size, changes); watched.get('side' in changes ? column : parentElement)?.(); },
@@ -119,12 +119,12 @@ test('a folded card stays folded, a card opened for a moment does not stay open'
   assert.equal(narrow.saved.size, 0, 'a narrow window changes nothing for wide ones');
 });
 
-test('open Thread Details show the card instead', () => {
+test('the card makes way for open Thread Details', () => {
   const { thread, card, details } = chat();
   thread(working);
   const shown = card(), panel = details();
   assert.equal(shown.tree, null);
-  assert.equal(panel.text(), 'Running now Running Account Work Model GPT Sol Effort High');
+  assert.equal(panel.tree, null, 'the message box already shows the same facts');
   panel.unmount();
   assert.deepEqual(state(shown), [true, true]);
 });

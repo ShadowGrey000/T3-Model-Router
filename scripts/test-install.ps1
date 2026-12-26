@@ -13,9 +13,12 @@ $keep = @{}
 foreach ($name in 'LOCALAPPDATA', 'APPDATA', 'T3CODE_HOME', 'PSModulePath', 'T3_ROUTER_NO_PAUSE') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
 function Assert($ok, $what) { if (!$ok) { throw "Install test failed: $what" } }
 function Read-Json($path) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json }
-function Invoke-Setup([string[]]$options) {
+# Like the one-line install on a new PC: the script runs as text while Windows blocks script files.
+function Invoke-Setup([string]$options) {
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    & $shell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\install.ps1" @options | Out-Host
+    $command = "`$ErrorActionPreference = 'Stop'; if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Script files are not blocked' }; " +
+        "& ([scriptblock]::Create((Get-Content -LiteralPath '$PSScriptRoot\install.ps1' -Raw))) $options"
+    & $shell -NoProfile -ExecutionPolicy Restricted -Command $command | Out-Host
     Assert ($LASTEXITCODE -eq 0) "setup $options"
 }
 # The double-click file, as started from PowerShell 7. It must survive replacing and removing itself.
@@ -32,7 +35,7 @@ try {
     $options = @('-Package', $Package, '-Yes')
     if ($T3App) { New-Item -ItemType Junction -Path "$local\Programs\t3code" -Target $T3App | Out-Null } else { $options += '-SkipExtension' }
 
-    Invoke-Setup $options
+    Invoke-Setup ("-Package '$Package' -Yes" + $(if (!$T3App) { ' -SkipExtension' }))
     $settings = Read-Json "$userdata\settings.json"
     Assert ($settings.mcpServers.other.enabled) 'other MCP servers stay'
     Assert ($settings.mcpServers.'t3-model-router'.transport.command -eq "$app\RouterMcp.exe") 'MCP entry'
