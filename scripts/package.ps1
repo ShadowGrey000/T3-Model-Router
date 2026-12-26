@@ -15,6 +15,7 @@ New-Item -ItemType Directory -Path "$stage\schemas", "$stage\docs", "$stage\exte
 try {
     foreach ($name in $Names) { Copy-Item -LiteralPath "$Bin\$name" -Destination $stage }
     Copy-Item -LiteralPath $installers -Destination $stage
+    Copy-Item -LiteralPath "$root\LICENSE" -Destination $stage
     Copy-Item -LiteralPath "$root\routes.json" -Destination $stage
     Copy-Item -LiteralPath "$root\bindings.example.json" -Destination "$stage\bindings.local.json"
     Copy-Item -Path "$root\schemas\*.json" -Destination "$stage\schemas"

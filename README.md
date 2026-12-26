@@ -213,3 +213,7 @@ The script runs the tests, builds the programs into `rust\dist`, checks the pack
 - [T3 Code extension](extension/README.md)
 - [Optional manual MCP instructions](docs/AGENT_RULE.md)
 - [Changelog](CHANGELOG.md)
+
+## License
+
+Copyright © 2026 ShadowGrey000. All Rights Reserved. Free for personal, non-commercial use. See [LICENSE](LICENSE) for details.

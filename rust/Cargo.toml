@@ -2,6 +2,7 @@
 name = "t3-model-router"
 version = "1.9.2"
 edition = "2024"
+license-file = "../LICENSE"
 default-run = "Router"
 
 [lib]
