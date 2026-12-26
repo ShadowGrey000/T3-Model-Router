@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.1
+
+**Fixed**
+
+- The extension did not fit T3 Code `0.1.18` and Nightly builds from `0.1.18-nightly.20261225.6803` on, such as `0.1.19-nightly.20261226.6833`. T3's build now moves the code that sends a message out of its component. The patches follow it there and still fit older builds.
+
 ## 1.9.0
 
 **New**

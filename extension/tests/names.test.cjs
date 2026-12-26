@@ -1,20 +1,39 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { places, patched } = require('./t3-code.cjs');
+const { places, movedPlaces, patched } = require('./t3-code.cjs');
 const { openAsset } = require('../patches/names.cjs');
 const { features } = require('../patches/features.cjs');
 
 const everything = root => { for (const { run } of features) run(root); };
 const search = (code, run) => patched(root => run(openAsset(root, 'File')), { files: { File: [code] } });
 
-test('a build that only renames variables gets the same patches', () => {
+for (const [layout, files] of Object.entries({ 'functions inside': places, 'functions moved out': movedPlaces })) test(`a build that only renames variables gets the same patches: ${layout}`, () => {
   // The real names are short and use $, which is special in replacements and expressions.
   const names = new Map();
   const rename = name => names.get(name) ?? names.set(name, '$' + names.size.toString(36) + '$').get(name);
-  const plain = patched(everything), renamed = patched(everything, { rename });
+  const plain = patched(everything, { files }), renamed = patched(everything, { files, rename });
   const original = new Map([...names].map(([name, short]) => [short, name]));
-  for (const name of Object.keys(places)) {
+  for (const name of Object.keys(files)) {
     assert.equal(renamed[name].replace(/\$[0-9a-z]+\$/g, short => original.get(short) ?? short), plain[name], name);
+  }
+});
+
+test('a send function outside its component gets the router commands and uses its own names', () => {
+  const { ChatView: code } = patched(everything, { files: movedPlaces });
+  assert.match(code, /=sender\(environment,[^()]*,send,routerRead,routerClassify,routerInterrupt\)/);
+  assert.match(code, /function sender\(environmentIn,[^()]*,sendIn,routerRead,routerClassify,routerInterrupt\)\{return async/);
+  assert.ok(code.indexOf('routerRead=useAction(commands.routerInspect,quiet)') < code.indexOf('=sender('));
+  const body = code.slice(code.indexOf('let route=null;'), code.indexOf('finally{await route?.dispose()}'));
+  assert.match(body, /environment:environmentIn,thread:thread,workspace:projectIn\.workspaceRoot/);
+  assert.match(body, /existing:isServerIn,/);
+  assert.match(body, /route\.send\(sendIn,command\)/);
+  assert.doesNotMatch(body, /(?<![\w$.])(?:project|isServer|entries|draftTarget|queues|approvalsRef|setError|routeRef)(?![\w$:])/);
+});
+
+test('a moved function that is not called once with the same number of variables stops the installation', () => {
+  const change = (from, to) => ({ ...movedPlaces, ChatView: movedPlaces.ChatView.map(place => place.replace(from, to)) });
+  for (const files of [change('«sender»(«environment»,', '«sender»('), change('«handler»=', '«sender»(«x1»),«handler»=')]) {
+    assert.throws(() => patched(everything, { files }), /does not pass its variables once/);
   }
 });
 

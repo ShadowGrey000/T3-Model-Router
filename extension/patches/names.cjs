@@ -86,6 +86,31 @@ function openAsset(frontend, prefix) {
     if (fits.length !== 1) fail(`has ${fits.length} places that unpack`, place);
     learn(Object.fromEntries(wanted.map(([property, name]) => [name, fits[0].get(property)])), place);
   }
+  /** Whether a place exists, without learning from it. */
+  const has = pattern => compile(pattern).expression.test(source);
+  /**
+   * Continues in the async function that holds this place. Some builds keep it inside its component.
+   * Others move it out, and it gets what it uses as arguments, under other names. The variables
+   * known so far then take their names in there, and `added` are passed along.
+   */
+  function enter(pattern, added) {
+    const place = find(pattern);
+    const before = source.slice(0, source.indexOf(place));
+    const [start, moved, parameters] = [...before.matchAll(/function ([\w$]+)\(([\w$,]+)\)\{return async\([\w$,]*\)=>\{/g)].at(-1) ?? [];
+    if (!start || /[;}]function /.test(before.slice(before.lastIndexOf(start) + start.length))) return;
+    const calls = [...source.matchAll(new RegExp(`(?<![\\w$.])(?<!function )${moved.replaceAll('$', '\\$')}\\(([\\w$,]*)\\)`, 'g'))];
+    const inside = parameters.split(',');
+    const outside = calls[0]?.[1].split(',');
+    if (calls.length !== 1 || outside.length !== inside.length) fail('does not pass its variables once to', pattern);
+    for (const [name, value] of Object.entries(names)) {
+      const at = outside.indexOf(value);
+      if (at < 0) delete names[name];
+      else names[name] = inside[at];
+    }
+    const [call] = calls[0];
+    replace(call, `${call.slice(0, -1)},${added})`);
+    replace(start, start.replace(`(${parameters})`, () => `(${parameters},${added})`));
+  }
   /** The name under which this file exports a variable. */
   function exported(variable) {
     const all = [...source.matchAll(/export\s*\{([^}]*)\}/g)].flatMap(([, list]) => list.split(',')).map(item => item.trim().split(' as '));
@@ -101,7 +126,7 @@ function openAsset(frontend, prefix) {
   return {
     // Using a name that no pattern found is a mistake in the patch, never text for T3's code.
     names: new Proxy(names, { get: (all, name) => all[name] ?? fail('has no variable found for', String(name)) }),
-    file, find, unpack, exported, replace,
+    file, find, has, enter, unpack, exported, replace,
     append(code) { source += code; },
     prepend(code) { source = code + source; },
     save() { fs.writeFileSync(file, source); },

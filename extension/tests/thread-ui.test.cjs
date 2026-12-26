@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { features } = require('../patches/features.cjs');
-const { patched } = require('./t3-code.cjs');
+const { patchPromptRail } = require('../patches/thread-ui.cjs');
+const { movedPlaces, patched } = require('./t3-code.cjs');
 const { React, runtime, mount } = require('./tiny-react.cjs');
 
 // Runs the code that the patch adds to the chat, with a pane and a message box of a given size.
@@ -55,6 +56,9 @@ test('the chat and its prompt list use the patched parts', () => {
   assert.match(timeline, /t\[473\]=t3_history,/);
   // Row numbers change while T3 loads earlier turns, so a jump follows the prompt's key.
   assert.match(timeline, /t3_list\.current\?\.scrollToKey\(\{key:e\.id,/);
+  const moved = patched(root => patchPromptRail(root), { files: movedPlaces }).ReadOnlyThreadTimeline;
+  assert.match(moved, /onSelect:jump\(leave,list\)\}\):null/);
+  assert.match(moved, /function jump\(e,t\)\{return n=>\{e\(\),t\.current\?\.scrollToKey\(\{key:n\.id,/);
 });
 
 test('the card names the account, model and effort of the running chat', () => {

@@ -35,7 +35,7 @@ const places = {
     'let O=«section»,k;t[6]===s?k=t[7]:(k=s({$_hash:`0538`,$_tree:`Usage limits`})', 'className:`group/details-items`,children:[',
     '=«w3»?(0,«jsx».jsx)(«composer»,{canOperateThread:',
     '{composerDraftTarget:«draftKey»,activeThreadId:«composerThread»,activeThread:«w4»,forceExpandedOnMobile:«w5»,activeProjectId:«composerProject»}=e',
-    '(«picked»=«makeSelection»(«w6»,«w7»,«w8»),t[199]=«w6»,t[200]=«w7»,t[201]=«w8»,t[202]=«picked»):«picked»=t[202];let «w9»=«picked»,',
+    '«w8»=«v0».modelOptionsForDispatch,«picked»;t[199]!==«w6»||t[200]!==«w7»||t[201]!==«w8»?(«picked»=«makeSelection»(«w6»,«w7»,«w8»),t[199]=«w6»,t[200]=«w7»,t[201]=«w8»,t[202]=«picked»):«picked»=t[202];let «w9»=«picked»,',
     'className:`tabular-nums`}),(0,«jsx».jsx)(«x1»,{environmentId:e.environmentId,threadId:e.threadId,tasks:e.tasks,turnItems:e.turnItems,lineLabel:t?void 0:«task»?.task.label})',
     '{environmentId:«environment»,routeThreadKey:«route»,currentRouteThreadKeyRef:«routeRef»,activeProject:«project»,isServerThread:«isServer»,isLocalDraftThread:«isDraft»,runtimeMode:«runtimeMode»,' +
       'providerInstanceEntries:«entries»,composerDraftTarget:«draftTarget»,promptRef:«promptRef»,sendQueuesBehindSetup:«queues»,pendingApprovals:«approvals»,setThreadError:«setError»}=e',
@@ -58,6 +58,29 @@ const places = {
   ],
 };
 
+// Since 0.1.18-nightly.20261225.6803, T3's build moves functions out of their components. They get
+// what they use as arguments, under other names.
+const passed = ['environment', 'route', 'routeRef', 'project', 'isServer', 'isDraft', 'entries', 'draftTarget', 'promptRef', 'queues', 'setError', 'sending', 'approvalsRef', 'send'];
+const sending = places.ChatView.findIndex(place => place.startsWith('{selectedProvider:'));
+const inComponent = place => /^(let\{sendInFlight|let «send»=|=«useAction»|readPrompt:)/.test(place);
+const inside = place => place.replace(/«(\w+)»/g, (text, name) => passed.includes(name) ? `«${name}In»` : text);
+const sent = places.ChatView.slice(sending).filter(place => !inComponent(place));
+const typed = sent.findIndex(place => place.startsWith('let «typed»='));
+const list = value => passed.map(name => `«${name}${value}»`).join(',');
+const jump = /e=>(\{«leave»\(\),)«list»(\.current\?\.scrollToIndex\(\{index:e\.rowIndex,.*?viewOffset:24\}\)\})/;
+const [strip] = places.ReadOnlyThreadTimeline.filter(place => jump.test(place));
+const movedPlaces = {
+  ...places,
+  ReadOnlyThreadTimeline: [
+    ...places.ReadOnlyThreadTimeline.map(place => place.replace(jump, '«jump»(«leave»,«list»)')),
+    strip.match(jump).slice(1).reduce((open, close) => `function «jump»(e,t){return n=>${open}t${close}}`).replace('«leave»', 'e').replace('e.rowIndex', 'n.rowIndex'),
+  ],
+  ChatView: [
+    ...places.ChatView.slice(0, sending), ...places.ChatView.slice(sending).filter(inComponent), `«handler»=«sender»(${list('')}),t[27]=«handler»`,
+    `function «sender»(${list('In')}){return async(e,t,n,r,i)=>{${inside(sent[typed])}`, ...sent.toSpliced(typed, 1).map(inside), '}function «after»(){}',
+  ],
+};
+
 /** Applies a patch to these places and returns the files by name. `rename` names the variables, as a new T3 build does. */
 function patched(patch, { files = places, rename = name => name } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 't3-router-ui-'));
@@ -74,4 +97,4 @@ function patched(patch, { files = places, rename = name => name } = {}) {
   }
 }
 
-module.exports = { places, patched };
+module.exports = { places, movedPlaces, patched };

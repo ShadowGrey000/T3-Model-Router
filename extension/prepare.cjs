@@ -10,7 +10,7 @@ const { installStamp } = require('./update.cjs');
 
 // Builds the extension was tried with. Other builds work when the patches find everything
 // they need, and the check then says that the build is untested.
-const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640', '0.1.18-nightly.20261223.6656'];
+const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640', '0.1.18-nightly.20261223.6656', '0.1.19-nightly.20261226.6833'];
 const pageFiles = { 'composer.js': 'router-composer.js', 'submission.mjs': 'router-submission-core.mjs', 'submission-ui.mjs': 'router-submission.mjs', 'router.css': 'router-panel.css' };
 
 /** Reads the interface of an installed T3 Code: its version, a fingerprint and every file by path. */

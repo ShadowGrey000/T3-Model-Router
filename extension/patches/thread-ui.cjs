@@ -33,21 +33,29 @@ function RouterWorkingTarget(){
 // Prompt navigation at the right edge of the conversation.
 function patchPromptRail(frontend) {
   const timeline = openAsset(frontend, 'ReadOnlyThreadTimeline');
-  const { names: n, find, replace } = timeline;
+  const { names: n, find, has, replace } = timeline;
   find('(0,«react».useRef)(«_v»)', { repeated: true });
   // T3's state of the turns it has not loaded yet. It takes the place of the gutter, which the
   // prompts do not use, so they are drawn again when it changes.
   find('historyControls:«history»}=');
+  // Newer builds keep the jump in a function of its own.
+  const jump = '.current?.scrollToIndex({index:«_e».rowIndex,animated:!window.matchMedia(`(prefers-reduced-motion: reduce)`).matches,viewOffset:24})}';
+  const ownJump = 'function «jump»(«_leave»,«_list»){return «_e»=>{«_leave»(),«_list»' + jump;
+  const separate = has(ownJump);
   const rail = find('let «_strip»;«_c»[«#»]!==«list»||«_c»[«#»]!==«gutter»||«_c»[«#»]!==«_hit»||«_c»[«#»]!==«_items»||«_c»[«#»]!==«_map»||«_c»[«#»]!==«_leave»||«_c»[«#»]!==«_scroll»?' +
-    '(«_strip»=«_scroll»?(0,«jsx».jsx)(«rail»,{ref:«_ref»,scrollNode:«_scroll»,items:«_items»,hasPersistentGutter:«gutter»,hitStrip:«_hit»,stripMap:«_map»,onSelect:«_e»=>{«_leave»(),«list».current?.scrollToIndex({index:«_e».rowIndex,' +
-    'animated:!window.matchMedia(`(prefers-reduced-motion: reduce)`).matches,viewOffset:24})}}):null,«_c»[«#»]=«list»,«_c»[«#»]=«gutter»,');
+    '(«_strip»=«_scroll»?(0,«jsx».jsx)(«rail»,{ref:«_ref»,scrollNode:«_scroll»,items:«_items»,hasPersistentGutter:«gutter»,hitStrip:«_hit»,stripMap:«_map»,onSelect:' +
+    (separate ? '«jump»(«_leave»,«list»)' : '«_e»=>{«_leave»(),«list»' + jump) + '}):null,«_c»[«#»]=«list»,«_c»[«#»]=«gutter»,');
   // T3 loads earlier turns while the chat scrolls up, and every row gets a new number. A jump
   // to a number then ends at another prompt. The list can follow the prompt's own key instead.
-  replace(rail, rail.replace(`(${n.rail},{`, () => '(RouterPrompts,{')
+  const byKey = code => code.replace(/scrollToIndex\(\{index:([\w$]+)\.rowIndex,/, (_, item) => `scrollToKey({key:${item}.id,`);
+  replace(rail, byKey(rail).replace(`(${n.rail},{`, () => '(RouterPrompts,{')
     .replace(`hasPersistentGutter:${n.gutter},`, () => `history:${n.history},`)
     .replace(`]!==${n.gutter}||`, () => `]!==${n.history}||`)
-    .replace(`]=${n.gutter},`, () => `]=${n.history},`)
-    .replace(/scrollToIndex\(\{index:([\w$]+)\.rowIndex,/, (_, item) => `scrollToKey({key:${item}.id,`));
+    .replace(`]=${n.gutter},`, () => `]=${n.history},`));
+  if (separate) {
+    const own = find(ownJump);
+    replace(own, byKey(own));
+  }
   timeline.append(`
 ${routerPromptLabel.toString()}
 ${RouterPromptRail.toString()}
@@ -250,7 +258,7 @@ function RouterUsage(props){
 function patchComposerLine(frontend) {
   const chat = openAsset(frontend, 'ChatView');
   const { names: n } = chat;
-  change(chat, '=«_d»?(0,«jsx».jsx)(«composer»,{canOperateThread:', () => `(${n.composer},{`, () => '(RouterComposer,{');
+  change(chat, '=«_d»?(0,«jsx».jsx)(«composer»,{«*»canOperateThread:', () => `(${n.composer},{`, () => '(RouterComposer,{');
   chat.append(`
 // The same facts in one line at the top of the message box.
 function RouterComposer(props){
@@ -272,7 +280,7 @@ function RouterComposer(props){
 function patchPick(frontend) {
   const chat = openAsset(frontend, 'ChatView');
   chat.unpack({ forceExpandedOnMobile: '_mobile', activeThreadId: 'composerThread', activeThread: '_thread' });
-  change(chat, '(«picked»=«_make»(«_j»,«_i»,«_o»),«_c»[«#»]=«_j»,«_c»[«#»]=«_i»,«_c»[«#»]=«_o»,«_c»[«#»]=«picked»):«picked»=«_c»[«#»];let «_p»=«picked»,',
+  change(chat, '«_o»=«_m».modelOptionsForDispatch,«picked»;«...»(«picked»=«_make»(«_j»,«_i»,«_o»),«_c»[«#»]=«_j»,«_c»[«#»]=«_i»,«_c»[«#»]=«_o»,«_c»[«#»]=«picked»):«picked»=«_c»[«#»];let «_p»=«picked»,',
     () => ';let ', n => `;useRouterPick(${n.composerThread},${n.picked});let `);
   chat.save();
 }

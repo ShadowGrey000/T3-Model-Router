@@ -29,7 +29,7 @@ routerClassify:${n.command}("router-classify",${n.effect}("EnvironmentCommands.r
 function patchRouting(frontend) {
   patchCommands(frontend);
   const chat = openAsset(frontend, 'ChatView');
-  const { names: n, find, unpack, replace } = chat;
+  const { names: n, find, enter, unpack, replace } = chat;
 
   // What the send function gets, and what it works out before it sends.
   // The server-thread and local-draft flags are both needed: reading one as the other
@@ -40,13 +40,21 @@ function patchRouting(frontend) {
     composerDraftTarget: 'draftTarget', promptRef: 'promptRef', sendQueuesBehindSetup: 'queues', pendingApprovals: 'approvals',
     setThreadError: 'setError',
   });
+  find('let{sendInFlight:«sending»}=«_t»,«...»«approvalsRef»=(0,«react».useRef)(«approvals»)');
+  // The commands of the send function. T3's own send is the pattern for ours.
+  const hooks = find('let «send»=«useCommand»(«_b»,«quiet»),«...»let «_u»=«useCommand»(«commands».uploadFeedback,');
+  find('=«useAction»(«config».refreshProviders,');
+  replace(hooks, hooks.replace('),', () => `),routerRead=${n.useAction}(${n.commands}.routerInspect,${n.quiet}),` +
+    `routerClassify=${n.useCommand}(${n.commands}.routerClassify,${n.quiet}),` +
+    `routerInterrupt=${n.useCommand}(${n.commands}.interruptTurn,${n.quiet}),`));
+
+  enter('let «_typed»=«_f»?«_f».prompt:«_p».current,', 'routerRead,routerClassify,routerInterrupt');
   unpack({
     selectedProvider: 'provider', selectedModel: 'model', selectedProviderModels: 'models', selectedPromptEffort: 'effort',
     selectedModelSelection: 'selection',
   });
   unpack({ baseBranchForWorktree: 'baseBranch', compactBeforeSend: 'compact' });
   unpack({ attachments: 'attachments', messageText: 'messageText', threadContexts: '_threads' });
-  find('let{sendInFlight:«sending»}=«_t»,«...»«approvalsRef»=(0,«react».useRef)(«approvals»)');
   find('let «targets»=«_c».multipleModelSelections,');
   find('let «typed»=«_f»?«_f».prompt:«promptRef».current,');
   find('dispatchMode:«mode»,freshContext:«fresh»!==void 0})');
@@ -60,14 +68,7 @@ function patchRouting(frontend) {
   find('(`Could not open a fresh composer`)),description:«describe»(«_e»,«translate»)??void 0');
   find('let «_e»=«cause»(«failure»);', { repeated: true });
 
-  // The commands of the send function. T3's own send is the pattern for ours.
   const send = find('«_m»=«send»({environmentId:«environment»,input:{threadId:«thread»,message:{messageId:«messageId»,role:`user`,attachments:');
-  const hooks = find('let «send»=«useCommand»(«_b»,«quiet»),');
-  find('=«useCommand»(«commands».uploadFeedback,');
-  find('=«useAction»(«config».refreshProviders,');
-  replace(hooks, hooks + `routerRead=${n.useAction}(${n.commands}.routerInspect,${n.quiet}),` +
-    `routerClassify=${n.useCommand}(${n.commands}.routerClassify,${n.quiet}),` +
-    `routerInterrupt=${n.useCommand}(${n.commands}.interruptTurn,${n.quiet}),`);
 
   const [head, tail] = prepared.split(`,${n.text}=`);
   const values = `provider:${n.provider},model:${n.model},models:${n.models},effort:${n.effort},text:${n.messageText}||`;
@@ -145,8 +146,8 @@ let ${n.text}=${tail.replace(values, () => `provider:routerPeer?.driverKind??${n
   const config = find('modelSelection:«selection»,titleSeed:«title»,');
   replace(config, config.replace('modelSelection:', 'modelSelection:route?.selection??')
     .replace(`titleSeed:${n.title},`, () => `...route?{}:{titleSeed:${n.title}},`));
-  const end = find('«_x»||(«_s»(«_e»=>«_e»===«_d»?null:«_e»),!«queues»&&«_i»()&&«_r»())},«_c»[«#»]=«_k»');
-  replace(end, end.replace('())},', '())}finally{await route?.dispose()}},'));
+  const end = find('«_x»||(«_s»(«_e»=>«_e»===«_d»?null:«_e»),!«queues»&&«_i»()&&«_r»())}');
+  replace(end, end.replace('())}', '())}finally{await route?.dispose()}}'));
   chat.prepend('import {routerPrepare,requestedRouter as routerRequested} from "/router-submission.mjs";\n');
   chat.save();
 }
@@ -158,7 +159,7 @@ function patchDraft(frontend) {
   // accessor so the enhancement button can replace wording without touching uploads.
   unpack({ forceExpandedOnMobile: '_mobile', composerDraftTarget: 'draftKey', activeThreadId: 'composerThread', activeProjectId: 'composerProject' });
   find('readPrompt:()=>«readDraft»(«_n»),commitPrompt:«_e»=>{let «_t»=«findDraft»(«_n»);«_t»!==null&&«store».getState().setPrompt(«_t»,«_e»)}');
-  const composer = find('(«_k»=«makeSelection»(«_j»,«_i»,«_o»),«_c»[«#»]=«_j»,«_c»[«#»]=«_i»,«_c»[«#»]=«_o»,«_c»[«#»]=«_k»):«_k»=«_c»[«#»];');
+  const composer = find('«_o»=«_m».modelOptionsForDispatch,«_k»;«...»(«_k»=«makeSelection»(«_j»,«_i»,«_o»),«_c»[«#»]=«_j»,«_c»[«#»]=«_i»,«_c»[«#»]=«_o»,«_c»[«#»]=«_k»):«_k»=«_c»[«#»];');
   replace(composer, composer + `routerTrackDraft(${n.draftKey},${n.composerThread},${n.composerProject});`);
   chat.append(`
 function routerTrackDraft(draftKey,thread,project){
