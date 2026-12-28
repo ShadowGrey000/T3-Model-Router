@@ -1,6 +1,6 @@
 // The limits of all accounts in Thread Details: the figures of T3's own Usage page in the look
 // of a terminal, after the system24 theme. router.css has the style. The installer copies this one function into T3's code, so everything it needs is inside it.
-function AllCodexUsage(props, { getProviders, useShowUsed, Section, NativeUsage, Icon, runtime, now = Date.now() }) {
+function AllCodexUsage(props, { getProviders, useShowUsed, Section, NativeUsage, Icon, runtime, now = Date.now(), groupBy = "limit", onGroupByChange }) {
  const providers = getProviders(props.environmentId, props.cwd);
  const showUsed = useShowUsed();
  const { jsx, jsxs, Fragment } = runtime;
@@ -144,30 +144,62 @@ function AllCodexUsage(props, { getProviders, useShowUsed, Section, NativeUsage,
   }, key);
  };
 
+ const byAccount = groupBy === "account";
+ const order = { session: 0, weekly: 1, monthly: 2 };
+ const familyOf = window => /^3p-/i.test(window.id ?? "") ? 1 : 0;
+ const compareWindow = (a, b) => familyOf(a) - familyOf(b)
+  || (order[a.kind] ?? 3) - (order[b.kind] ?? 3);
+
+ // All limits of one account, grouped under its name.
+ const renderAccount = (provider, entry) => {
+  const windows = windowsOf(provider).filter(window => Number.isFinite(window.usedPercent));
+  if (!windows.length) return null;
+  const members = windows.map(window => effective(provider, window))
+   .sort((a, b) => compareWindow(a.window, b.window));
+  const name = nameOf(provider);
+  return jsxs("div", {
+   className: "t3-router-account",
+   children: [
+    jsx("div", {
+     className: "t3-router-account-head", "data-active": isActive(provider), title: name,
+     children: jsx("span", { children: name })
+    }),
+    ...members.map((member, i) => renderLimit({
+     key: `${member.window.kind}:${member.window.id ?? i}:${i}`,
+     label: labelOf(member.window),
+     members: [member]
+    }, entry, false))
+   ]
+  }, provider.instanceId);
+ };
+
  const renderProvider = entry => {
   const accounts = providers.filter(provider => provider.driver === entry.driver && provider.enabled !== false
    && (!entry.reportedOnly || windowsOf(provider).length));
   if (!accounts.length) return null;
-  const limits = new Map();
-  for (const provider of accounts) {
-   for (const window of windowsOf(provider)) {
-    if (!Number.isFinite(window.usedPercent)) continue;
-    const full = `${window.kind}:${window.id}`;
-    let key = entry.driver === "codex" && window.id !== "individual" ? window.kind : full;
-    if (limits.get(key)?.members.some(member => member.provider === provider)) key = full;
-    if (!limits.has(key)) limits.set(key, { key, label: labelOf(window), members: [] });
-    limits.get(key).members.push(effective(provider, window));
+  let body;
+  if (byAccount) {
+   body = accounts.map(provider => renderAccount(provider, entry)).filter(Boolean);
+  } else {
+   const limits = new Map();
+   for (const provider of accounts) {
+    for (const window of windowsOf(provider)) {
+     if (!Number.isFinite(window.usedPercent)) continue;
+     const full = `${window.kind}:${window.id}`;
+     let key = entry.driver === "codex" && window.id !== "individual" ? window.kind : full;
+     if (limits.get(key)?.members.some(member => member.provider === provider)) key = full;
+     if (!limits.has(key)) limits.set(key, { key, label: labelOf(window), members: [] });
+     limits.get(key).members.push(effective(provider, window));
+    }
    }
+   const groups = [...limits.values()].sort((a, b) => compareWindow(a.members[0].window, b.members[0].window));
+   // The account that resets first comes first, as on T3's page.
+   for (const { members } of groups) {
+    members.sort((a, b) => (timeOf(a.window) ?? Infinity) - (timeOf(b.window) ?? Infinity) || nameOf(a.provider).localeCompare(nameOf(b.provider)));
+   }
+   body = groups.map(group => renderLimit(group, entry, accounts.length > 1));
   }
-  const order = { session: 0, weekly: 1, monthly: 2 };
-  const family = limit => /^(?:weekly:|session:)?3p-/.test(limit.key) ? 1 : 0;
-  const groups = [...limits.values()].sort((a, b) => family(a) - family(b)
-   || (order[a.members[0].window.kind] ?? 3) - (order[b.members[0].window.kind] ?? 3));
-  // The account that resets first comes first, as on T3's page.
-  for (const { members } of groups) {
-   members.sort((a, b) => (timeOf(a.window) ?? Infinity) - (timeOf(b.window) ?? Infinity) || nameOf(a.provider).localeCompare(nameOf(b.provider)));
-  }
-  const silent = accounts.filter(provider => !groups.some(group => group.members.some(member => member.provider === provider)));
+  const silent = accounts.filter(provider => !windowsOf(provider).some(window => Number.isFinite(window.usedPercent)));
   const shared = accounts.filter(provider => accounts.some(other => other !== provider && identityOf(other) === identityOf(provider)));
   return jsxs("fieldset", {
    className: "t3-router-limits", "aria-label": entry.name + " usage",
@@ -178,7 +210,7 @@ function AllCodexUsage(props, { getProviders, useShowUsed, Section, NativeUsage,
      Icon ? jsx(Icon, { driverKind: entry.driver, displayName: entry.name, showBadge: false, className: "size-3.5 shrink-0", iconClassName: "size-3.5" }) : null,
      entry.name
     ] }),
-    ...groups.map(group => renderLimit(group, entry, accounts.length > 1)),
+    ...body,
     shared.length ? jsx("p", { className: "t3-router-limit-note", children: "Same sign-in: " + shared.map(nameOf).join(", ") }) : null,
     silent.length ? jsx("p", { className: "t3-router-limit-note", children: "Limits unavailable: " + silent.map(nameOf).join(", ") }) : null
    ]
@@ -186,12 +218,24 @@ function AllCodexUsage(props, { getProviders, useShowUsed, Section, NativeUsage,
  };
 
  const sections = drivers.map(renderProvider).filter(Boolean);
+ const orderToggle = jsxs("div", {
+  className: "t3-router-limits-order", role: "group", "aria-label": "Order usage limits",
+  children: [
+   jsx("span", { children: "order" }),
+   jsxs("div", {
+    children: [
+     jsx("button", { type: "button", "aria-pressed": !byAccount, onClick: () => onGroupByChange?.("limit"), children: "by limit" }),
+     jsx("button", { type: "button", "aria-pressed": byAccount, onClick: () => onGroupByChange?.("account"), children: "by account" })
+    ]
+   })
+  ]
+ }, "order");
  const active = providers.find(isActive);
  const activeShown = active && active.enabled !== false && (active.driver === "codex"
   || ["claudeAgent", "antigravity"].includes(active.driver) && windowsOf(active).length > 0);
  return jsxs(Fragment, {
   children: [
-   sections.length ? jsx(Section, { headingId: "all-usage", showHeading: false, title: "Usage limits", children: jsx(Fragment, { children: sections }) }, "all") : null,
+   sections.length ? jsx(Section, { headingId: "all-usage", showHeading: false, title: "Usage limits", children: jsxs(Fragment, { children: [orderToggle, ...sections] }) }, "all") : null,
    activeShown ? null : jsx(NativeUsage, props, "original")
   ]
  });

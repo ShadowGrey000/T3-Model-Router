@@ -238,6 +238,21 @@ function patchUsageBars(frontend) {
   find('(0,«react».useRef)(«_v»)', { repeated: true });
   chat.append(`
 ${AllCodexUsage.toString()}
+const routerUsageOrderKey="t3-router-usage-order",routerUsageOrderListeners=new Set();
+let routerUsageOrderFallback="limit";
+function getRouterUsageOrder(){
+  try{ return localStorage.getItem(routerUsageOrderKey)==="account"?"account":"limit"; }catch{ return routerUsageOrderFallback; }
+}
+function setRouterUsageOrder(next){
+  const value=next==="account"?"account":"limit";
+  routerUsageOrderFallback=value;
+  try{ value==="account" ? localStorage.setItem(routerUsageOrderKey,"account") : localStorage.removeItem(routerUsageOrderKey); }catch{}
+  for(const listener of routerUsageOrderListeners) listener();
+}
+function subscribeRouterUsageOrder(listener){
+  routerUsageOrderListeners.add(listener);
+  return ()=>routerUsageOrderListeners.delete(listener);
+}
 function RouterUsage(props){
   // The times until a reset count down while nothing else changes.
   const [,tick]=${n.react}.useState(0);
@@ -245,9 +260,10 @@ function RouterUsage(props){
     const timer=setInterval(()=>tick(Date.now()),30000);
     return ()=>clearInterval(timer);
   },[]);
+  const groupBy=${n.react}.useSyncExternalStore(subscribeRouterUsageOrder,getRouterUsageOrder);
   const runtime=${n.jsx},providers=${n.visible}(${n.useValue}(${n.config}.providersValueAtom(props.environmentId))??${n.none},props.cwd),showUsed=${n.useSetting}(${n.showUsed});
   try{
-    return AllCodexUsage(props,{getProviders:()=>providers,useShowUsed:()=>showUsed,Section:${n.section},NativeUsage:${n.usage},Icon:${n.icon},runtime});
+    return AllCodexUsage(props,{getProviders:()=>providers,useShowUsed:()=>showUsed,Section:${n.section},NativeUsage:${n.usage},Icon:${n.icon},runtime,groupBy,onGroupByChange:setRouterUsageOrder});
   }catch{ return runtime.jsx(${n.usage},props); }
 }
 `);
