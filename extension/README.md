@@ -11,7 +11,7 @@ T3 Code has no plugin system for its interface, but it can load the interface fr
 | Where | What |
 | --- | --- |
 | First line of the message box | Account, model and effort. **Running** during a task, **Next** between tasks |
-| Thread Details | A card for each limit of the Codex, Claude and Antigravity accounts: the total left, the pace, and a bar per account with the time until its reset. At rest only the bars show, in the accent color. Point at a card for the rest, or click it to keep it |
+| Thread Details | A card for each provider's Codex, Claude and Antigravity accounts: total left, pace, and reset times, with an **order** toggle (`by limit` / `by account`) above the cards. At rest only the bars and headings show, in the accent color. Point at a card for the rest, or click it to keep it |
 | Top right of the chat | **Running now** shows the account, model and effort while Thread Details is closed. Click the compact card to expand it in narrow windows |
 | Right edge of the chat | Arrows move to the previous or next prompt. Point at the counter for a list, then pick a prompt or choose **Load earlier prompts** |
 | Model picker | The lowest remaining limit of each account |

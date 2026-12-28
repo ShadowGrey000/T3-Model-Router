@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.10.0
+
+**New**
+
+- Thread Details has an **order** toggle (`by limit` / `by account`) above the usage limit cards. Switch to **by account** to group each account's session, weekly and monthly limits under its own name inside each provider card. The choice is saved in T3 Code.
+
 ## 1.9.2
 
 **New**

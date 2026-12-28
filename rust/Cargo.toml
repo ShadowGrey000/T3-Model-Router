@@ -1,6 +1,6 @@
 [package]
 name = "t3-model-router"
-version = "1.9.2"
+version = "1.10.0"
 edition = "2024"
 license-file = "../LICENSE"
 default-run = "Router"

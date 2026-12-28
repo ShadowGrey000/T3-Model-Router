@@ -33,7 +33,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | `-SkipExtension` | Install without the extension |
 | `-Theme` | Also install the system24 theme, without asking |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.9.2` | Install a specific release |
+| `-Version v1.10.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Adds the theme only together with `-Theme`. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
