@@ -7,7 +7,7 @@ T3 Model Router sits between your prompt and [T3 Code](https://t3.codes). It spl
 
 It has a Windows desktop app, a command line tool, an MCP server for manual routing, and an extension that routes regular T3 Code desktop submissions before a model starts.
 
-[Install](#install) · [T3 Code version](#t3-code-version) · [What it does](#what-it-does) · [Features](#features) · [App structure](#structure-of-the-application) · [Extension structure](#structure-of-the-t3-code-extension) · [Guide](docs/GUIDE.md)
+[Install](#install) · [Choose what to install](#choose-what-to-install) · [T3 Code version](#t3-code-version) · [What it does](#what-it-does) · [Features](#features) · [App structure](#structure-of-the-application) · [Extension structure](#structure-of-the-t3-code-extension) · [Guide](docs/GUIDE.md)
 
 ![The General page. A map shows one prompt split into three tasks, the account and model step for each, your approval, and the results. The settings for each step are beside it.](docs/screenshots/general.png)
 
@@ -23,15 +23,24 @@ irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/in
 
 Or download **[Install-T3-Model-Router.cmd](https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/Install-T3-Model-Router.cmd)** and double-click it. It does the same thing. The files are not code-signed, so Windows may ask you to confirm.
 
-The installer:
+### Choose what to install
+
+The command asks which of these you want. Enter one number or several, such as `1,2`.
+
+| | What you get | Preview |
+| --- | --- | --- |
+| **1. T3 Model Router** | The desktop app, the MCP server and the T3 Code extension that routes your messages | [![The General page of the app, with a map from one prompt to three tasks](docs/screenshots/general.png)](docs/screenshots/general.png) |
+| **2. T3 Code system24** | The [theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme) for all of T3 Code. It asks for the look, system24 or SHADOW, and the accent color | [![A T3 Code chat with the system24 theme](https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/main/docs/system24.png)](https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/main/docs/system24.png) [![The same chat with the SHADOW theme](https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/main/docs/shadow.png)](https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/main/docs/shadow.png) |
+| **3. Account usage** | The limits of all your Codex, Claude and Antigravity accounts in Thread Details, without the router. The extension of 1 includes it | [![Usage cards of three providers, ordered by limit and by account](docs/screenshots/account-usage.png)](docs/screenshots/account-usage.png) |
+
+For the router, the installer:
 
 1. Downloads the release and verifies its SHA-256 checksum.
 2. Installs the app in `%LOCALAPPDATA%\T3 Model Router` and adds it to the Start menu.
 3. Adds the accounts you have enabled in T3 Code.
 4. Registers the MCP server in T3 Code, so chats can use the router.
 5. Asks before it installs the T3 Code extension.
-6. Asks if you also want the [system24 theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme) for T3 Code, with an accent color you choose. The router works the same without it.
-7. Checks that the router and the MCP server answer.
+6. Checks that the router and the MCP server answer.
 
 Then open T3 Code, turn on **Router** beside the paperclip and send a normal message in a new or existing chat. Automatic routing starts off. Plans wait for confirmation until you enable **Run without asking**. With Router off, start a message with `/route` to route it once.
 
@@ -39,13 +48,13 @@ Then open T3 Code, turn on **Router** beside the paperclip and send a normal mes
 | --- | --- |
 | 64-bit Windows | Everything. No administrator access |
 | T3 Code with a signed-in provider | Running work. Previews work without it |
-| Node.js | The extension. The installer offers to install it when it is missing |
+| Node.js | The extension and account usage. The installer offers to install it when it is missing |
 
-Run the same command to update. Your settings and history are kept. To remove everything, run `Install-T3-Model-Router.cmd -Uninstall`. The [installation guide](docs/INSTALL.md) covers manual setup and troubleshooting.
+Run the same command to update. Enter updates the parts you have. Your settings and history are kept. To remove everything, run `Install-T3-Model-Router.cmd -Uninstall`. The [installation guide](docs/INSTALL.md) covers manual setup and troubleshooting.
 
 ## T3 Code version
 
-Router 1.10.0 is tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.11.0 is tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |

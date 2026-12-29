@@ -14,11 +14,12 @@ foreach ($name in 'LOCALAPPDATA', 'APPDATA', 'T3CODE_HOME', 'PSModulePath', 'T3_
 function Assert($ok, $what) { if (!$ok) { throw "Install test failed: $what" } }
 function Read-Json($path) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json }
 # Like the one-line install on a new PC: the script runs as text while Windows blocks script files.
-function Invoke-Setup([string]$options) {
+# `$typed` answers its questions.
+function Invoke-Setup([string]$options, [string]$typed) {
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $command = "`$ErrorActionPreference = 'Stop'; if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Script files are not blocked' }; " +
         "& ([scriptblock]::Create((Get-Content -LiteralPath '$PSScriptRoot\install.ps1' -Raw))) $options"
-    & $shell -NoProfile -ExecutionPolicy Restricted -Command $command | Out-Host
+    $typed | & $shell -NoProfile -ExecutionPolicy Restricted -Command $command | Out-Host
     Assert ($LASTEXITCODE -eq 0) "setup $options"
 }
 # The double-click file, as started from PowerShell 7. It must survive replacing and removing itself.
@@ -83,6 +84,39 @@ try {
     Assert (!(Test-Path "$app\Router.exe") -and !(Test-Path "$app\Control Center")) 'programs removed'
     Assert (Test-Path "$app\bindings.local.json") 'settings kept'
     if ($T3App) { Assert (!(Read-Json "$userdata\desktop-settings.json").customFrontend) 'bundled frontend restored' }
+
+    # The question: an unknown number asks again, and Enter takes the router.
+    Invoke-Setup "-Package '$Package' -SkipExtension" "9`n`n"
+    Assert (Test-Path "$app\RouterCli.exe") 'Enter installs the router'
+    Invoke-Setup '-Uninstall -Yes'
+    if ($T3App) {
+        # Account usage alone: no programs and no MCP server.
+        Invoke-Setup "-Package '$Package'" "3`n"
+        Assert (!(Test-Path "$app\RouterCli.exe")) 'usage needs no router'
+        Assert (!(Read-Json "$userdata\settings.json").mcpServers.'t3-model-router') 'usage adds no MCP entry'
+        $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
+        Assert (!(Test-Path "$folder\router-composer.js")) 'usage adds no router controls'
+        $chat = @(Get-ChildItem -LiteralPath "$folder\assets" -Filter 'ChatView-*.js')
+        Assert ((Get-Content -LiteralPath $chat[0].FullName -Raw).Contains('RouterUsage')) 'usage cards added'
+        & node.exe --check $chat[0].FullName
+        Assert ($LASTEXITCODE -eq 0) 'usage syntax'
+        $config = Read-Json "$(Split-Path $folder)\bridge.json"
+        Assert ($config.only -eq 'usage' -and !$config.missing) 'usage bridge'
+        Assert (Get-Process -Id (Get-Content "$(Split-Path $folder)\bridge.pid")) 'usage bridge runs'
+
+        # The extension replaces it, and is not replaced by it.
+        Invoke-Setup "-Package '$Package' -Install router,usage -Yes"
+        $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
+        Assert (Test-Path "$folder\router-composer.js") 'extension replaces usage'
+        Invoke-Setup "-Package '$Package' -Install usage -Yes"
+        Assert ((Read-Json "$userdata\desktop-settings.json").customFrontend.directory -eq $folder) 'extension stays'
+        Invoke-Setup '-Uninstall -Yes'
+
+        Invoke-Setup "-Package '$Package' -Install usage -Yes"
+        Invoke-Setup '-Uninstall -Yes'
+        Assert (!(Read-Json "$userdata\desktop-settings.json").customFrontend) 'usage removed'
+        Assert (!(Test-Path "$app\Control Center")) 'usage files removed'
+    }
     Write-Host 'Install, update and removal work'
 } finally {
     foreach ($name in $keep.Keys) { [Environment]::SetEnvironmentVariable($name, $keep[$name]) }

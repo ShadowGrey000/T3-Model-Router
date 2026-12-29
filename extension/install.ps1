@@ -8,11 +8,13 @@
   The router folder with bindings.local.json. Defaults to the repository.
 .PARAMETER Cli
   Defaults to RouterCli.exe in the router folder. Source checkouts can build it with Cargo.
+.PARAMETER Usage
+  Add only the limits of all accounts in Thread Details. Needs no router app, only the extension folder in Root.
 .PARAMETER Activate
   Select the new frontend in T3 Code's settings. T3 Code must be closed.
 #>
 [CmdletBinding()]
-param([string]$Root, [string]$Cli, [switch]$Activate)
+param([string]$Root, [string]$Cli, [switch]$Usage, [switch]$Activate)
 $ErrorActionPreference = 'Stop'
 if (!$Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Root = (Resolve-Path -LiteralPath $Root).Path
@@ -25,7 +27,7 @@ $bundle = Join-Path $parent (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
 $t3 = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.t3' }
 $settings = Join-Path $t3 'userdata\desktop-settings.json'
 
-if (!$Cli) {
+if (!$Usage -and !$Cli) {
     $Cli = Join-Path $Root 'RouterCli.exe'
     if (!(Test-Path -LiteralPath $Cli -PathType Leaf)) {
         $manifest = Join-Path $Root 'rust\Cargo.toml'
@@ -40,14 +42,16 @@ if (!$Cli) {
         $Cli = Join-Path $Root 'rust\target\release\RouterCli.exe'
     }
 }
-$Cli = (Resolve-Path -LiteralPath $Cli).Path
+if (!$Usage) { $Cli = (Resolve-Path -LiteralPath $Cli).Path }
 New-Item -ItemType Directory -Force $parent | Out-Null
-$frontend = & $node (Join-Path $here 'prepare.cjs') $resources $bundle $Root (Join-Path $bundle 'RouterCli.exe')
+$prepare = Join-Path $here 'prepare.cjs'
+$frontend = if ($Usage) { & $node $prepare --usage $resources $bundle }
+else { & $node $prepare $resources $bundle $Root (Join-Path $bundle 'RouterCli.exe') }
 if ($LASTEXITCODE) {
     if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force }
     throw 'The extension could not be prepared for this T3 Code build'
 }
-Copy-Item -LiteralPath $Cli -Destination (Join-Path $bundle 'RouterCli.exe')
+if (!$Usage) { Copy-Item -LiteralPath $Cli -Destination (Join-Path $bundle 'RouterCli.exe') }
 
 # Start the bridge at sign-in without a console window.
 $bridge = Join-Path $bundle 'bridge.cjs'
@@ -65,7 +69,8 @@ $shortcut.WorkingDirectory = $bundle
 $shortcut.Save()
 
 if ($Activate) {
-    & $Cli --root $Root connect-t3 --frontend $frontend --json | Out-Null
+    if ($Usage) { & $node $prepare --select $settings $frontend }
+    else { & $Cli --root $Root connect-t3 --frontend $frontend --json | Out-Null }
     if ($LASTEXITCODE) { throw 'T3 Code settings could not be updated' }
 }
 # Remove earlier bundles and their bridges. Keep the one T3 Code still uses until it is switched.

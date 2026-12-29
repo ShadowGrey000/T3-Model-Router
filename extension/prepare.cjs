@@ -11,7 +11,11 @@ const { installStamp } = require('./update.cjs');
 // Builds the extension was tried with. Other builds work when the patches find everything
 // they need, and the check then says that the build is untested.
 const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640', '0.1.18-nightly.20261223.6656', '0.1.19-nightly.20261226.6833'];
-const pageFiles = { 'composer.js': 'router-composer.js', 'submission.mjs': 'router-submission-core.mjs', 'submission-ui.mjs': 'router-submission.mjs', 'router.css': 'router-panel.css' };
+const pageFiles = { 'recover.js': 'router-recover.js', 'router.css': 'router-panel.css', 'composer.js': 'router-composer.js', 'submission.mjs': 'router-submission-core.mjs', 'submission-ui.mjs': 'router-submission.mjs' };
+// With `only: 'usage'` the page gets the limit bars and nothing that needs the router app.
+const usagePageFiles = ['recover.js', 'router.css'];
+const wanted = only => only ? features.filter(({ id }) => id === only) : features;
+const essential = only => only ?? 'routing';
 
 /** Reads the interface of an installed T3 Code: its version, a fingerprint and every file by path. */
 function readInterface(resources) {
@@ -35,7 +39,7 @@ function readInterface(resources) {
 }
 
 /** Patches the files that need it, in a temporary folder. Returns them and the features that do not fit. */
-function patchInterface(files) {
+function patchInterface(files, only) {
   const names = [...files.keys()].filter(name => /^assets\/[^/]+$/.test(name)).map(name => name.slice(7));
   const read = name => files.get('assets/' + name);
   const chosen = new Set(Object.keys(marks).flatMap(prefix => locate(names, read, prefix)));
@@ -44,16 +48,16 @@ function patchInterface(files) {
   try {
     fs.mkdirSync(path.join(trial, 'assets'));
     for (const name of chosen) fs.writeFileSync(file(name), read(name));
-    const missing = applyFeatures(trial);
+    const missing = applyFeatures(trial, { list: wanted(only) });
     return { missing, patched: new Map([...chosen].map(name => [name, fs.readFileSync(file(name))]).filter(([name, data]) => !data.equals(read(name)))) };
   } finally { fs.rmSync(trial, { recursive: true, force: true }); }
 }
 
 /** Every file of the custom interface. With `plain`, T3's own files stay as they are. */
-function buildInterface({ version, files, fingerprint }, { port, token }, plain) {
+function buildInterface({ version, files, fingerprint }, { port, token, only }, plain) {
   const { missing, patched } = plain
-    ? { missing: features.map(({ id, label }) => ({ id, label, reason: 'The changed page did not open' })), patched: new Map() }
-    : patchInterface(files);
+    ? { missing: wanted(only).map(({ id, label }) => ({ id, label, reason: 'The changed page did not open' })), patched: new Map() }
+    : patchInterface(files, only);
   const result = new Map(files);
   const imports = {};
   // Nightly caches hashed assets across custom frontend reloads. Map every
@@ -62,16 +66,17 @@ function buildInterface({ version, files, fingerprint }, { port, token }, plain)
     result.set('assets/' + name, data);
     imports['/assets/' + name] = '/assets/' + name + '?router=' + createHash('sha256').update(data).digest('hex').slice(0, 16);
   }
-  for (const [name, target] of Object.entries(pageFiles)) result.set(target, fs.readFileSync(path.join(__dirname, name)));
+  for (const [name, target] of Object.entries(pageFiles)) if (!only || usagePageFiles.includes(name)) result.set(target, fs.readFileSync(path.join(__dirname, name)));
   const gateway = { port, token, version, build: fingerprint, missing: missing.map(({ id, label }) => ({ id, label })) };
   result.set('router-gateway.mjs', Buffer.from(`export const gateway = ${JSON.stringify(gateway)};\n`));
   const html = files.get('index.html').toString('utf8');
   if (!html.includes('<head>') || !html.includes('</head>')) throw Error('The page has no document head');
-  // composer.js reports a page that did not open because of one of these errors.
+  // recover.js reports a page that did not open because of one of these errors.
   const head = '<script>window.__routerErrors=0;addEventListener("error",e=>{if(e.message||e.target?.tagName==="SCRIPT")window.__routerErrors++},true)</script>' +
     '<script type="importmap">' + JSON.stringify({ imports }) + '</script>';
+  const scripts = ['recover', ...only ? [] : ['composer']].map(name => `<script type="module" src="/router-${name}.js"></script>`).join('');
   result.set('index.html', Buffer.from(html.replace('<head>', () => '<head>' + head)
-    .replace('</head>', () => '<link rel="stylesheet" href="/router-panel.css"><script type="module" src="/router-composer.js"></script></head>')));
+    .replace('</head>', () => '<link rel="stylesheet" href="/router-panel.css">' + scripts + '</head>')));
   return { files: result, missing };
 }
 
@@ -119,13 +124,16 @@ function rebuild(bundle, plain) {
   saveConfig(bundle, { ...config, stamp, version: current.version });
 }
 
-const doesNotFit = (version, missing) => Error(`The extension does not fit T3 Code ${version}. Check for a router update. The desktop app and MCP server remain available.\n${missing.find(({ id }) => id === 'routing').reason}`);
+function requireFit(version, missing, only) {
+  const gap = missing.find(({ id }) => id === essential(only));
+  if (gap) throw Error(`${only ? 'Account usage' : 'The extension'} does not fit T3 Code ${version}. Check for a router update.${only ? '' : ' The desktop app and MCP server remain available.'}\n${gap.reason}`);
+}
 
 /** Tries the patches without changing anything. */
-function checkBuild(resources) {
+function checkBuild(resources, only) {
   const current = readInterface(resources);
-  const { missing } = patchInterface(current.files);
-  if (missing.some(({ id }) => id === 'routing')) throw doesNotFit(current.version, missing);
+  const { missing } = patchInterface(current.files, only);
+  requireFit(current.version, missing, only);
   if (missing.length) {
     console.log(`T3 Code ${current.version} fits, except for: ${missing.map(({ label }) => label).join(', ')}. These are left out.`);
     for (const { label, reason } of missing) console.log(`  ${label}: ${reason}`);
@@ -133,8 +141,8 @@ function checkBuild(resources) {
     : `T3 Code ${current.version} is newer or older than the tested builds. The extension found everything it needs in it.`);
 }
 
-async function install(resources, bundle, root, cli) {
-  if (![resources, bundle, root, cli].every(value => value && path.isAbsolute(value))) {
+async function install(resources, bundle, root, cli, only) {
+  if (![resources, bundle, ...only ? [] : [root, cli]].every(value => value && path.isAbsolute(value))) {
     throw new Error('Expected absolute paths for resources, destination, router root and router CLI');
   }
   const stamp = installStamp(resources);
@@ -146,8 +154,8 @@ async function install(resources, bundle, root, cli) {
   });
   await new Promise(resolve => slot.close(resolve));
   const token = randomBytes(32).toString('hex');
-  const { files, missing } = buildInterface(current, { port, token });
-  if (missing.some(({ id }) => id === 'routing')) throw doesNotFit(current.version, missing);
+  const { files, missing } = buildInterface(current, { port, token, only });
+  requireFit(current.version, missing, only);
   const frontend = path.join(bundle, 'frontend');
   fs.mkdirSync(bundle);
   writeInterface(frontend, files);
@@ -155,12 +163,25 @@ async function install(resources, bundle, root, cli) {
   for (const name of ['bridge.cjs', 'update.cjs', 'archive.cjs', 'prepare.cjs', 'patches', ...Object.keys(pageFiles)]) {
     fs.cpSync(path.join(__dirname, name), path.join(bundle, name), { recursive: true });
   }
-  saveConfig(bundle, { port, token, root, cli, resources, stamp, version: current.version, fingerprint: current.fingerprint, missing });
+  saveConfig(bundle, { port, token, only, root, cli, resources, stamp, version: current.version, fingerprint: current.fingerprint, missing });
   console.log(frontend);
 }
 
+/** Selects a custom interface in T3 Code's desktop settings, or with no folder removes one inside `bundles`. */
+function select(file, frontend, bundles) {
+  const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
+  if (frontend) settings.customFrontend = { directory: frontend };
+  else if (path.resolve(settings.customFrontend?.directory ?? '/').toLowerCase().startsWith(path.resolve(bundles).toLowerCase() + path.sep)) delete settings.customFrontend;
+  else return;
+  fs.writeFileSync(file + '.new', JSON.stringify(settings, null, 2) + '\n');
+  fs.renameSync(file + '.new', file);
+}
+
 async function main([first, second, third, fourth]) {
-  if (first === '--check') return checkBuild(second);
+  if (first === '--check') return checkBuild(second, third === '--usage' ? 'usage' : undefined);
+  if (first === '--usage') return install(second, third, undefined, undefined, 'usage');
+  if (first === '--select') return select(second, third);
+  if (first === '--deselect') return select(second, null, third);
   if (first === '--rebuild') return rebuild(second, third === '--plain');
   return install(first, second, third, fourth);
 }

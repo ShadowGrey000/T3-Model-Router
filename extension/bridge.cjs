@@ -109,6 +109,7 @@ const server = createServer(async (req, res) => {
     }
     const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (!(submission ? submissions : enhancement ? enhancements : operations).has(request?.action)) return send(400, { error: 'Unknown router action' });
+    if (config.only && request.action !== 'broken') return send(400, { error: 'Only account usage is installed' });
     const channel = enhancement ? 'enhance' : request.action === 'openApp' ? 'launcher' : 'panel';
     if (!submission && !enhancement && request.action === 'broken') {
       // Only the page that is installed now can ask for this, and only once.

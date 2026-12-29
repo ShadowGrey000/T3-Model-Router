@@ -20,6 +20,12 @@ T3 Code has no plugin system for its interface, but it can load the interface fr
 
 The account, model and effort come from T3 Code's live run data. When work moves to a different target, the indicators follow that run or delegated task. Changes made with the controls apply to new requests in all projects.
 
+## Account usage alone
+
+Option 3 of the installer adds only the usage cards in Thread Details (`install.ps1 -Usage`). The copy then has one changed T3 Code file, no router controls and no routing, and needs no router app. The bridge still runs, because it fits the copy to T3 Code after an update. It refuses every other request.
+
+![Usage cards of three providers, ordered by limit and by account](../docs/screenshots/account-usage.png)
+
 ## Automatic submissions
 
 Enable **Router** and send an ordinary message from a new draft or idle chat. When Router is off, `/route <request>` or a leading “Use t3-model-router” enables it for that message. The hook reads the saved setting on each eligible send. **ConfirmFirst** approves the plan and T3 still prompts for its own permissions.
@@ -38,6 +44,7 @@ T3 builds this frontend from internal, version-specific assets. After a T3 updat
 | 2 | `patches/thread-ui.cjs` | Adds the account, model and effort line, the card in the chat and the limits |
 | 3 | `patches/account-limit.cjs` | Adds the remaining limit to the model picker |
 | 4 | `composer.js`, `router.css` | Added to the page as its own script and styles |
+| | `recover.js` | Asks the bridge for T3's own files when the changed page does not open |
 | 5 | `install.ps1` | Starts the bridge, adds it to sign-in, and selects the copy in T3 Code |
 
 `patches/features.cjs` lists the features and adds each one completely or not at all. `patches/names.cjs` finds the files and variables that the patches use. `patches/prompt-rail.cjs` adds prompt navigation. `patches/working-target.cjs` finds the running account and model. `patches/sidebar-usage.cjs` draws the limit bars.

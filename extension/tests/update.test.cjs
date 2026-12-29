@@ -7,6 +7,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { fingerprintTree } = require('../archive.cjs');
 const { applyFeatures, features } = require('../patches/features.cjs');
+const { buildInterface } = require('../prepare.cjs');
 const { watchInstall } = require('../update.cjs');
 const { places, patched } = require('./t3-code.cjs');
 
@@ -104,6 +105,35 @@ function archive(target, files, beside = /$^/) {
   header.writeUInt32LE(4, 0); header.writeUInt32LE(json.length + 8, 4); header.writeUInt32LE(json.length + 4, 8); header.writeUInt32LE(json.length, 12);
   fs.writeFileSync(target, Buffer.concat([header, json, ...data]));
 }
+
+test('account usage alone changes one file and needs no router', () => {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'router-usage-'));
+  try {
+    const files = new Map([['index.html', Buffer.from('<html><head></head></html>')], ...Object.entries(places)
+      .map(([name, code]) => [`assets/${name}-1.js`, Buffer.from('/*' + code.join('\n').replace(/«(\w+)»/g, '$1') + '*/')])]);
+    const make = plain => buildInterface({ version: '1', files, fingerprint: 'f' }, { port: 1, token: 't', only: 'usage' }, plain);
+    const { files: page, missing } = make();
+    assert.deepEqual(missing, []);
+    const changed = [...files.keys()].filter(name => name.startsWith('assets/') && !page.get(name).equals(files.get(name)));
+    assert.deepEqual(changed, ['assets/ChatView-1.js']);
+    assert.match(page.get(changed[0]).toString(), /RouterUsage/);
+    assert.doesNotMatch(page.get(changed[0]).toString(), /routerPrepare|RouterComposer/);
+    assert.deepEqual([...page.keys()].filter(name => name.startsWith('router-')).sort(), ['router-gateway.mjs', 'router-panel.css', 'router-recover.js']);
+    assert.doesNotMatch(page.get('index.html').toString(), /router-composer/);
+    assert.deepEqual(make(true).missing.map(({ id }) => id), ['usage']);
+
+    // T3's other settings stay, and only a folder of ours is taken out again.
+    const settings = path.join(box, 'desktop-settings.json'), read = () => JSON.parse(fs.readFileSync(settings, 'utf8'));
+    const run = (...args) => assert.equal(spawnSync(process.execPath, [path.join(__dirname, '../prepare.cjs'), ...args]).status, 0);
+    fs.writeFileSync(settings, '\uFEFF{"updateChannel":"nightly"}');
+    run('--select', settings, path.join(box, 'bundles', 'one', 'frontend'));
+    assert.deepEqual(read(), { updateChannel: 'nightly', customFrontend: { directory: path.join(box, 'bundles', 'one', 'frontend') } });
+    run('--deselect', settings, path.join(box, 'other'));
+    assert.ok(read().customFrontend);
+    run('--deselect', settings, path.join(box, 'bundles'));
+    assert.deepEqual(read(), { updateChannel: 'nightly' });
+  } finally { fs.rmSync(box, { recursive: true, force: true }); }
+});
 
 test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, async t => {
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'router-update-'));

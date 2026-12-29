@@ -138,6 +138,9 @@ fn extension(data: &Path) -> Check {
         let labels: Vec<_> = missing.iter().map(|feature| s(&feature["label"])).collect();
         if missing.iter().any(|feature| feature["id"] == "routing") {
             check(NAME, State::Problem, "This T3 Code build changed the code it connects to. Messages are sent without routing.", UPDATE)
+        } else if config["only"] == "usage" {
+            check(NAME, State::Note, "Shows account usage only. Messages are not routed before they are sent.",
+                "Run the installer and choose T3 Model Router to add the Router switch.")
         } else if !labels.is_empty() {
             check(NAME, State::Note, format!("Works, but this T3 Code build has no place for: {}", labels.join(", ")), UPDATE)
         } else {
@@ -217,6 +220,9 @@ mod tests {
         assert_eq!(partial.state, State::Note);
         assert!(partial.detail.contains("prompt navigation"));
         assert_eq!(with(json!({"missing":[{"id":"routing","label":"routing"}]})).state, State::Problem);
+        let usage = with(json!({"only":"usage","missing":[]}));
+        assert_eq!(usage.state, State::Note);
+        assert!(usage.detail.contains("usage only"));
         assert_eq!(with(json!({"problem":"no page"})).state, State::Problem);
     }
 }

@@ -55,7 +55,7 @@ jobs:
 
           version="${GITHUB_REF_NAME#v}"
           awk -v version="$version" '/^## /{show = ($2 == version); next} show' CHANGELOG.md > notes.md
-          cat >> notes.md <<'NOTES'
+          sed "s/@TAG@/$GITHUB_REF_NAME/g" >> notes.md <<'NOTES'
 
           ### Install
 
@@ -64,5 +64,29 @@ jobs:
           ```powershell
           irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1 | iex
           ```
+
+          It asks which of these you want. Enter one number or several, such as `1,2`.
+
+          #### 1. T3 Model Router
+
+          The desktop app, the MCP server and the T3 Code extension that routes your messages.
+
+          ![The General page of the app](https://raw.githubusercontent.com/ShadowGrey000/T3-Model-Router/@TAG@/docs/screenshots/general.png)
+
+          ![A routed request running in T3 Code](https://raw.githubusercontent.com/ShadowGrey000/T3-Model-Router/@TAG@/docs/screenshots/extension.png)
+
+          #### 2. T3 Code system24
+
+          The [theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme) for all of T3 Code, as system24 or SHADOW, with an accent color you choose.
+
+          ![T3 Code with the system24 theme](https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/v1.0.1/docs/system24.png)
+
+          ![T3 Code with the SHADOW theme](https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/v1.0.1/docs/shadow.png)
+
+          #### 3. Account usage
+
+          The limits of all your Codex, Claude and Antigravity accounts in Thread Details. The extension of 1 includes it.
+
+          ![Usage cards ordered by limit and by account](https://raw.githubusercontent.com/ShadowGrey000/T3-Model-Router/@TAG@/docs/screenshots/account-usage.png)
           NOTES
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "T3 Model Router $GITHUB_REF_NAME" --notes-file notes.md

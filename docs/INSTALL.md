@@ -14,6 +14,16 @@ irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/in
 
 `Install-T3-Model-Router.cmd` from the [latest release](https://github.com/ShadowGrey000/T3-Model-Router/releases/latest) does the same when you double-click it.
 
+It asks what to install:
+
+| | Part |
+| --- | --- |
+| 1 | T3 Model Router: the app, the MCP server and the T3 Code extension |
+| 2 | T3 Code system24: the theme. Its own installer asks for the look and the accent color. T3 Code can stay open for this one |
+| 3 | Account usage: the limits of all accounts in Thread Details. It needs Node.js, but no router. The extension of 1 includes it |
+
+[See each one](../README.md#choose-what-to-install). Enter one number or several, such as `1,3`. Enter alone installs the router, or updates what you have.
+
 T3 Code must be closed because it rewrites its settings while it is open. If it is running, the installer asks you to close it and waits.
 
 | What changes | Where |
@@ -21,8 +31,8 @@ T3 Code must be closed because it rewrites its settings while it is open. If it 
 | Programs, settings and history | `%LOCALAPPDATA%\T3 Model Router` |
 | Start menu entry | `T3 Model Router` |
 | MCP server `t3-model-router` | `~\.t3\userdata\settings.json`. Other entries are not touched |
-| [system24 theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme), if you agree | `~\.t3\userdata\themes\system24.json`, and the default theme in `~\.t3\userdata\settings.json` |
-| Extension, if you agree | `%LOCALAPPDATA%\T3 Model Router\Control Center`, a sign-in shortcut for its bridge, and the custom frontend in `~\.t3\userdata\desktop-settings.json` |
+| [system24 theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme), if you choose it | `~\.t3\userdata\themes`, and the default theme in `~\.t3\userdata\settings.json` |
+| Extension or account usage | `%LOCALAPPDATA%\T3 Model Router\Control Center`, a sign-in shortcut for its bridge, and the custom frontend in `~\.t3\userdata\desktop-settings.json` |
 
 ### Options
 
@@ -30,12 +40,13 @@ Pass options to the `.cmd` file or to `install.ps1`.
 
 | Option | Effect |
 | --- | --- |
+| `-Install router,theme,usage` | Install these without the question. Also takes numbers, such as `-Install 1,3` |
 | `-SkipExtension` | Install without the extension |
-| `-Theme` | Also install the system24 theme, without asking |
+| `-Theme` | Same as `-Install router,theme` |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.10.0` | Install a specific release |
+| `-Version v1.11.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
-| `-Yes` | Answer yes to every question. Adds the theme only together with `-Theme`. Stops if T3 Code is open |
+| `-Yes` | Answer yes to every question. Installs the router unless you use `-Install` or `-Theme`. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |
 
 ## After installing
@@ -63,6 +74,12 @@ Run the same command again, or `Install-T3-Model-Router.cmd` in the install fold
 ```
 
 This removes the programs, the MCP entry, the extension and the shortcuts, and returns T3 Code to its own interface. It asks before deleting your settings and history. The system24 theme stays. [Its page](https://github.com/ShadowGrey000/T3-Code-system24-Theme#remove) says how to remove it.
+
+If you installed only account usage, there is no router folder with this file. Close T3 Code and run:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1))) -Uninstall
+```
 
 ## Manual setup
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.11.0
+
+**New**
+
+- The installer asks what you want: **1** T3 Model Router, **2** the [T3 Code system24](https://github.com/ShadowGrey000/T3-Code-system24-Theme) theme with its look and accent color, **3** account usage. Choose one or several, such as `1,2`. The theme's own installer on Windows asks the same.
+- **Account usage** can be installed without the router. It adds the limits of all your Codex, Claude and Antigravity accounts to Thread Details and nothing else.
+- `-Install router,theme,usage` chooses without the question.
+
+**Changed**
+
+- Enter at the question updates the parts you have. The separate question about the theme is gone.
+
 ## 1.10.0
 
 **New**
