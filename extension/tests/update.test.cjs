@@ -173,10 +173,15 @@ test('an update of T3 Code rebuilds the page in place', { timeout: 60000 }, asyn
   service = spawn(process.execPath, [path.join(bundle, 'bridge.cjs')], { stdio: 'ignore', windowsHide: true });
   await until('the bridge starts', () => fs.existsSync(path.join(bundle, 'bridge.pid')));
 
-  release('1.0.1', { 'fonts/a.txt': null, 'fonts/large.zst': 'large font' });
+  // Simulate an update that changes the emitted helper calls as well as file names.
+  const direct = Object.fromEntries(Object.keys(places).map(name => [
+    `assets/${name}-1.0.1.js`, script(name).replace(/\(0,(\w+\.\w+)\)\(/g, '$1('),
+  ]));
+  release('1.0.1', { ...direct, 'fonts/a.txt': null, 'fonts/large.zst': 'large font' });
   assert.equal((await ask({ action: 'status' }))[0], 503, 'an old page is not used with a new T3 Code');
   await rebuilt('1.0.1');
   assert.deepEqual([config().port, config().token, config().missing], [first.port, first.token, []]);
+  assert.match(fs.readFileSync(path.join(page, 'assets/ChatView-1.0.1.js'), 'utf8'), /jsx\.jsx\(RouterUsage,/);
   const names = fs.readdirSync(path.join(page, 'assets'));
   assert.ok(names.every(name => name.endsWith('-1.0.1.js')) && names.length === 4, names.join());
   assert.ok(!fs.existsSync(path.join(page, 'fonts/a.txt')), 'files of the old page are gone');

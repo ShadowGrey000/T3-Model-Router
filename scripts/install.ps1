@@ -24,7 +24,12 @@
 .PARAMETER Yes
   Answer yes to every question. Installs the router unless you use -Install or -Theme. Stops if T3 Code or the router is still open.
 .PARAMETER Uninstall
-  Remove the router, its MCP entry, the extension and the usage cards. Settings and history stay unless you agree to delete them.
+  Also -Remove. Remove the router, its MCP entry, the extension and the usage cards.
+.PARAMETER CleanInstall
+  Verify a fresh package, remove the old installation, then install again.
+.PARAMETER Keep
+  For removal or clean install, keep All, Data (settings), History, or None.
+  Without this option, ask first. With -Yes alone, keep both.
 #>
 [CmdletBinding()]
 param(
@@ -35,7 +40,9 @@ param(
     [switch]$SkipExtension,
     [switch]$Theme,
     [switch]$Yes,
-    [switch]$Uninstall
+    [Alias('Remove')][switch]$Uninstall,
+    [Alias('Clean')][switch]$CleanInstall,
+    [ValidateSet('All','Data','History','None')][string]$Keep
 )
 # A child scope, so running this through iex leaves the caller's session as it was.
 & {
@@ -384,57 +391,95 @@ param(
     if (![Environment]::Is64BitOperatingSystem -or $env:OS -ne 'Windows_NT') { throw 'T3 Model Router needs 64-bit Windows.' }
     if (Test-Path -LiteralPath (Join-Path $Directory '.git')) { throw "$Directory is a source checkout. Choose another folder." }
 
-    if ($Uninstall) {
-        if (!(Test-Path -LiteralPath (Join-Path $Directory 'RouterCli.exe'))) {
-            if ((Get-Extension) -ne 'usage') { throw "T3 Model Router is not installed in $Directory" }
-            Write-Title 'Removing account usage'
-            Wait-Closed
+    $installed = Test-Path -LiteralPath (Join-Path $Directory 'RouterCli.exe') -PathType Leaf
+    $usageOnly = !$installed -and (Get-Extension) -eq 'usage'
+    $personal = 'bindings.local.json', 'routes.json', 'availability.local.json'
+    $history = 'missions', 'mission.local.json'
+    $saved = @($personal + $history | Where-Object { Test-Path -LiteralPath (Join-Path $Directory $_) })
+    # A custom folder may have unrelated files with names like routes.json.
+    $receipt = Join-Path $Directory '.t3-router-data'
+    $owned = $installed -or $Directory -eq $data -or (Test-Path -LiteralPath $receipt -PathType Leaf)
+    if ($Uninstall -and ($CleanInstall -or $Install -or $Theme)) { throw 'Choose either removal or installation.' }
+    if ($Keep -and !$Uninstall -and !$CleanInstall) { throw 'Use -Keep with -Remove or -CleanInstall.' }
+    Write-Title 'T3 Model Router setup'
+    if (!$Yes -and !$Install -and !$Theme -and !$CleanInstall -and !$Uninstall -and ($installed -or $usageOnly -or $saved)) {
+        do {
+            $action = (Read-Answer '1 Install or update [Enter]   2 Clean install   3 Remove   Q Quit').Trim()
+        } until ($action -match '^[123q]?$')
+        if ($action -eq 'q') { return }
+        $CleanInstall = $action -eq '2'
+        $Uninstall = $action -eq '3'
+    }
+
+    function Remove-Router {
+        if ($installed) {
+            $null = Invoke-Router 'disconnect-t3'
+            $null = Invoke-Router 'disconnect-t3', '--extension', $bundles
+        } elseif ($usageOnly) {
             # Without Node.js the setting stays. T3 Code uses its own interface when the folder is gone.
             if ($node = Find-Node) {
                 $prepare = Get-ChildItem -Path "$bundles\*\prepare.cjs" | Select-Object -Last 1
                 & $node $prepare.FullName --deselect (Join-Path $t3Home 'userdata\desktop-settings.json') $bundles
             }
+        }
+        if ($installed -or $usageOnly) {
             Stop-Bridge
             foreach ($path in $bundles, $bridgeLink) {
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
             }
-            if (!(Get-ChildItem -LiteralPath $data -Force)) { Remove-Item -LiteralPath $data }
-            Write-End 'Done.'
-            return
         }
-        Write-Title 'Removing T3 Model Router'
-        Wait-Closed
-        $null = Invoke-Router 'disconnect-t3'
-        $null = Invoke-Router 'disconnect-t3', '--extension', $bundles
-        Stop-Bridge
-        foreach ($name in $programs + $folders + 'install.ps1', 'Install-T3-Model-Router.cmd') {
+        $remove = @()
+        if ($installed) {
+            $remove += $programs + $folders + 'install.ps1', 'Install-T3-Model-Router.cmd'
+            if (Test-Path -LiteralPath $appLink) { Remove-Item -LiteralPath $appLink -Force }
+        }
+        if ($owned) {
+            $remove += '.router.lock', '.mission.lock'
+            if ($Keep -in 'None','History') { $remove += $personal }
+            if ($Keep -in 'None','Data') { $remove += $history }
+            if ($Keep -eq 'None') { $remove += '.t3-router-data' }
+            elseif ($installed -and $Directory -ne $data) { Set-Content -LiteralPath $receipt -Value 'T3 Model Router' }
+        }
+        foreach ($name in $remove) {
             $path = Join-Path $Directory $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
         }
-        foreach ($path in $bundles, $appLink, $bridgeLink) {
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+        if ($owned -and (Test-Path -LiteralPath $Directory) -and !(Get-ChildItem -LiteralPath $Directory -Force)) { Remove-Item -LiteralPath $Directory }
+    }
+    if ($Uninstall -or $CleanInstall) {
+        if (!$owned -and $saved) { throw "Cannot identify router data in $Directory. Choose the router installation folder." }
+        if ($Uninstall -and !$installed -and !$usageOnly -and !$saved) { Write-End 'Nothing to remove.'; return }
+        if (!$Keep -and !$Yes -and $saved) {
+            Write-Step 'Router data' 'Settings, accounts, availability and routing rules'
+            Write-Step 'History' 'Requests, plans, results and activity records'
+            do {
+                $choice = (Read-Answer 'Keep which? 1 Both [Enter]   2 Data only   3 History only   4 Neither   Q Quit').Trim()
+            } until ($choice -match '^[1-4q]?$')
+            if ($choice -eq 'q') { return }
+            if ($choice) { $Keep = @('All','Data','History','None')[[int]$choice - 1] }
         }
-        # Never delete personal data without a typed yes, even with -Yes.
-        if (!$Yes -and (Confirm-Choice 'Also delete your router settings and history?' $false)) {
-            foreach ($name in 'missions', 'routes.json', '.router.lock', '.mission.lock') {
-                $path = Join-Path $Directory $name
-                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
-            }
-            Get-ChildItem -LiteralPath $Directory -File -Filter '*.local.json' | Remove-Item -Force
-        } else {
-            Write-Step 'Settings kept' $Directory
+        if (!$Keep) { $Keep = 'All' }
+        $delete = @{ All = ''; Data = 'history'; History = 'settings and routing data'; None = 'settings, routing data and history' }
+        Write-Step 'Location' $Directory
+        if ($saved -and $delete[$Keep] -and !(Confirm-Choice "Permanently delete router $($delete[$Keep])?" $false)) {
+            Write-End 'Cancelled. Nothing changed.'
+            return
         }
-        if ((Test-Path -LiteralPath $Directory) -and !(Get-ChildItem -LiteralPath $Directory -Force)) { Remove-Item -LiteralPath $Directory }
+    }
+    if ($Uninstall) {
+        Wait-Closed
+        Remove-Router
         Write-End 'Done.'
         return
     }
 
-    Write-Title 'T3 Model Router setup'
     if ($Install) {
         $chosen = @(Resolve-Parts ($Install -join ','))
         if (!$chosen) { throw "'$($Install -join ',')' is not a choice. Use router, theme and usage, or 1, 2 and 3." }
     } elseif ($Theme) {
         $chosen = 'router', 'theme'
+    } elseif ($CleanInstall) {
+        if ($usageOnly) { $chosen = @('usage') } else { $chosen = @('router') }
     } elseif ($Yes) {
         $chosen = @('router')
     } else {
@@ -447,6 +492,7 @@ param(
     }
     $router = $chosen -contains 'router'
     $usage = $chosen -contains 'usage'
+    if ($CleanInstall -and !$router -and (!$usage -or $installed)) { throw 'Include router for a clean install of the router.' }
     if ($usage -and !$router -and (Get-Extension) -eq 'full') {
         Write-Note 'The router extension you have already shows account usage. Choose 1 to update it.'
         $usage = $false
@@ -458,7 +504,7 @@ param(
     try {
         # Missing or sample accounts mean a first install.
         $bindings = Join-Path $Directory 'bindings.local.json'
-        $first = !(Test-Path -LiteralPath $bindings) -or (Get-Content -LiteralPath $bindings -Raw) -match 'codex_instance_id_from_t3'
+        $first = ($CleanInstall -and $Keep -in 'None','History') -or !(Test-Path -LiteralPath $bindings) -or (Get-Content -LiteralPath $bindings -Raw) -match 'codex_instance_id_from_t3'
         $t3 = Test-Path -LiteralPath (Join-Path $t3Home 'userdata')
         $missingT3 = 'T3 Code has not been set up for this Windows user. Install and open it once, then run this again.'
         $extension = $false
@@ -467,7 +513,11 @@ param(
         # 1. Find the files: beside this script, in a given ZIP, or in the release.
         #    An installed copy of this script fetches the release, so running it updates the router.
         if ($router -or $usage) {
-            $beside = $here -and (Test-Path -LiteralPath (Join-Path $here 'RouterCli.exe')) -and ($first -or $here -ne $Directory)
+            if (!$Package -and $here -and $Version -eq 'latest' -and !(Test-Path -LiteralPath (Join-Path $here 'RouterCli.exe')) -and
+                (Test-Path -LiteralPath (Join-Path $here $zipName)) -and (Test-Path -LiteralPath (Join-Path $here "$zipName.sha256"))) {
+                $Package = Join-Path $here $zipName
+            }
+            $beside = $here -and (Test-Path -LiteralPath (Join-Path $here 'RouterCli.exe')) -and ((!$CleanInstall -and $first) -or $here -ne $Directory)
             if (!$Package -and $beside) {
                 $source = $here
             } else {
@@ -490,6 +540,21 @@ param(
             }
         }
 
+        if ($CleanInstall) {
+            # Validate the replacement before disconnecting a working installation.
+            foreach ($name in $folders) {
+                if (!(Test-Path -LiteralPath (Join-Path $source $name) -PathType Container)) { throw "Incomplete package. Missing $name." }
+            }
+            foreach ($name in $programs + 'install.ps1', 'Install-T3-Model-Router.cmd', 'bindings.local.json', 'routes.json', 'extension\prepare.cjs', 'extension\install.ps1') {
+                $item = Get-Item -LiteralPath (Join-Path $source $name)
+                if ($item.PSIsContainer -or !$item.Length) { throw "Invalid package file $name." }
+            }
+            foreach ($name in 'bindings.local.json', 'routes.json') {
+                $null = Get-Content -LiteralPath (Join-Path $source $name) -Raw | ConvertFrom-Json
+            }
+            Wait-Closed
+            Remove-Router
+        }
         if ($router) {
             # 2. Install the app. Settings, routes and history stay as they are.
             Start-Step 'App' 'copying'

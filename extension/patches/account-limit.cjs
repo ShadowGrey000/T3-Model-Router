@@ -23,9 +23,12 @@ function patchPicker(frontend) {
   const { names: n, find, replace } = picker;
   const button = find('«button»=(0,«jsx».jsx)(«_i»,{className:«style»,"data-provider-accent-color":«props».entry.accentColor,');
   find('«aria»=«_r»||«_a»?«label»:«props».entry.displayName');
-  const icon = find('«_c»[«#»]=«icon»):«icon»=«_c»[«#»];let «button»;«_c»[«#»]!==«_i»||«_c»[«#»]!==«_d»||«_c»[«#»]!==«props».entry.accentColor');
-  const split = icon.indexOf(`let ${n.button};`);
-  replace(icon, icon.slice(0, split) + `
+  const cached = '«_c»[«#»]=«icon»):«icon»=«_c»[«#»]';
+  const check = '«_c»[«#»]!==«_i»||«_c»[«#»]!==«_d»||«_c»[«#»]!==«props».entry.accentColor';
+  // The next memo check can share the previous statement via a comma.
+  const icon = find(cached + (picker.has(cached + ',' + check) ? ',' : ';let «button»;') + check);
+  const split = icon.indexOf(']', icon.indexOf('):') + 2) + 1;
+  replace(icon, icon.slice(0, split) + `;
     const overallLimit=accountLimit(${n.props}.entry.snapshot?.usageLimits);
     ${n.aria}+=" · "+overallLimit.detail;
     ${n.label}+=" · "+overallLimit.detail;
@@ -33,7 +36,7 @@ function patchPicker(frontend) {
       className:"t3-account-limit","aria-hidden":true,
       style:{color:overallLimit.color},children:overallLimit.text
     })]});
-    ` + icon.slice(split));
+    ` + icon.slice(split + 1));
   replace(button, button.replace(`className:${n.style},`, () => `className:${n.style}+" t3-account-button",`));
   picker.append('\n' + accountLimit.toString() + '\n');
   picker.save();

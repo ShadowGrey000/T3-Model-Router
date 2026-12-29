@@ -6,6 +6,8 @@ T3 Code has no plugin system for its interface, but it can load the interface fr
 
 **Tested builds** [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). T3 gives its internal variables new names whenever its interface changes. The patches find those names from the code around them, so a build that only renames things works without a router update. Every place must be found exactly once. If T3 changed the code itself, the feature that needs it is left out and the others stay. The installer only stops when routing does not fit. The check cannot prove that an untested build behaves the same, so the installer says when a build is untested.
 
+Nightly 0.1.19-nightly.20261229.6978 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. Live chat behavior still needs verification.
+
 ## What it adds
 
 | Where | What |

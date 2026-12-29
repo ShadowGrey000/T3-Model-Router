@@ -5,7 +5,7 @@
   Nothing outside the temporary folder changes. With -T3App, the T3 Code extension is
   installed too. It reads that T3 Code folder and never writes to it.
 #>
-param([Parameter(Mandatory)][string]$Package, [string]$T3App)
+param([Parameter(Mandatory)][string]$Package, [string]$T3App, [switch]$SkipThemeTest)
 $ErrorActionPreference = 'Stop'
 $box = Join-Path ([IO.Path]::GetTempPath()) ('router install ' + [guid]::NewGuid())
 $local = "$box\Local"; $app = "$local\T3 Model Router"; $userdata = "$box\t3\userdata"
@@ -54,6 +54,7 @@ try {
             Assert ($LASTEXITCODE -eq 0) "$asset syntax"
         }
         $bridge = Read-Json "$(Split-Path $folder)\bridge.json"
+        Assert (!$bridge.missing) 'all frontend features fit'
         $answer = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/panel" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"status"}'
         Assert ($answer.mode.autoRoute -eq $false) 'bridge answers'
         $submit = Invoke-RestMethod "http://127.0.0.1:$($bridge.port)/submission" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($bridge.token)" } -Body '{"action":"enabled"}'
@@ -67,9 +68,9 @@ try {
 
     # An update keeps the settings.
     & "$app\RouterCli.exe" --root $app mode --auto-route true --json | Out-Null
-    Invoke-Installed ($options + '-Theme')
+    if ($SkipThemeTest) { Invoke-Installed $options } else { Invoke-Installed ($options + '-Theme') }
     Assert ((Read-Json "$app\bindings.local.json").AutoRoute -eq $true) 'settings survive an update'
-    Assert ((Read-Json "$userdata\themes\system24.json").name -eq 'system24') 'theme installed'
+    if (!$SkipThemeTest) { Assert ((Read-Json "$userdata\themes\system24.json").name -eq 'system24') 'theme installed' }
     if ($T3App) {
         Assert (@(Get-ChildItem "$app\Control Center" -Directory).Count -eq 1) 'old extension removed'
         $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
@@ -78,17 +79,33 @@ try {
         Assert ($submit.enabled -eq $true) 'updated submission reads existing Router switch'
     }
 
+    New-Item -ItemType Directory -Path "$app\missions\activity\v2\history" -Force | Out-Null
+    Set-Content "$app\missions\activity\v2\history\sample.txt" 'saved'
+    Set-Content "$app\mission.local.json" '{}'
+    Set-Content "$app\unrelated.local.json" '{}'
+    Invoke-Setup '' "3`n4`nn`n"
+    Assert ((Test-Path "$app\Router.exe") -and (Test-Path "$app\mission.local.json")) 'cancel before any changes'
     Invoke-Installed '-Uninstall', '-Yes'
     $settings = Read-Json "$userdata\settings.json"
     Assert ($settings.mcpServers.other -and !$settings.mcpServers.'t3-model-router') 'MCP entry removed'
     Assert (!(Test-Path "$app\Router.exe") -and !(Test-Path "$app\Control Center")) 'programs removed'
     Assert (Test-Path "$app\bindings.local.json") 'settings kept'
+    Assert (Test-Path "$app\missions\activity\v2\history\sample.txt") 'history kept by default'
     if ($T3App) { Assert (!(Read-Json "$userdata\desktop-settings.json").customFrontend) 'bundled frontend restored' }
 
     # The question: an unknown number asks again, and Enter takes the router.
-    Invoke-Setup "-Package '$Package' -SkipExtension" "9`n`n"
+    Invoke-Setup "-Package '$Package' -SkipExtension" "1`n9`n`n"
     Assert (Test-Path "$app\RouterCli.exe") 'Enter installs the router'
-    Invoke-Setup '-Uninstall -Yes'
+    Invoke-Setup "-Package '$Package' -SkipExtension" "2`n3`ny`n"
+    Assert (!(Read-Json "$app\bindings.local.json").AutoRoute) 'clean install resets settings'
+    Assert ((Test-Path "$app\missions\activity\v2\history\sample.txt") -and (Test-Path "$app\mission.local.json")) 'history only includes legacy plans'
+    & "$app\RouterCli.exe" --root $app mode --auto-route true --json | Out-Null
+    Invoke-Installed ($options + '-CleanInstall', '-Keep', 'Data')
+    Assert ((Read-Json "$app\bindings.local.json").AutoRoute) 'clean install keeps data'
+    Assert (!(Test-Path "$app\missions\activity\v2\history\sample.txt") -and !(Test-Path "$app\mission.local.json")) 'history reset'
+    Invoke-Setup '-Remove -Keep None -Yes'
+    Assert (!(Test-Path "$app\bindings.local.json") -and !(Test-Path "$app\routes.json") -and !(Test-Path "$app\missions")) 'remove both'
+    Assert (Test-Path "$app\unrelated.local.json") 'unrelated files remain'
     if ($T3App) {
         # Account usage alone: no programs and no MCP server.
         Invoke-Setup "-Package '$Package'" "3`n"

@@ -4,6 +4,8 @@ You need 64-bit Windows. Administrator access is not required.
 
 The extension needs Node.js and a **T3 Code Nightly** build that it fits. It is tested with [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). The installer checks other builds and says when one is untested. When T3 Code changed too much, it skips the extension and sets up the rest.
 
+Nightly 0.1.19-nightly.20261229.6978 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. Live chat behavior still needs verification.
+
 ## One command
 
 Close T3 Code, then run this in PowerShell:
@@ -14,7 +16,9 @@ irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/in
 
 `Install-T3-Model-Router.cmd` from the [latest release](https://github.com/ShadowGrey000/T3-Model-Router/releases/latest) does the same when you double-click it.
 
-It asks what to install:
+If setup finds an installation or saved router data, it offers **Install or update**, **Clean install** and **Remove**. Enter selects the first option. A fresh setup goes straight to the component list.
+
+When the launcher, installer, ZIP and checksum are together in the release folder, the launcher uses that local package. A standalone launcher downloads setup.
 
 | | Part |
 | --- | --- |
@@ -46,10 +50,12 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | `-SkipExtension` | Install without the extension |
 | `-Theme` | Same as `-Install router,theme` |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.12.0` | Install a specific release |
+| `-Version v1.13.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Installs the router unless you use `-Install` or `-Theme`. Stops if T3 Code is open |
-| `-Uninstall` | Remove the router |
+| `-Remove` or `-Uninstall` | Remove the router and its T3 Code integration |
+| `-CleanInstall` or `-Clean` | Unpack and check the package before removing and reinstalling the router, or standalone account usage if that is all you installed |
+| `-Keep All`, `Data`, `History` or `None` | Select what survives a clean install or removal. With `-Yes`, the default is `All` |
 
 ## After installing
 
@@ -69,13 +75,25 @@ T3 Code can be updated on its own. The extension fits itself to the new version,
 
 Run the same command again, or `Install-T3-Model-Router.cmd` in the install folder. It keeps your settings, routing rules and history, and replaces the programs and the extension.
 
-## Remove
+## Clean install or remove
+
+The same setup menu handles both operations. To go straight to one, use one of these commands with T3 Code and the router closed.
 
 ```powershell
-& "$env:LOCALAPPDATA\T3 Model Router\Install-T3-Model-Router.cmd" -Uninstall
+& "$env:LOCALAPPDATA\T3 Model Router\Install-T3-Model-Router.cmd" -CleanInstall
+& "$env:LOCALAPPDATA\T3 Model Router\Install-T3-Model-Router.cmd" -Remove
 ```
 
-This removes the programs, the MCP entry, the extension and the shortcuts, and returns T3 Code to its own interface. It asks before deleting your settings and history. The system24 theme stays. [Its page](https://github.com/ShadowGrey000/T3-Code-system24-Theme#remove) says how to remove it.
+Removal clears the programs, router MCP entry, extension and shortcuts. Clean install then installs a fresh copy. Both leave T3 Code conversations, provider sign-ins and the [separate theme](https://github.com/ShadowGrey000/T3-Code-system24-Theme#remove) alone.
+
+| What to keep | What survives |
+| --- | --- |
+| `All` (Enter) | Routing data and history |
+| `Data` | Settings, account mappings, availability and routing rules |
+| `History` | Requests, plans, results and the activity folder, including its view preferences |
+| `None` | Neither category |
+
+Setup asks for confirmation before deleting either category. Declining cancels the entire operation. For unattended use, `-Yes` keeps both unless you explicitly add a different `-Keep` value. For example, `-CleanInstall -Keep History -Yes` resets settings and imports accounts from T3 Code again.
 
 If you installed only account usage, there is no router folder with this file. Close T3 Code and run:
 

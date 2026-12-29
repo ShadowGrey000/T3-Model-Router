@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.0
+
+- Setup now offers update, clean install and removal with separate choices for routing data and request history.
+- The extension recognizes direct React calls, shared memo statements and the updated prompt navigation callback in T3 Code Nightly 6978. Compatibility checks ignore helpers added by earlier patches.
+
 ## 1.12.0
 
 **Changed**

@@ -1,11 +1,12 @@
 @echo off
-rem T3 Model Router setup. Double-click to install or update. Add -Uninstall to remove.
+rem Double-click for setup, or pass -Remove or -CleanInstall and -Keep All, Data, History or None.
 setlocal
 set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 rem Started from PowerShell 7, this would load the wrong modules. Windows PowerShell sets its own.
 set "PSModulePath="
 set "SETUP=%~dp0install.ps1"
 if exist "%~dp0RouterCli.exe" if exist "%SETUP%" goto run
+if exist "%~dp0T3-Model-Router-Windows-x64.zip" if exist "%~dp0T3-Model-Router-Windows-x64.zip.sha256" if exist "%SETUP%" goto run
 
 set "SETUP=%TEMP%\t3-model-router-setup-%RANDOM%%RANDOM%.ps1"
 "%PS%" -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest -UseBasicParsing https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1 -OutFile $env:SETUP"

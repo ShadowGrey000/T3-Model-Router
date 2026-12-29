@@ -138,7 +138,7 @@ function checkBuild(resources, only) {
     console.log(`T3 Code ${current.version} fits, except for: ${missing.map(({ label }) => label).join(', ')}. These are left out.`);
     for (const { label, reason } of missing) console.log(`  ${label}: ${reason}`);
   } else console.log(tested.includes(current.version) ? `T3 Code ${current.version} is supported.`
-    : `T3 Code ${current.version} is newer or older than the tested builds. The extension found everything it needs in it.`);
+    : `T3 Code ${current.version} passed all requested patch checks. Live chat behavior is unverified on this build.`);
 }
 
 async function install(resources, bundle, root, cli, only) {

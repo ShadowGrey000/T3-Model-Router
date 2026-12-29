@@ -36,7 +36,10 @@ function openAsset(frontend, prefix) {
   const files = locate(fs.readdirSync(assets), name => fs.readFileSync(path.join(assets, name), 'utf8'), prefix);
   if (files.length !== 1) throw Error(`Unsupported T3 Code interface: expected one ${prefix}, found ${files.length}`);
   const file = path.join(assets, files[0]);
-  let source = fs.readFileSync(file, 'utf8');
+  // Later features must not discover their React or JSX names in earlier helpers.
+  const marker = '\n/* T3 Model Router helpers */\n';
+  const [original, ...helpers] = fs.readFileSync(file, 'utf8').split(marker);
+  let source = original;
   const names = {};
   const fail = (problem, place) => { throw Error(`Unsupported T3 Code interface: ${prefix} ${problem} ${place}`); };
 
@@ -64,10 +67,18 @@ function openAsset(frontend, prefix) {
     });
     return { groups, expression: new RegExp(parts.join(''), 'g') };
   }
-  /** Finds one place, learns its names and returns its exact text. With `repeated`, several equal places are fine. */
-  function find(pattern, { repeated = false } = {}) {
+  // Bundlers emit imported helpers as either (0,ns.method)(...) or ns.method(...).
+  // Match both spellings without rewriting the bundle or relaxing uniqueness.
+  function matches(pattern) {
+    const direct = pattern.replace(/\(0,(«\w+»\.\w+)\)\(/g, '$1(');
     const { groups, expression } = compile(pattern);
     const places = [...source.matchAll(expression)];
+    if (direct !== pattern) places.push(...source.matchAll(compile(direct).expression));
+    return { groups, places };
+  }
+  /** Finds one place, learns its names and returns its exact text. With `repeated`, several equal places are fine. */
+  function find(pattern, { repeated = false } = {}) {
+    const { groups, places } = matches(pattern);
     if (!places.length) fail('has no', pattern);
     if (places.length > 1 && !repeated) fail(`has ${places.length} places for`, pattern);
     for (const place of places) learn(Object.fromEntries(groups.map((name, i) => [name, place[i + 1]])), pattern);
@@ -87,7 +98,7 @@ function openAsset(frontend, prefix) {
     learn(Object.fromEntries(wanted.map(([property, name]) => [name, fits[0].get(property)])), place);
   }
   /** Whether a place exists, without learning from it. */
-  const has = pattern => compile(pattern).expression.test(source);
+  const has = pattern => matches(pattern).places.length > 0;
   /**
    * Continues in the async function that holds this place. Some builds keep it inside its component.
    * Others move it out, and it gets what it uses as arguments, under other names. The variables
@@ -127,9 +138,9 @@ function openAsset(frontend, prefix) {
     // Using a name that no pattern found is a mistake in the patch, never text for T3's code.
     names: new Proxy(names, { get: (all, name) => all[name] ?? fail('has no variable found for', String(name)) }),
     file, find, has, enter, unpack, exported, replace,
-    append(code) { source += code; },
+    append(code) { helpers.push(code); },
     prepend(code) { source = code + source; },
-    save() { fs.writeFileSync(file, source); },
+    save() { fs.writeFileSync(file, [source, ...helpers].join(marker)); },
   };
 }
 

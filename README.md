@@ -52,11 +52,13 @@ Then open T3 Code, turn on **Router** beside the paperclip and send a normal mes
 | T3 Code with a signed-in provider | Running work. Previews work without it |
 | Node.js | The extension and account usage. The installer offers to install it when it is missing |
 
-Run the same command to update. Enter updates the parts you have. Your settings and history are kept. To remove everything, run `Install-T3-Model-Router.cmd -Uninstall`. The [installation guide](docs/INSTALL.md) covers manual setup and troubleshooting.
+Run the same command again to **update**, **clean install** or **remove** the router. Enter updates the installed parts and keeps your settings and history. For a clean install or removal, choose whether to keep both, just routing data, just history or neither. Your T3 Code conversations and separately installed theme stay in place. See the [installation guide](docs/INSTALL.md) for command options and troubleshooting.
 
 ## T3 Code version
 
-Router 1.12.0 is tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.13.0 passed all 11 extension checks and the Windows installer tests on **T3 Code Nightly 0.1.19-nightly.20261229.6978**. Live chat behavior on this build still needs verification.
+
+Earlier releases were tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |
