@@ -32,9 +32,11 @@ sequenceDiagram
 
 The bridge accepts a bounded authenticated stdin request to RouterCli. Text, attachment references and model choices never become shell arguments. Rust uses the shared planner, AI validator, dispatch ranking, quota and result handling. The frontend supplies a catalog of ready models from its actual T3 environment so the engine can exclude incompatible targets. T3 owns the upload and execution calls, workspace bootstrap, thread history, runtime modes and approval prompts. Native handoff carries context when switching providers and the current conversation supports it.
 
-The separate thinking turn runs in the current project with plan mode and approval required. It receives the request text and eligible choices. It does not get the original chat's attachment bytes or transcript. Rust validates the decision from the matched run whether T3 provides a structured result or the provider's JSON assistant reply. Local planning and Router off use no classification run. Planning runs in its own conversation, which the extension hides in the sidebar.
+The separate thinking turn runs in the current project with approval required and a limit of 3 minutes. If it fails, the user can send the message natively. It receives the request text and eligible choices. It does not get the original chat's attachment bytes or transcript. Rust validates the decision from the matched run whether T3 provides a structured result or the provider's JSON assistant reply. Local planning and Router off use no classification run. Planning runs in its own conversation, which the extension hides in the sidebar and archives when planning ends.
 
-Each desktop submission has an independent request ID and journal scoped by environment and thread. A chat may contain several router requests. The journal binds the request and its reserved message ID to the chosen route. Rust records issuance before the frontend calls T3. Native socket retries keep the same command ID. The frontend records an execution after it can match the message to a native run with the chosen provider and model. Reopening an unresolved request can reconcile a matching terminal run. Continuations require a new explicit send after recovery. A per-thread lock serializes phase transitions and prevents overlapping native sends in one chat. Settings and quota writes use the root lock.
+The page stores the Router switch of each chat and sends it as a per-request override of `AutoRoute`. A chat that is off skips the bridge entirely.
+
+Each desktop submission has an independent request ID and journal scoped by environment and thread. A chat may contain several router requests. The journal binds the request and its reserved message ID to the chosen route. Rust records issuance before the frontend calls T3. Native socket retries keep the same command ID. The frontend records an execution after it can match the message to a native run with the chosen provider and model. The next send in a chat first closes an unresolved request. One that was never issued is canceled, and a matching terminal run is reconciled. If T3 shows no run for an issued command, the user decides. The remaining steps of the old request are not continued. A per-thread lock serializes phase transitions and prevents overlapping native sends in one chat. Settings and quota writes use the root lock.
 
 Planning turns, continuation steps and fallback attempts use native commands directly and skip the composer hook. When the provider runtime supplies `T3CODE_THREAD_ID`, the MCP server rejects a second plan from an active routed conversation or its planning thread. For runtimes without that variable, it checks the exact active prompt in the same workspace.
 
@@ -162,6 +164,7 @@ extension/
   archive.cjs          reads T3 Code's archives
   update.cjs           notices a T3 Code update, so the bridge can build the copy again
   patches/             the changes to T3 Code's interface, one feature at a time
+  chats.mjs            the Router switch of each chat
   submission.mjs       preflight, confirmation and native turn coordination
   composer.js          the controls beside the paperclip
   router.css           their styles

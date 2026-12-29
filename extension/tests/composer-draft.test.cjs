@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(require.resolve('../composer.js'), 'utf8');
-const lookup = source.slice(source.indexOf('function composerDraft('), source.indexOf('function reviewEnhancement('));
+const lookup = source.slice(source.indexOf('function chatOf('), source.indexOf('function reviewEnhancement('));
 
 function resolve(entries, pathname, sideThread, hash = '') {
   const context = {

@@ -3655,7 +3655,7 @@ impl eframe::App for App {
                         });
                     })
                     .response
-                    .on_hover_text("Route each new prompt automatically. Saved at once.");
+                    .on_hover_text("Route each new prompt automatically. The Router switch in a T3 chat can differ for that chat. Saved at once.");
                 });
             }));
         CentralPanel::default().frame(Frame::new().fill(look().bg).inner_margin(if look().classic { Margin::symmetric(28, 20) } else { Margin { left: 6, right: 12, top: 4, bottom: 2 } })).show(ctx,|ui|{

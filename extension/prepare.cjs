@@ -11,7 +11,7 @@ const { installStamp } = require('./update.cjs');
 // Builds the extension was tried with. Other builds work when the patches find everything
 // they need, and the check then says that the build is untested.
 const tested = ['0.1.18-nightly.20261221.6587', '0.1.18-nightly.20261222.6627', '0.1.18-nightly.20261222.6640', '0.1.18-nightly.20261223.6656', '0.1.19-nightly.20261226.6833'];
-const pageFiles = { 'recover.js': 'router-recover.js', 'router.css': 'router-panel.css', 'composer.js': 'router-composer.js', 'submission.mjs': 'router-submission-core.mjs', 'submission-ui.mjs': 'router-submission.mjs' };
+const pageFiles = { 'recover.js': 'router-recover.js', 'router.css': 'router-panel.css', 'composer.js': 'router-composer.js', 'chats.mjs': 'router-chats.mjs', 'submission.mjs': 'router-submission-core.mjs', 'submission-ui.mjs': 'router-submission.mjs' };
 // With `only: 'usage'` the page gets the limit bars and nothing that needs the router app.
 const usagePageFiles = ['recover.js', 'router.css'];
 const wanted = only => only ? features.filter(({ id }) => id === only) : features;

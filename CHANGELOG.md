@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.16.0
+
+**New**
+
+- The Router switch beside the paperclip now belongs to the chat it is in. Chats you have not changed follow the default for all chats. Shift+click the switch, or use **Auto-route** in the desktop app, to change that default.
+- **Cancel** beside the message box also works while a routed request runs. It stops the running step and starts no further one.
+- When AI planning fails or takes longer than 3 minutes, you can send the message without the router.
+
+**Changed**
+
+- Planning chats are archived when planning ends, so they no longer collect in the chat list. They also no longer use plan mode, which made some models write a plan file instead of the routing decision.
+
+**Fixed**
+
+- A request left unfinished, for example by reloading T3 Code while it was planning, no longer blocks the chat with "Review the conversation and send again when it is ready". The next message clears it and is sent. You are only asked when a message may have been sent and T3 does not show it.
+- A chat with the router turned off can send messages while the bridge is stopped.
+
 ## 1.15.0
 
 **New**

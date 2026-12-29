@@ -958,9 +958,9 @@ impl App {
         }
         map.step(ui, 1, "YOU SEND A PROMPT", &[node], Some(Ports::Center), |ui| {
             let effect = if on {
-                "T3 chats send new coding requests through the router."
+                "T3 chats send new coding requests through the router, except chats where you turned it off."
             } else {
-                "The router only runs when you ask for it."
+                "The router only runs in chats where you turned it on, or when you ask for it."
             };
             if switch(ui, "Automatic routing", effect, on) {
                 self.b["AutoRoute"] = json!(!on);

@@ -389,9 +389,88 @@ test('restart reconciles a receipt without sending a second command', { skip: !c
   await call('arm', { message: a.id });
   await f.send(f.command(a, { selection: a.selection(dispatch.delegateTarget) }));
   const next = f.input({ thread: a.thread });
-  await assert.rejects(f.makeRouter()(next), /Recovered the prior T3 result/);
-  assert.equal(f.messages.length, 1);
+  const route = await f.makeRouter()(next);
   assert.equal((await f.status(a)).phase, 'closed');
+  assert.equal(f.messages.length, 1);
+  await f.finish(next, route);
+  assert.equal(f.messages.length, 2);
+  assert.equal(f.prompts.length, 0);
+});
+
+test('requests that a reload left unsent do not block the chat', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  const next = f.input();
+  const left = [f.input({ thread: next.thread }), f.input({ thread: next.thread })];
+  const call = (action, i, fields) => f.request({ action, id: i.id, thread: i.thread,
+    workspace: i.workspace, environment: i.environment, ...fields });
+  await call('start', left[0], { prompt: left[0].prompt });
+  await call('start', left[1], { prompt: left[1].prompt, independent: true });
+  await call('next', left[1], { message: left[1].id });
+  await f.finish(next, await f.makeRouter()(next));
+  for (const i of left) assert.equal((await f.status(i)).phase, 'closed');
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.prompts.length, 0);
+});
+
+test('an interrupted planning turn is stopped and archived by the next message', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  await f.save({ RoutingMode: 'Auto', AiRouting: true });
+  const old = f.input();
+  const call = (action, fields) => f.request({ action, id: old.id, thread: old.thread,
+    workspace: old.workspace, environment: old.environment, ...fields });
+  assert.ok((await call('start', { prompt: old.prompt })).choice);
+  await call('thinking', { thinkingThread: 'lost-planning' });
+  const next = f.input({ thread: old.thread });
+  const stopped = [];
+  const archived = [];
+  next.native = { ...next.native, interrupt: async id => { stopped.push(id); }, archive: async id => { archived.push(id); } };
+  await f.finish(next, await f.makeRouter()(next));
+  assert.deepEqual(stopped, ['lost-planning']);
+  assert.deepEqual(archived, ['lost-planning', f.classifications[0].thread]);
+});
+
+test('a sent message that T3 does not show needs a decision, which then sends', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  const a = f.input();
+  const call = (action, fields) => f.request({ action, id: a.id, thread: a.thread,
+    workspace: a.workspace, environment: a.environment, ...fields });
+  await call('start', { prompt: a.prompt });
+  await call('next', { message: a.id });
+  await call('arm', { message: a.id });
+  f.setConfirm(false);
+  await assert.rejects(f.makeRouter()(f.input({ thread: a.thread })), /canceled/);
+  assert.equal((await f.status(a)).phase, 'issued');
+  f.setConfirm(true);
+  const next = f.input({ thread: a.thread });
+  await f.finish(next, await f.makeRouter()(next));
+  assert.equal((await f.status(a)).phase, 'closed');
+  assert.equal(f.messages.length, 1);
+});
+
+test('the switch of one chat overrides the default', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  assert.equal(await f.prepare(f.input({ enabled: false })), null);
+  assert.equal(f.calls.length, 0);
+  await f.save({ AutoRoute: false });
+  assert.equal(await f.prepare(f.input()), null);
+  const on = f.input({ enabled: true });
+  await f.finish(on, await f.prepare(on));
+  assert.equal(f.messages.length, 1);
+});
+
+test('failed planning can send the message without the router', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  await f.save({ RoutingMode: 'Auto', AiRouting: true });
+  f.setThinkingGoal('');
+  f.setConfirm('native');
+  const i = f.input();
+  assert.equal(await f.prepare(i), null);
+  assert.match(f.prompts[0][1], /Missing or invalid AI goal/);
+  assert.equal((await f.status(i)).phase, 'closed');
+  // A command stays unsent.
+  const explicit = f.input({ prompt: '/route Fix the parser', explicit: true });
+  await assert.rejects(f.prepare(explicit), /Missing or invalid AI goal/);
+  assert.equal(f.messages.length, 0);
 });
 
 test('missing bridge or incompatible model cannot fall through to native send', async () => {
@@ -456,6 +535,53 @@ test('a request waits while every account is limited, then sends once', async ()
   await route.send(f.send, f.command(route));
   await f.settled('Router completed');
   assert.equal(f.count(), 1);
+});
+
+test('canceling a running step stops it and sends no further step', async () => {
+  // The user can cancel before or after T3 shows the run.
+  for (const early of [true, false]) {
+    const f = await scripted(() => 'ready', ms => new Promise(r => setTimeout(r, Math.min(ms, 5))));
+    const interrupted = [];
+    f.input.native.interrupt = async id => {
+      interrupted.push(id);
+      f.projection.runs.at(-1).status = 'interrupted';
+    };
+    const route = await f.prepare(f.input);
+    const send = async command => { await f.send(command); f.projection.runs.at(-1).status = early ? 'queued' : 'running'; };
+    await route.send(send, f.command(route));
+    if (!early) await f.settled('Executing on codex · gpt-6.2-sol');
+    f.reports.at(-1).cancel();
+    f.projection.runs.at(-1).status = 'running';
+    await f.settled('Router canceled');
+    assert.deepEqual([...new Set(interrupted)], ['thread']);
+    assert.equal(f.calls.find(c => c.action === 'receipt').status, 'interrupted');
+    assert.equal(f.count(), 1);
+  }
+});
+
+test('slow planning ends after 3 minutes and its chat is stopped and archived', async () => {
+  const { makeSubmissionRouter } = await import('../submission.mjs');
+  let time = 0;
+  const actions = [];
+  const target = { providerInstanceId: 'slow', model: 'slow-model', options: {} };
+  const prompts = [];
+  const prepare = makeSubmissionRouter({
+    request: async ({ action }) => ({ enabled: true, ...action === 'start' && { choice: {}, thinking: [{ delegateTarget: target }] } }),
+    report() {}, uuid: () => 'planning', now: () => time, delay: async ms => { time += ms; },
+    promptUser: async (...args) => { prompts.push(args); return 'native'; },
+  });
+  const result = await prepare({
+    id: 'm', thread: 't', environment: 'e', workspace: 'w', prompt: 'Fix it', existing: false,
+    sender: { instanceId: 'slow', model: 'slow-model' }, selection: () => ({ instanceId: 'slow', model: 'slow-model' }),
+    native: {
+      classify: async () => {}, read: async () => ({ runs: [{ id: 'r', userMessageId: 'planning', status: 'running' }] }),
+      interrupt: async id => { actions.push('interrupt ' + id); }, archive: async id => { actions.push('archive ' + id); },
+    },
+  });
+  assert.equal(result, null);
+  assert.match(prompts[0][1], /longer than 3 minutes/);
+  assert.ok(time < 4 * 60 * 1000);
+  assert.deepEqual(actions, ['interrupt planning', 'archive planning']);
 });
 
 test('canceling stops the wait at once and sends nothing', async () => {

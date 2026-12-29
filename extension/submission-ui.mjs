@@ -1,5 +1,6 @@
 import { makeSubmissionRouter } from './router-submission-core.mjs';
 import { gateway } from './router-gateway.mjs';
+import { chatSwitch, setChatSwitch } from './router-chats.mjs';
 export { requestedRouter } from './router-submission-core.mjs';
 
 async function request(payload) {
@@ -73,10 +74,17 @@ function promptUser(title, text, label, choices) {
   });
 }
 
-export const routerPrepare = makeSubmissionRouter({
+const prepare = makeSubmissionRouter({
   request, promptUser,
   report: detail => window.dispatchEvent(new CustomEvent('t3-router-submission', { detail })),
   uuid: () => crypto.randomUUID(),
   now: () => Date.now(),
   delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
 });
+
+export function routerPrepare(input) {
+  const enabled = chatSwitch(input.draft, input.thread);
+  // A new chat gets its lasting ID with the first message.
+  if (enabled !== undefined) setChatSwitch(input.thread, enabled);
+  return prepare({ ...input, enabled });
+}

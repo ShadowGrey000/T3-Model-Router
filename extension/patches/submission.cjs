@@ -17,10 +17,13 @@ routerInspect:${n.command}("router-inspect",${n.effect}("EnvironmentCommands.rou
 routerClassify:${n.command}("router-classify",${n.effect}("EnvironmentCommands.routerClassify")(function*(routerInput){
   yield*${n.dispatch}({type:"thread.create",commandId:routerInput.createId,threadId:routerInput.threadId,projectId:routerInput.projectId,
     title:"Router internal: Prompt planning",modelSelection:routerInput.modelSelection,runtimeMode:"approval-required",
-    interactionMode:"plan",branch:null,worktreePath:null,createdBy:"user",creationSource:"web"});
+    interactionMode:"default",branch:null,worktreePath:null,createdBy:"user",creationSource:"web"});
   return yield*${n.sendMessage}({type:"message.dispatch",commandId:routerInput.messageId,threadId:routerInput.threadId,messageId:routerInput.messageId,
     text:routerInput.text,attachments:[],createdBy:"user",creationSource:"web",outputSchema:routerInput.outputSchema,
     dispatchMode:{type:"start_immediately"}},true);
+})),
+routerArchive:${n.command}("router-archive",${n.effect}("EnvironmentCommands.routerArchive")(function*(routerInput){
+  return yield*${n.dispatch}({type:"thread.archive",commandId:routerInput.commandId,threadId:routerInput.threadId});
 })),
 `);
   owner.save();
@@ -46,9 +49,10 @@ function patchRouting(frontend) {
   find('=«useAction»(«config».refreshProviders,');
   replace(hooks, hooks.replace('),', () => `),routerRead=${n.useAction}(${n.commands}.routerInspect,${n.quiet}),` +
     `routerClassify=${n.useCommand}(${n.commands}.routerClassify,${n.quiet}),` +
+    `routerArchive=${n.useCommand}(${n.commands}.routerArchive,${n.quiet}),` +
     `routerInterrupt=${n.useCommand}(${n.commands}.interruptTurn,${n.quiet}),`));
 
-  enter('let «_typed»=«_f»?«_f».prompt:«_p».current,', 'routerRead,routerClassify,routerInterrupt');
+  enter('let «_typed»=«_f»?«_f».prompt:«_p».current,', 'routerRead,routerClassify,routerArchive,routerInterrupt');
   unpack({
     selectedProvider: 'provider', selectedModel: 'model', selectedProviderModels: 'models', selectedPromptEffort: 'effort',
     selectedModelSelection: 'selection',
@@ -84,7 +88,7 @@ if(${n.targets}===null && (!/^\\s*\\/(?:compact|clear|new|fork|side|btw|feedback
     return result.value;
   };
   route=await routerPrepare({
-    id:${n.messageId},environment:${n.environment},thread:${n.thread},workspace:${n.project}.workspaceRoot,project:${n.project}.id,path:location.pathname,
+    id:${n.messageId},environment:${n.environment},thread:${n.thread},draft:typeof ${n.draftTarget}==="string"?${n.draftTarget}:null,workspace:${n.project}.workspaceRoot,project:${n.project}.id,path:location.pathname,
     existing:${n.isServer},attachments:${n.attachments}.length>0,explicit:routerRequested(${n.typed}),sender:${n.selection},
     prompt:${n.messageText}||"[User attached one or more files without additional text. Respond using the conversation context and the attached files.]",
     unsupported:${n.fresh}!==void 0||${n.mode}==="steer"||${n.mode}==="restart"||${n.needsWorktree}||${n.queues}||${n.approvalsRef}.current.length
@@ -93,6 +97,7 @@ if(${n.targets}===null && (!/^\\s*\\/(?:compact|clear|new|fork|side|btw|feedback
       read:threadId=>call(routerRead,{threadId}),
       classify:input=>call(routerClassify,{threadId:input.thread,projectId:input.project,
         createId:${n.uuid}(),messageId:input.message,modelSelection:input.selection,text:input.text,outputSchema:input.schema}),
+      archive:threadId=>call(routerArchive,{threadId,commandId:${n.uuid}()}),
       interrupt:threadId=>call(routerInterrupt,{threadId}),
     },
     catalog:projection=>Object.fromEntries(${n.entries}.filter(entry=>entry.enabled&&entry.isAvailable&&entry.status==="ready")

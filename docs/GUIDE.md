@@ -35,7 +35,7 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose it
 | **Route between accounts** | The AI picks between accounts of the same priority | Each kind of task follows your order in **Models → Custom** | Tasks start on the first free account |
 | **Route between models** | The AI picks the model and effort | Presets, or your own table in **Models → Custom** | One model for each account |
 
-**AI decides** in automatic desktop routing uses a separate conversation named **Router internal: Prompt planning**, hidden in the sidebar, with the configured initial thinking policy. When prompt improvement is enabled, the same classification request uses the tool thinking policy. The router validates the JSON decision through the Rust engine before the original chat starts a turn. Local rules perform the same preflight without a model call. In manual MCP routing, the chat model still supplies the decision.
+**AI decides** in automatic desktop routing uses a separate conversation in the same project, named **Router internal: Prompt planning** and archived when planning ends, with the configured initial thinking policy. When prompt improvement is enabled, the same classification request uses the tool thinking policy. The router validates the JSON decision through the Rust engine before the original chat starts a turn. Local rules perform the same preflight without a model call. In manual MCP routing, the chat model still supplies the decision.
 
 **Local rules** use task keywords, risk terms and the length of the request. They can miss implied actions. Use Mission when you need a fixed sequence.
 
@@ -49,7 +49,7 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose it
 | **Ask before switching** | You confirm each move | Moves happen by themselves |
 | **Quota rerouting** | Accounts that T3 reports as out of quota are skipped | Reports are ignored. A limit that stopped a run still counts |
 | **Switch early** | An account counts as used up when one of its limits reaches the level you set, from 1% to 99% left. Needs **Quota rerouting** | It counts as used up at 0% left |
-| **Wait for a reset** | With every account at its limit, the request waits and continues once one resets. **Cancel** beside the message box ends the wait | The router stops when every eligible account has hit its limit |
+| **Wait for a reset** | With every account at its limit, the request waits and continues once one resets. **Cancel** beside the message box ends the wait. It also stops a running request | The router stops when every eligible account has hit its limit |
 | **Provider change** | Tasks can move to another provider | Tasks stay with the provider of the first account that is not excluded |
 
 **Limit check interval** sets how often limits and resets are checked, from 5 to 3600 seconds.

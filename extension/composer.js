@@ -1,5 +1,6 @@
 // Compact icon-based Router controls beside the paperclip in main chats and side chats.
 import { gateway } from './router-gateway.mjs';
+import { chatSwitch, setChatSwitch } from './router-chats.mjs';
 
 const ICONS = {
   router: '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6h7M6 8.5v3.5a6 6 0 0 0 6 6h3.5"/></svg>',
@@ -31,14 +32,19 @@ function iconBox(svg, parent) {
   return span;
 }
 
-function composerDraft(root) {
+// The chat of a message box: a thread ID, or the draft ID of a chat without messages.
+function chatOf(root) {
   const sideThread = root.closest('[data-side-chat-pane]')?.getAttribute('data-side-chat-pane');
   const route = location.hash.startsWith('#/') ? location.hash.slice(1).split('?')[0] : location.pathname;
   const thread = decodeURIComponent(sideThread || route.split('/').filter(Boolean).at(-1) || '');
+  return { thread, isDraft: !sideThread && route.startsWith('/draft/') };
+}
+
+function composerDraft(root) {
+  const { thread, isDraft } = chatOf(root);
   const entries = window.__routerDrafts || [];
   // A new chat has a draft route ID, which differs from its future thread ID.
   // Match its store key instead of borrowing the last threadless composer.
-  const isDraft = !sideThread && route.startsWith('/draft/');
   return [...entries].reverse().find(entry => isDraft
     ? entry.key === thread
     : entry.thread === thread);
@@ -116,14 +122,23 @@ function makeToolbar() {
   routerSwitch.type = 'button';
   routerSwitch.className = 't3-router-switch';
   routerSwitch.setAttribute('role', 'switch');
-  routerSwitch.setAttribute('aria-label', 'Automatic T3 Model Router for all projects');
+  routerSwitch.setAttribute('aria-label', 'T3 Model Router for this chat');
   iconBox(ICONS.router, routerSwitch);
   const aiDot = node('span', 'AI', routerSwitch);
   aiDot.className = 't3-router-badge';
   aiDot.hidden = true;
   node('span', '', routerSwitch).className = 't3-router-track';
-  routerSwitch.addEventListener('click', () => {
-    if (snapshot) request('autoRoute', { enabled: !snapshot.mode.autoRoute });
+  routerSwitch.addEventListener('click', event => {
+    const byDefault = snapshot?.mode?.autoRoute;
+    if (event.shiftKey) {
+      if (typeof byDefault === 'boolean') request('autoRoute', { enabled: !byDefault });
+      return;
+    }
+    const { thread } = chatOf(root);
+    const next = !(chatSwitch(thread) ?? byDefault ?? true);
+    // A chat that matches the default follows it again.
+    setChatSwitch(thread, next === byDefault ? undefined : next);
+    renderAll();
   });
 
   const enhance = node('button', '✨', root);
@@ -176,8 +191,8 @@ function makeToolbar() {
   const cancelBtn = node('button', '', root);
   cancelBtn.type = 'button';
   cancelBtn.className = 't3-router-cancel';
-  cancelBtn.title = 'Cancel routing';
-  cancelBtn.setAttribute('aria-label', 'Cancel routing');
+  cancelBtn.title = 'Cancel this routed request';
+  cancelBtn.setAttribute('aria-label', 'Cancel this routed request');
   cancelBtn.innerHTML = ICONS.cancel;
   cancelBtn.hidden = true;
   cancelBtn.addEventListener('click', () => cancelCurrent?.());
@@ -309,15 +324,22 @@ function makeToolbar() {
     render() {
       const failed = lastError || unrouted;
       launch.disabled = Boolean(lastError) || !snapshot;
-      const value = failed ? undefined : snapshot?.mode?.autoRoute;
-      routerSwitch.disabled = typeof value !== 'boolean';
+      const { thread: chat } = chatOf(root);
+      const own = chatSwitch(chat);
+      const byDefault = snapshot?.mode?.autoRoute;
+      // Without an answer from the bridge, the switch still turns the router off for this chat.
+      const value = own ?? byDefault ?? (lastError ? true : undefined);
+      routerSwitch.disabled = !chat || Boolean(unrouted) || typeof value !== 'boolean';
       routerSwitch.setAttribute('aria-checked', String(value === true));
       routerSwitch.dataset.error = failed ? 'true' : 'false';
       const ai = snapshot?.mode?.aiRouting === true;
       aiDot.hidden = Boolean(failed) || !ai;
-      routerSwitch.title = failed || (routerSwitch.disabled
-        ? 'Connecting to T3 Model Router'
-        : `Router ${value ? 'ON' : 'OFF'}${ai ? ' · AI' : ''}. Click to toggle automatic routing for all projects.`);
+      routerSwitch.title = unrouted || (lastError
+        ? `${lastError} ${value ? 'Click to send from this chat without the router.' : 'This chat does not use the router.'}`
+        : routerSwitch.disabled ? 'Connecting to T3 Model Router'
+          : `Router ${value ? 'ON' : 'OFF'} in this chat${ai ? ' · AI' : ''}. ` +
+            `${own === undefined ? 'It follows the default for all chats' : `The default for all chats is ${byDefault ? 'ON' : 'OFF'}`}. ` +
+            'Click to change this chat, Shift+click to change the default.');
       enhance.hidden = Boolean(failed) || left('enhance') || snapshot?.mode?.manualEnhance !== true;
 
       if (snapshot && !failed) {
@@ -378,8 +400,10 @@ function makeToolbar() {
           chooser.disabled = false;
         }
       } else if (failed) {
-        for (const control of controls) control.disabled = true;
-        for (const control of controls.slice(1)) control.title = failed;
+        for (const control of controls.slice(1)) {
+          control.disabled = true;
+          control.title = failed;
+        }
       }
 
       // Update submission status scoped to this pane (side-chat or main thread)

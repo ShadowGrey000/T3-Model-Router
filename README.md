@@ -44,7 +44,7 @@ For the router, the installer:
 5. Asks before it installs the T3 Code extension.
 6. Checks that the router and the MCP server answer.
 
-Then open T3 Code, turn on **Router** beside the paperclip and send a normal message in a new or existing chat. Automatic routing starts off. Plans wait for confirmation until you enable **Run without asking**. With Router off, start a message with `/route` to route it once.
+Then open T3 Code, turn on **Router** beside the paperclip and send a normal message in a new or existing chat. The switch belongs to that chat. Shift+click it to change the default for all chats, which starts off. Plans wait for confirmation until you enable **Run without asking**. With Router off, start a message with `/route` to route it once.
 
 | You need | For |
 | --- | --- |
@@ -56,7 +56,7 @@ Run the same command again to **update**, **clean install** or **remove** the ro
 
 ## T3 Code version
 
-Router 1.13.0 passed all 11 extension checks and the Windows installer tests on **T3 Code Nightly 0.1.19-nightly.20261229.6978**. Live chat behavior on this build still needs verification. Router 1.14.0 and 1.15.0 change the desktop app and account switching, and keep the same extension.
+Router 1.16.0 passed all 11 extension checks and the Windows installer tests on **T3 Code Nightly 0.1.19-nightly.20261229.6992**. AI planning and a routed message also worked in a live chat on this build. Its other live chat behavior, such as canceling, was tested only against a simulated T3 Code.
 
 Earlier releases were tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
@@ -90,6 +90,7 @@ The router never talks to a model provider for this. It returns the choices, and
 **Routing**
 
 - **Three modes.** *Prompt* sends your text once to one model. *Auto* makes a task of each separate action. *Mission* runs an ordered script whose prompts you write.
+- **Per chat.** Turn the router on in one chat and off in another. **Cancel** stops a routed request while it is planned or running.
 - **AI or rules.** The model in your current chat can plan the request, or local keyword rules can. You choose separately for accounts, models and effort.
 - **Process map and Real time dashboard.** Preview a prompt's route, or track requests across projects and T3 Code chats. Filter Live and History, pin requests, and expand several execution maps independently.
 - **Prompt improvement.** Rewrite every prompt automatically, or press ✨ in T3 Code and compare both versions first. Choose the styles, account and model.

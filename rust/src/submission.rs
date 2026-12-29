@@ -453,6 +453,7 @@ fn public_status(journal: &V) -> V {
         "phase":journal["phase"], "id":journal["id"], "message":journal["message"],
         "run":journal["run"],
         "target":journal["dispatch"]["target"], "requestId":journal["requestId"],
+        "thinkingThreads":rows(&journal["thinkingThreads"]),
     })
 }
 

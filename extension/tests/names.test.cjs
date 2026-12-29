@@ -42,11 +42,11 @@ for (const [layout, files] of Object.entries({ 'functions inside': places, 'func
 
 test('a send function outside its component gets the router commands and uses its own names', () => {
   const { ChatView: code } = patched(everything, { files: movedPlaces });
-  assert.match(code, /=sender\(environment,[^()]*,send,routerRead,routerClassify,routerInterrupt\)/);
-  assert.match(code, /function sender\(environmentIn,[^()]*,sendIn,routerRead,routerClassify,routerInterrupt\)\{return async/);
+  assert.match(code, /=sender\(environment,[^()]*,send,routerRead,routerClassify,routerArchive,routerInterrupt\)/);
+  assert.match(code, /function sender\(environmentIn,[^()]*,sendIn,routerRead,routerClassify,routerArchive,routerInterrupt\)\{return async/);
   assert.ok(code.indexOf('routerRead=useAction(commands.routerInspect,quiet)') < code.indexOf('=sender('));
   const body = code.slice(code.indexOf('let route=null;'), code.indexOf('finally{await route?.dispose()}'));
-  assert.match(body, /environment:environmentIn,thread:thread,workspace:projectIn\.workspaceRoot/);
+  assert.match(body, /environment:environmentIn,thread:thread,draft:typeof draftTargetIn==="string"\?draftTargetIn:null,workspace:projectIn\.workspaceRoot/);
   assert.match(body, /existing:isServerIn,/);
   assert.match(body, /route\.send\(sendIn,command\)/);
   assert.doesNotMatch(body, /(?<![\w$.])(?:project|isServer|entries|draftTarget|queues|approvalsRef|setError|routeRef)(?![\w$:])/);

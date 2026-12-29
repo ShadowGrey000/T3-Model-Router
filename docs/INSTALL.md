@@ -4,7 +4,7 @@ You need 64-bit Windows. Administrator access is not required.
 
 The extension needs Node.js and a **T3 Code Nightly** build that it fits. It is tested with [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). The installer checks other builds and says when one is untested. When T3 Code changed too much, it skips the extension and sets up the rest.
 
-Nightly 0.1.19-nightly.20261229.6978 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. Live chat behavior still needs verification.
+Nightly 0.1.19-nightly.20261229.6992 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. AI planning and a routed message worked in a live chat. Other live chat behavior still needs verification.
 
 ## One command
 
@@ -50,7 +50,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | `-SkipExtension` | Install without the extension |
 | `-Theme` | Same as `-Install router,theme` |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.15.0` | Install a specific release |
+| `-Version v1.16.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Installs the router unless you use `-Install` or `-Theme`. Stops if T3 Code is open |
 | `-Remove` or `-Uninstall` | Remove the router and its T3 Code integration |
@@ -60,7 +60,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 ## After installing
 
 1. Open T3 Code with the installed custom frontend. Open an existing idle chat or start a draft.
-2. Turn on **Router** beside the paperclip.
+2. Turn on **Router** beside the paperclip. This changes the current chat only. Shift+click changes the default for all chats.
 3. Send a regular request. Confirm the plan if **Run without asking** is off. Check **Running now** in the chat and **General → Real time** in T3 Model Router.
 
 With Router off, start the message with `/route` or “Use t3-model-router” for a one-time route. The bundled frontend and clients that send outside the desktop composer can still [invoke MCP manually](AGENT_RULE.md).

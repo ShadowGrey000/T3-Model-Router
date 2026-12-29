@@ -6,7 +6,7 @@ T3 Code has no plugin system for its interface, but it can load the interface fr
 
 **Tested builds** [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). T3 gives its internal variables new names whenever its interface changes. The patches find those names from the code around them, so a build that only renames things works without a router update. Every place must be found exactly once. If T3 changed the code itself, the feature that needs it is left out and the others stay. The installer only stops when routing does not fit. The check cannot prove that an untested build behaves the same, so the installer says when a build is untested.
 
-Nightly 0.1.19-nightly.20261229.6978 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. Live chat behavior still needs verification.
+Nightly 0.1.19-nightly.20261229.6992 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. AI planning and a routed message worked in a live chat. Other live chat behavior still needs verification.
 
 ## What it adds
 
@@ -20,7 +20,7 @@ Nightly 0.1.19-nightly.20261229.6978 passed the package and bridge checks with a
 | Beside the paperclip | Router switch, ✨ Enhance prompt (with **Enhance manually** on), first account, routing mode, workflow (in Mission mode), model preset, effort preset and a button that opens the desktop app |
 | Beside the message box | Plan approval, routing progress and a cancel button |
 
-The account, model and effort come from T3 Code's live run data. When work moves to a different target, the indicators follow that run or delegated task. Changes made with the controls apply to new requests in all projects.
+The account, model and effort come from T3 Code's live run data. When work moves to a different target, the indicators follow that run or delegated task. The Router switch applies to its chat, and Shift+click changes the default for all chats. The other controls apply to new requests in all projects.
 
 ## Account usage alone
 
@@ -30,13 +30,13 @@ Option 3 of the installer adds only the usage cards in Thread Details (`install.
 
 ## Automatic submissions
 
-Enable **Router** and send an ordinary message from a new draft or idle chat. When Router is off, `/route <request>` or a leading “Use t3-model-router” enables it for that message. The hook reads the saved setting on each eligible send. **ConfirmFirst** approves the plan and T3 still prompts for its own permissions.
+Enable **Router** in a chat and send an ordinary message from a new draft or idle chat. When Router is off, `/route <request>` or a leading “Use t3-model-router” enables it for that message. The hook reads the saved setting on each eligible send. **ConfirmFirst** approves the plan and T3 still prompts for its own permissions.
 
-The router picks a target before submitting the original T3 command. The first turn retains the normal message, attachments, file mentions, project, branch, worktree setup and runtime modes. Auto and Mission can add ordered steps to that conversation. A confirmed provider usage failure can switch to another eligible account and continue in the same chat. Uncertain transport outcomes stop and retain the reservation. When the draft is still present, inspect the conversation before sending it again.
+The router picks a target before submitting the original T3 command. The first turn retains the normal message, attachments, file mentions, project, branch, worktree setup and runtime modes. Auto and Mission can add ordered steps to that conversation. A confirmed provider usage failure can switch to another eligible account and continue in the same chat. Uncertain transport outcomes stop and retain the reservation. The next message closes it, and asks first if T3 does not show the earlier message.
 
 The hook covers the regular desktop composer. T3 system messages, provider callbacks, CLI and mobile sends, side-chat and multi-model fan-out controls, queued edits, and approval answers use their existing T3 paths. A regular send into a busy chat can wait for the active turn to finish before it can route. The bundled frontend offers manual MCP routing.
 
-T3 builds this frontend from internal, version-specific assets. After a T3 update, sends wait the few seconds until the bridge has fitted the interface. A stopped bridge blocks sends from the custom frontend until you restart it or restore the bundled frontend. The router passes the original attachment references to T3's native send and permits provider changes when T3 reports that the conversation supports handoff. T3 controls attachment upload and the contents of history handoffs; earlier attachment bytes may be unavailable to a different provider. The target still has to pass T3's availability check.
+T3 builds this frontend from internal, version-specific assets. After a T3 update, sends wait the few seconds until the bridge has fitted the interface. A stopped bridge blocks sends in chats that use the router. Turn the switch off in the chat, restart the bridge or restore the bundled frontend. The router passes the original attachment references to T3's native send and permits provider changes when T3 reports that the conversation supports handoff. T3 controls attachment upload and the contents of history handoffs; earlier attachment bytes may be unavailable to a different provider. The target still has to pass T3's availability check.
 
 ## How it is built
 
@@ -45,7 +45,7 @@ T3 builds this frontend from internal, version-specific assets. After a T3 updat
 | 1 | `prepare.cjs` | Reads the interface from `server.asar`, verifies the packed hashes, applies every feature that fits and writes the copy |
 | 2 | `patches/thread-ui.cjs` | Adds the account, model and effort line, the card in the chat and the limits |
 | 3 | `patches/account-limit.cjs` | Adds the remaining limit to the model picker |
-| 4 | `composer.js`, `router.css` | Added to the page as its own script and styles |
+| 4 | `composer.js`, `chats.mjs`, `router.css` | Added to the page as its own script and styles |
 | | `recover.js` | Asks the bridge for T3's own files when the changed page does not open |
 | 5 | `install.ps1` | Starts the bridge, adds it to sign-in, and selects the copy in T3 Code |
 
