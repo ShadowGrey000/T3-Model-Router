@@ -185,7 +185,11 @@ param(
         Write-Host ''
     }
     function Read-Answer($question) {
-        if (!$fancy) { return Read-Host "  $question" }
+        if (!$fancy) {
+            $answer = Read-Host "  $question"
+            if ($null -eq $answer) { throw 'Setup needs interactive input. Run in a terminal or use -Yes.' }
+            return $answer
+        }
         Write-Gap
         $lines = @(Split-Text $question ([Console]::WindowWidth - 16))
         for ($i = 0; $i -lt $lines.Count; $i++) {

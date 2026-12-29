@@ -27,15 +27,26 @@ function Invoke-Setup([string]$options, [string]$typed) {
 function Test-ExpressionSetup {
     $command = @'
 $ErrorActionPreference = 'Stop'
+$env:NO_COLOR = '1'
+# Hosted PowerShell 7 can return EOF from Read-Host with redirected stdin.
+# Supply only the menu answers here. Invoke-Setup also tests redirected input.
+$answers = [System.Collections.Queue]::new()
+foreach ($answer in '3','4','n','3','4','n') { $answers.Enqueue($answer) }
+function Read-Host { $answers.Dequeue() }
 $setup = Get-Content -LiteralPath './install.ps1' -Raw
-1..2 | ForEach-Object { $setup | Invoke-Expression }
+try {
+    $setup | Invoke-Expression
+    $setup | Invoke-Expression
+    if ($answers.Count) { throw 'Expected both removal menus' }
+} catch { Write-Host $_.ScriptStackTrace; throw }
 '@
     $shells = @("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")
     if ($seven = Get-Command pwsh.exe -ErrorAction SilentlyContinue) { $shells += $seven.Source }
     Push-Location $app
     try {
         foreach ($shell in $shells) {
-            $output = "3`n4`nn`n3`n4`nn`n" | & $shell -NoProfile -Command $command
+            $output = & $shell -NoProfile -NonInteractive -Command $command
+            $output | Out-Host
             Assert ($LASTEXITCODE -eq 0) "Invoke-Expression in $shell"
             Assert (@($output -match 'Cancelled. Nothing changed.').Count -eq 2) "repeat setup and cancel in $shell"
             Assert (Test-Path "$app\Router.exe") "router kept after cancellation in $shell"
@@ -104,6 +115,7 @@ try {
     Set-Content "$app\mission.local.json" '{}'
     Set-Content "$app\unrelated.local.json" '{}'
     Test-ExpressionSetup
+    Invoke-Setup '' "3`n4`nn`n"
     Assert ((Test-Path "$app\Router.exe") -and (Test-Path "$app\mission.local.json")) 'cancel before any changes'
     Invoke-Installed '-Uninstall', '-Yes'
     $settings = Read-Json "$userdata\settings.json"
