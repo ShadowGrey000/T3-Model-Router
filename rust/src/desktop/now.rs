@@ -124,7 +124,7 @@ impl Now {
                         self.prefs.filters.search.clear();
                     }
                 }
-                Update::Problem(message) => self.notice(message, GOLD, None),
+                Update::Problem(message) => self.notice(message, look().gold, None),
                 Update::Plan(id, revision, routes) => {
                     if let Some((pending, cache)) = self.plans.get_mut(&id)
                         && *pending == revision
@@ -139,7 +139,7 @@ impl Now {
                             ctx.open_url(eg::OpenUrl::new_tab(link));
                             self.notice(
                                 "Sent the verified T3 Code chat link to your browser.",
-                                MINT,
+                                look().accent,
                                 None,
                             );
                         }
@@ -149,10 +149,10 @@ impl Now {
                         }) => {
                             let project = state::project_name(&workspace, None);
                             self.notice(format!("Chat link unavailable. Open {project} in T3 Code and look for the chat ID."),
-                                GOLD, Some(thread_id));
+                                look().gold, Some(thread_id));
                         }
                         Err(err) => {
-                            self.notice(format!("Could not open T3 Code chat: {err}"), GOLD, None)
+                            self.notice(format!("Could not open T3 Code chat: {err}"), look().gold, None)
                         }
                     }
                 }
@@ -257,7 +257,7 @@ impl Now {
             Action::Copy => {
                 if let Some(prompt) = record.and_then(|record| record.prompt.as_ref()) {
                     ctx.copy_text(prompt.clone());
-                    self.notice("Original prompt copied.", MINT, None);
+                    self.notice("Original prompt copied.", look().accent, None);
                 }
             }
             Action::Open => {
@@ -354,7 +354,7 @@ impl Now {
         }
         if let Some(issue) = self.snapshot.current.issues.first() {
             ui.colored_label(
-                GOLD,
+                look().gold,
                 format!(
                     "Activity storage issues · {}",
                     self.snapshot.current.issues.len()
@@ -473,7 +473,7 @@ impl Now {
                     let groups = group(&entries, ordered, self.prefs.view);
                     for (project, indexes) in groups {
                         if let Some(project) = project {
-                            ui.label(RichText::new(project).strong().color(MINT))
+                            ui.label(RichText::new(project).strong().color(look().accent))
                                 .on_hover_text(&entries[indexes[0]].record.scope.workspace);
                         }
                         if let Some(next) = layout.group(
@@ -688,7 +688,7 @@ impl App {
             let mut turn_on = false;
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
-                    GOLD,
+                    look().gold,
                     "Save history is off. New requests disappear from here when they finish.",
                 );
                 turn_on = ui

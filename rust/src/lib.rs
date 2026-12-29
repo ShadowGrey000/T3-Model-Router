@@ -1,14 +1,17 @@
 pub mod activity;
+pub mod appearance;
 pub mod availability;
 pub mod claude;
 pub mod cli;
 pub mod doctor;
 pub mod engine;
+pub mod icon;
 pub mod live;
 pub mod mission_profiles;
 pub mod project;
 pub mod providers;
 pub mod setup;
+pub mod startup;
 pub mod store;
 mod submission;
 pub mod tray;

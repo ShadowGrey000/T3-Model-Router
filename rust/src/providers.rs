@@ -325,6 +325,16 @@ pub struct Usage {
     pub when: String,
 }
 impl Usage {
+    /// The first limit at or below its level. Like routing, this skips
+    /// Antigravity's third-party pool and limits that have reset since.
+    pub fn reached(&self, level: impl Fn(&str) -> f64) -> Option<&Quota> {
+        let now = chrono::Utc::now();
+        self.quota.iter().find(|q| {
+            !q.third_party
+                && q.left().is_some_and(|left| f64::from(left) <= level(&q.id))
+                && !chrono::DateTime::parse_from_rfc3339(&q.reset).is_ok_and(|t| t <= now)
+        })
+    }
     /// Smallest remaining share and its window. Skip Antigravity's separate
     /// third-party pool, which routing ignores as well.
     pub fn lowest(&self) -> Option<(f32, &str)> {
@@ -340,11 +350,21 @@ impl Usage {
 }
 #[derive(Clone)]
 pub struct Quota {
+    /// T3's ID for the limit. Empty when another program reported it.
+    pub id: String,
     pub third_party: bool,
     pub name: String,
     pub window: String,
     pub percentage: String,
     pub reset: String,
+}
+impl Quota {
+    pub fn left(&self) -> Option<f32> {
+        self.percentage.trim_end_matches('%').parse().ok()
+    }
+    pub fn title(&self) -> String {
+        format!("{} {}", self.name, self.window).trim().to_owned()
+    }
 }
 fn codex(id: &str) -> Result<Usage> {
     let hex = id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
@@ -445,6 +465,7 @@ fn antigravity(id: &str) -> Result<Usage> {
             let fields = row.split('\t').collect::<Vec<_>>();
             if fields.len() >= 3 && fields[2].ends_with('%') {
                 u.quota.push(Quota {
+                    id: String::new(),
                     third_party: ["claude", "gpt"]
                         .iter()
                         .any(|name| fields[0].to_lowercase().contains(name)),
@@ -469,7 +490,7 @@ fn limits(account: &V) -> Vec<Quota> {
             "5h"
         } else { s(&w["label"]) };
         let name = if s(&w["id"]).starts_with("gemini-") && !label.starts_with("Gemini") {"Gemini"} else {""};
-        Some(Quota {third_party:s(&w["id"]).starts_with("3p-"),name:name.into(),window:label.into(),percentage:format!("{}%",left.clamp(0.,100.)),reset:s(&w["resetsAt"]).into()})
+        Some(Quota {id:crate::availability::window_id(w).into(),third_party:s(&w["id"]).starts_with("3p-"),name:name.into(),window:label.into(),percentage:format!("{}%",left.clamp(0.,100.)),reset:s(&w["resetsAt"]).into()})
     }).collect()
 }
 #[test]
@@ -481,7 +502,10 @@ fn remaining_windows() {
     assert_eq!(q[1].percentage,"0%");
     let mut u=Usage { quota:q, ..Default::default() };
     assert_eq!(u.lowest(), Some((0.,"Weekly")));
+    assert_eq!(u.reached(|_|0.).unwrap().window,"Weekly");
     u.quota[1].third_party=true;
+    assert!(u.reached(|_|18.).is_none());
+    assert_eq!(u.reached(|_|19.).unwrap().window,"5h");
     assert_eq!(u.lowest(), Some((19.,"5h")));
 }
 pub fn usage(probe: bool) -> Result<BTreeMap<String, Usage>> {

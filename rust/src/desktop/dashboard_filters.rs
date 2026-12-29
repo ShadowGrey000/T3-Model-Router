@@ -284,7 +284,7 @@ pub(super) fn active_bar(
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(crate::GOLD, "Showing only");
+        ui.colored_label(crate::look().gold, "Showing only");
         for (name, clear) in found {
             let text = format!("{}  ✖", crate::now::preview(&name, 48));
             if ui.button(text).on_hover_text("Remove this filter").clicked() {
@@ -349,15 +349,15 @@ pub(super) fn metric_bar(ui: &mut Ui, filter: &mut DashboardFilters, summary: &S
     ui.horizontal_wrapped(|ui| {
         for (metric, count) in metrics {
             let color = match metric {
-                _ if count == 0 => crate::DIM,
-                FailedRequests => crate::RED,
-                AwaitingConfirmation => crate::GOLD,
-                RunningRequests | RunningTasks => crate::MINT,
-                _ => crate::TEXT,
+                _ if count == 0 => crate::look().dim,
+                FailedRequests => crate::look().red,
+                AwaitingConfirmation => crate::look().gold,
+                RunningRequests | RunningTasks => crate::look().accent,
+                _ => crate::look().text,
             };
             metric_tile(ui, filter, metric, width, &count.to_string(), color, "");
         }
-        metric_tile(ui, filter, TokenUsage, width, &tokens, crate::TEXT, &hint);
+        metric_tile(ui, filter, TokenUsage, width, &tokens, crate::look().text, &hint);
     });
 }
 
@@ -542,7 +542,7 @@ mod tests {
                     },
                     |ctx| {
                         eg::CentralPanel::default().show(ctx, |ui| {
-                            metric_tile(ui, &mut filters, metric, 160., "1", crate::TEXT, "");
+                            metric_tile(ui, &mut filters, metric, 160., "1", crate::look().text, "");
                         });
                     },
                 );

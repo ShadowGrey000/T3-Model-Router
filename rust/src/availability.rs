@@ -12,6 +12,9 @@ struct Cache {
     /// Lowest remaining share T3 reported for each account, in percent.
     #[serde(default)]
     left: BTreeMap<String, f64>,
+    /// The switch levels the last poll was judged by.
+    #[serde(default)]
+    levels: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -26,14 +29,76 @@ struct Block {
 /// Whether polled T3 limits move tasks to another account. Without a saved
 /// choice this follows the older rule, which required account priorities.
 pub fn rerouting(b: &Value) -> bool {
-    b["FallbackAtOnePercent"] == true
+    one_percent_era(b)
         || b["QuotaRerouting"].as_bool().unwrap_or_else(|| tiered(b))
 }
 
-/// Remaining percentage at or below which an account is treated as exhausted
-/// and triggers fallback to the next account (1% when FallbackAtOnePercent is on, else 0%).
+/// Settings from before the level could be chosen. Switching at 1% also turned
+/// rerouting on then, whatever its own switch said.
+fn one_percent_era(b: &Value) -> bool {
+    b["FallbackAtOnePercent"] == true && b["SwitchAtPercent"].is_null()
+}
+
+/// Write out what older settings implied, so each switch can change on its own.
+pub fn migrate(b: &mut Value) {
+    if one_percent_era(b) {
+        b["QuotaRerouting"] = true.into();
+        b["SwitchAtPercent"] = 1.into();
+    }
+}
+
+/// Remaining percentage at or below which an account counts as used up, for
+/// every limit without a level of its own. 0 waits until a limit is empty.
 pub fn fallback_threshold(b: &Value) -> f64 {
-    if b["FallbackAtOnePercent"] == true { 1.0 } else { 0.0 }
+    if b["FallbackAtOnePercent"] == true {
+        b["SwitchAtPercent"].as_f64().unwrap_or(1.).clamp(1., 99.)
+    } else {
+        0.
+    }
+}
+
+/// The level at which one limit of an account moves work elsewhere.
+pub fn level(b: &Value, account: &Value, window: &str) -> f64 {
+    if !rerouting(b) || b["FallbackAtOnePercent"] != true {
+        return 0.;
+    }
+    account["SwitchLevels"][window]
+        .as_f64()
+        .filter(|_| b["CustomSwitchLevels"] == true)
+        .map_or_else(|| fallback_threshold(b), |n| n.clamp(0., 99.))
+}
+
+/// Give one limit a level of its own, or return it to the shared one.
+pub fn set_level(account: &mut Value, window: &str, percent: Option<i64>) {
+    match percent {
+        Some(n) => account["SwitchLevels"][window] = n.into(),
+        None => {
+            if let Some(levels) = account["SwitchLevels"].as_object_mut() {
+                levels.remove(window);
+                if levels.is_empty() {
+                    account.as_object_mut().expect("an account").remove("SwitchLevels");
+                }
+            }
+        }
+    }
+}
+
+/// What a limit is saved under. T3 names most of them.
+pub(crate) fn window_id(window: &Value) -> &str {
+    match s(&window["id"]) {
+        "" => s(&window["label"]),
+        id => id,
+    }
+}
+
+/// Changes whenever a setting could change which accounts count as used up.
+fn levels(b: &Value) -> String {
+    let own: Vec<_> = rows(&b["Accounts"])
+        .iter()
+        .filter(|a| b["CustomSwitchLevels"] == true && a["SwitchLevels"].is_object())
+        .map(|a| (key(a), &a["SwitchLevels"]))
+        .collect();
+    serde_json::json!([rerouting(b), fallback_threshold(b), own]).to_string()
 }
 
 /// How often (in milliseconds) to re-check provider quota and availability.
@@ -57,14 +122,23 @@ fn key(account: &Value) -> String {
     format!("{}:{}", s(&account["Driver"]), s(&account["Instance"]))
 }
 
-fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64, threshold: f64) {
+fn observe(
+    cache: &mut Cache,
+    account: &Value,
+    report: &Value,
+    now: i64,
+    changed: bool,
+    level: impl Fn(&str) -> f64,
+) {
     let limits = &report["limits"];
     if limits["unavailable"] == true {
         return;
     }
     let id = key(account);
     let at = timestamp(&limits["checkedAt"]);
+    // New levels judge the same reading again. Only a run's own limit outlasts them.
     if let Some(old) = cache.blocked.get(&id)
+        && (old.confirmed || !changed)
         && at.is_none_or(|t| t <= old.since)
     {
         return;
@@ -90,7 +164,7 @@ fn observe(cache: &mut Cache, account: &Value, report: &Value, now: i64, thresho
             lowest = Some(lowest.map_or(n, |low| low.min(n)));
         }
         match left {
-            Some(n) if n <= threshold => {
+            Some(n) if n <= level(window_id(window)) => {
                 exhausted = true;
                 reset = reset.zip(until).map(|(a, b)| a.max(b));
             }
@@ -137,14 +211,17 @@ fn update(
     };
     let now = chrono::Utc::now().timestamp_millis();
     let mut dirty = false;
-    let threshold = fallback_threshold(b);
+    let levels = levels(b);
+    let changed = cache.levels != levels;
     let interval = poll_interval_ms(b);
     // With rerouting off, polls still end recorded limits. A limit without a
     // reported reset time would otherwise never clear.
     if let Some(report) = report
-        && (rerouting || !cache.blocked.is_empty()) && !(0..interval).contains(&(now - cache.last_poll))
+        && (rerouting || !cache.blocked.is_empty())
+        && (changed || !(0..interval).contains(&(now - cache.last_poll)))
     {
         cache.last_poll = now;
+        cache.levels = levels;
         dirty = true;
             for account in accounts {
                 let mut matches = rows(&report["accounts"]).iter().filter(|row| {
@@ -158,7 +235,7 @@ fn update(
                 if let Some(row) = matches.next()
                     && matches.next().is_none()
                     && (rerouting || cache.blocked.contains_key(&key(account))) {
-                        observe(&mut cache, account, row, now, threshold);
+                        observe(&mut cache, account, row, now, changed, |window| level(b, account, window));
                     }
             }
     }
@@ -243,7 +320,7 @@ pub(crate) fn refresh(root: &Path, b: &Value) -> Result<()> {
     let now = chrono::Utc::now().timestamp_millis();
     let interval = poll_interval_ms(b);
     if (!rerouting(b) && (!tiered(b) || cache.blocked.is_empty()))
-        || (0..interval).contains(&(now - cache.last_poll))
+        || cache.levels == levels(b) && (0..interval).contains(&(now - cache.last_poll))
     {
         return Ok(());
     }
@@ -345,21 +422,22 @@ mod tests {
             {"usedPercent":100,"resetsAt":"2025-01-03T11:00:00Z"}
         ]}});
         let now = timestamp(&sample["limits"]["checkedAt"]).unwrap();
-        observe(&mut cache, &account, &sample, now, 0.0);
+        observe(&mut cache, &account, &sample, now, false, |_| 0.);
         assert_eq!(cache.blocked[&k].reset, Some(now + 49 * 3600000));
         let stale = json!({"limits":{"checkedAt":"2025-01-01T09:00:00Z","windows":[{"remainingPercent":100}]}});
-        observe(&mut cache, &account, &stale, now, 0.0);
+        observe(&mut cache, &account, &stale, now, false, |_| 0.);
         assert!(cache.blocked.contains_key(&k));
         observe(
             &mut cache,
             &account,
             &json!({"limits":{"unavailable":true}}),
             now,
-            0.0,
+            false,
+            |_| 0.,
         );
         assert!(cache.blocked.contains_key(&k));
         cache.blocked.clear();
-        observe(&mut cache, &account, &sample, now + 49 * 3600000, 0.0);
+        observe(&mut cache, &account, &sample, now + 49 * 3600000, false, |_| 0.);
         assert!(!cache.blocked.contains_key(&k));
     }
 
@@ -372,10 +450,44 @@ mod tests {
             {"remainingPercent":1,"resetsAt":"2025-01-01T11:00:00Z"}
         ]}});
         let now = timestamp(&sample["limits"]["checkedAt"]).unwrap();
-        observe(&mut cache, &account, &sample, now, 0.0);
+        observe(&mut cache, &account, &sample, now, false, |_| 0.);
         assert!(!cache.blocked.contains_key(&k));
-        observe(&mut cache, &account, &sample, now, 1.0);
+        observe(&mut cache, &account, &sample, now, false, |_| 1.);
         assert!(cache.blocked.contains_key(&k));
+    }
+
+    #[test]
+    fn each_limit_can_have_its_own_level() {
+        let d = tempfile::tempdir().unwrap();
+        let mut b = json!({"QuotaRerouting":true,"FallbackAtOnePercent":true,"SwitchAtPercent":20,
+            "Accounts":[{"Alias":"a","Instance":"one","Driver":"codex","SwitchLevels":{"primary":10}}]});
+        let report = json!({"accounts":[{"driver":"codex","id":"x:one","limits":{"checkedAt":"2025-01-01T10:00:00Z",
+            "windows":[{"id":"primary","remainingPercent":17},{"id":"secondary","remainingPercent":87}]}}]});
+        // The same reading, minutes apart or not, follows the levels in use now.
+        let blocked = |b: &Value| update(d.path(), b, Some(&report), None, &[]).unwrap().unwrap();
+        assert_eq!(blocked(&b), ["a"]);
+        b["CustomSwitchLevels"] = json!(true);
+        assert!(blocked(&b).is_empty());
+        b["Accounts"][0]["SwitchLevels"]["secondary"] = json!(90);
+        assert_eq!(blocked(&b), ["a"]);
+        b["FallbackAtOnePercent"] = json!(false);
+        assert!(blocked(&b).is_empty());
+        // Levels do not release an account whose own run hit a limit.
+        update(d.path(), &b, None, Some(("a", None)), &[]).unwrap();
+        b["SwitchAtPercent"] = json!(5);
+        b["FallbackAtOnePercent"] = json!(true);
+        assert_eq!(blocked(&b), ["a"]);
+    }
+
+    #[test]
+    fn older_settings_keep_their_effect_and_free_the_rerouting_switch() {
+        let mut b = json!({"QuotaRerouting":false,"FallbackAtOnePercent":true,"Accounts":[]});
+        assert!(rerouting(&b));
+        migrate(&mut b);
+        assert_eq!((rerouting(&b), fallback_threshold(&b)), (true, 1.));
+        b["QuotaRerouting"] = json!(false);
+        assert!(!rerouting(&b));
+        assert_eq!(level(&b, &json!({}), "primary"), 0.);
     }
 
     #[test]

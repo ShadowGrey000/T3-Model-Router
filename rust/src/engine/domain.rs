@@ -89,6 +89,11 @@ pub(super) struct Bindings {
     pub excluded_accounts: Vec<String>,
     #[serde(default)]
     pub fallback_at_one_percent: bool,
+    /// Missing in settings from before the level could be chosen, which used 1.
+    #[serde(default)]
+    pub switch_at_percent: Option<i64>,
+    #[serde(default)]
+    pub custom_switch_levels: bool,
     #[serde(flatten)]
     pub policy: Policy,
     pub accounts: Vec<Account>,
@@ -150,6 +155,9 @@ pub(super) struct Account {
     pub driver: String,
     pub instance: String,
     pub soft_token_budget: Option<i64>,
+    /// Percent left at which each limit moves work on, by T3 window ID.
+    #[serde(default)]
+    pub switch_levels: BTreeMap<String, i64>,
     pub models: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub profile_overrides: BTreeMap<String, ProfileOverride>,
@@ -474,7 +482,16 @@ impl Settings {
                 .map(|account| account.instance.as_str()),
             "provider instance",
         )?;
+        ensure!(
+            local.switch_at_percent.is_none_or(|n| (1..=99).contains(&n)),
+            "SwitchAtPercent must be between 1 and 99."
+        );
         for account in &local.accounts {
+            ensure!(
+                account.switch_levels.iter().all(|(id, n)| valid_text(id, 100) && (0..=99).contains(n)),
+                "Switch levels for {} must be between 0 and 99.",
+                account.alias
+            );
             ensure!(
                 identifier(&account.driver).is_ok()
                     && valid_text(&account.label, 100)

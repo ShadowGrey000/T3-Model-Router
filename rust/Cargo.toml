@@ -1,6 +1,6 @@
 [package]
 name = "t3-model-router"
-version = "1.13.2"
+version = "1.14.0"
 edition = "2024"
 license-file = "../LICENSE"
 default-run = "Router"
@@ -17,9 +17,11 @@ regex = "1"
 sha2 = "0.10"
 tempfile = "3"
 eframe = {version="0.31.1", default-features=false, features=["glow","default_fonts","x11"]}
-windows-sys = {version="0.61", features=["Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_UI_Controls"]}
+windows-sys = {version="0.61", features=["Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_UI_Controls","Win32_System_Registry"]}
 image = { version = "0.25", default-features=false, features=["png"] }
 junction = "2.1.0"
+[build-dependencies]
+image = { version = "0.25", default-features=false, features=["png"] }
 [profile.release]
 strip = true
 

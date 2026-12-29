@@ -401,7 +401,7 @@ param(
 
     $installed = Test-Path -LiteralPath (Join-Path $Directory 'RouterCli.exe') -PathType Leaf
     $usageOnly = !$installed -and (Get-Extension) -eq 'usage'
-    $personal = 'bindings.local.json', 'routes.json', 'availability.local.json'
+    $personal = 'bindings.local.json', 'routes.json', 'availability.local.json', 'app.local.json'
     $history = 'missions', 'mission.local.json'
     $saved = @($personal + $history | Where-Object { Test-Path -LiteralPath (Join-Path $Directory $_) })
     # A custom folder may have unrelated files with names like routes.json.
@@ -440,6 +440,12 @@ param(
         if ($installed) {
             $remove += $programs + $folders + 'install.ps1', 'Install-T3-Model-Router.cmd'
             if (Test-Path -LiteralPath $appLink) { Remove-Item -LiteralPath $appLink -Force }
+            # The app's own Start with Windows entry, unless it starts another copy.
+            $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+            $starts = (Get-ItemProperty -LiteralPath $run -Name 'T3 Model Router' -ErrorAction SilentlyContinue).'T3 Model Router'
+            if ($Uninstall -and $starts -and $starts.StartsWith("`"$(Join-Path $Directory 'Router.exe')`"", 'OrdinalIgnoreCase')) {
+                Remove-ItemProperty -LiteralPath $run -Name 'T3 Model Router'
+            }
         }
         if ($owned) {
             $remove += '.router.lock', '.mission.lock'

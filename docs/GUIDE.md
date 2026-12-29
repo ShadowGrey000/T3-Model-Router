@@ -1,8 +1,8 @@
 # User guide
 
-The desktop app, the CLI and T3 chats share the same settings. Click **Save changes** in the app, or press **Ctrl+S**, to apply an edit. **Auto-route** in the sidebar saves at once. **Ctrl+1** to **Ctrl+6** open the pages and **F5** reads everything again. Edits apply to new requests. The current request keeps the settings it was planned with.
+The desktop app, the CLI and T3 chats share the same settings. Click **Save changes** in the app, or press **Ctrl+S**, to apply an edit. **Auto-route** in the sidebar saves at once. **Ctrl+1** to **Ctrl+7** open the pages and **F5** reads everything again. Edits apply to new requests. The current request keeps the settings it was planned with.
 
-[General](#general) · [Accounts](#accounts) · [Models](#models) · [Mission](#mission) · [Usage](#usage) · [History](#history) · [T3 chat](#t3-chat) · [CLI](#cli) · [Settings file](#settings-file)
+[General](#general) · [Accounts](#accounts) · [Models](#models) · [Mission](#mission) · [Usage](#usage) · [History](#history) · [T3 chat](#t3-chat) · [CLI](#cli) · [App settings](#app-settings) · [Settings file](#settings-file)
 
 ## General
 
@@ -48,17 +48,20 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose it
 | **Account switching** | Work can move to another account when one hits its limit | The task stops |
 | **Ask before switching** | You confirm each move | Moves happen by themselves |
 | **Quota rerouting** | Accounts that T3 reports as out of quota are skipped | Reports are ignored. A limit that stopped a run still counts |
-| **Switch at 1% left** | An account counts as used up at 1% left | It counts as used up at 0% left |
+| **Switch early** | An account counts as used up when one of its limits reaches the level you set, from 1% to 99% left. Needs **Quota rerouting** | It counts as used up at 0% left |
 | **Wait for a reset** | With every account at its limit, the request waits and continues once one resets. **Cancel** beside the message box ends the wait | The router stops when every eligible account has hit its limit |
 | **Provider change** | Tasks can move to another provider | Tasks stay with the provider of the first account that is not excluded |
 
 **Limit check interval** sets how often limits and resets are checked, from 5 to 3600 seconds.
+
+**Custom per limit**, under **Switch at**, gives each limit its own level. In **Accounts**, drag the mark on a usage bar, or click it and use the arrow keys. 0 uses that limit until it is empty. **use default** returns one limit to the shared level and **Clear custom levels** returns all of them. **All limits** ignores your custom levels but keeps them. Levels are checked before a task starts, so a running task continues.
 
 ## Accounts
 
 The app lists the accounts enabled in T3 Code. Choose **Add to priority** beside a new one. An account listed here is not necessarily signed in.
 
 - **Priority.** New tasks try High first, then Medium, then Low. Drag a row or use its arrows to order accounts within a tier.
+- **Usage.** Each limit has a bar with what is left, its reset time and the level at which work moves on. **Skipped** means a limit has reached its level.
 - **Budget.** The number is a soft token budget. Work prefers an account with room. Zero turns it off.
 - **In routing / Excluded.** Click the label to keep an account out of automatic routing and rotation, and click again to bring it back. Its place and settings stay.
 - **Remove.** The minus button takes an account out of priority and keeps its settings.
@@ -167,11 +170,30 @@ Change the defaults with `mode`:
 .\RouterCli.exe mode --rotation-loop true --rotation-check-seconds 60 --excluded-accounts studio
 ```
 
+`RouterCli.exe mode --switch-at 20` sets the shared switch level. `--custom-switch-levels true --switch-level alias/primary=10` sets one limit. T3 names the limits, for example `primary` and `secondary` for ChatGPT or `five_hour` and `seven_day` for Claude.
+
 `RouterCli.exe doctor` checks the installation and says how to repair it.
 
 `connect-t3` and `disconnect-t3` add and remove the router in T3 Code's settings. The installer uses them. Close T3 Code first.
 
 For a plan with AI choices, run `plan` once, then again with `--ai-decision FILE`. Use `--ai-routing false` to plan with local rules.
+
+## App settings
+
+These settings change only the app, never routing. They apply at once and are kept in `app.local.json`.
+
+| Setting | What it does |
+| --- | --- |
+| **Theme** | **Follow T3 Code** uses its theme and changes with it. The other seven stay as chosen, in dark or light |
+| **Style** | The frames, labels and typeface of system24 or SHADOW, with any theme |
+| **Accent**, **Background** | Your own colors. **From theme** goes back |
+| **Text size** | 80% to 150%, as far as the screen has room |
+| **Start with Windows** | Opens the app when you sign in. **Start in the tray** shows only the tray icon |
+| **Close to the tray** | The close button hides the window. **Quit** on this page or in the tray menu ends the app |
+| **Always on top** | Keeps the window above other windows |
+| **First page** | The page the app opens on |
+
+**Reset app settings** brings back the usual look and window behavior. It leaves routing and **Start with Windows** alone.
 
 ## Settings file
 
@@ -188,7 +210,9 @@ For a plan with AI choices, run `plan` once, then again with `--ai-decision FILE
 | `RoutingMode` | `Prompt`, `Auto` or `Mission` |
 | `Fallback` | `Off`, `Ask` or `Automatic` |
 | `ExcludedAccounts` | Accounts that stay in the order but take no tasks |
-| `FallbackAtOnePercent`, `RotationLoop`, `RotationCheckSeconds` | **Switch at 1% left**, **Wait for a reset** and **Limit check interval** |
+| `FallbackAtOnePercent`, `SwitchAtPercent` | Whether to switch early, and the level, `1` to `99` |
+| `CustomSwitchLevels`, `SwitchLevels` in an account | **Custom per limit**, and the level of each limit by its T3 ID |
+| `RotationLoop`, `RotationCheckSeconds` | **Wait for a reset** and **Limit check interval** |
 | `ProjectId`, `Workspace` | The T3 project for live runs from the app and CLI |
 
 Settings from earlier versions are converted when the desktop app starts. Update all programs together, because older ones reject the new values.

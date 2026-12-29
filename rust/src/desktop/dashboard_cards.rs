@@ -1,5 +1,5 @@
 use crate::{
-    Color32, DIM, GOLD, Label, MINT, ProgressBar, RED, Ui, VIOLET, card, pill, small,
+    Color32, Label, ProgressBar, Ui, card, pill, small, look,
 };
 use chrono::{DateTime, Local, Utc};
 use router::activity::{ObservedStatus, UsageTotals};
@@ -29,18 +29,18 @@ pub(super) enum Action {
 pub(super) fn status_color(status: ObservedStatus) -> Color32 {
     use ObservedStatus::*;
     match status {
-        Completed | Executing | Delegating | Verifying => MINT,
+        Completed | Executing | Delegating | Verifying => look().accent,
         Analyzing | ImprovingPrompt | Planning | SelectingAccount | SelectingModel | Thinking
-        | Reviewing => VIOLET,
+        | Reviewing => look().violet,
         WaitingForConfirmation
         | WaitingForUserInput
         | SwitchingAccounts
         | Retrying
         | Paused
         | Stale
-        | Disconnected => GOLD,
-        Failed | Blocked => RED,
-        Queued | Canceled | Unknown => DIM,
+        | Disconnected => look().gold,
+        Failed | Blocked => look().red,
+        Queued | Canceled | Unknown => look().dim,
     }
 }
 
@@ -57,7 +57,7 @@ pub(super) fn status_badge(ui: &mut Ui, status: ObservedStatus, animate: bool) {
         let beat = 0.5 + 0.5 * (ui.input(|i| i.time) * 2.6).sin() as f32;
         ui.painter().rect_stroke(
             response.rect,
-            10.,
+            0,
             crate::Stroke::new(1_f32, color.gamma_multiply(0.14 + 0.3 * beat)),
             crate::StrokeKind::Inside,
         );
@@ -134,7 +134,7 @@ pub(super) fn progress(ui: &mut Ui, entry: &Entry<'_>) {
             ProgressBar::new(entry.progress())
                 .desired_width(width)
                 .desired_height(6.)
-                .fill(MINT.gamma_multiply(0.60)),
+                .fill(look().accent.gamma_multiply(0.60)),
         );
     });
 }
@@ -163,7 +163,7 @@ pub(super) fn show(
             small(ui, if entry.history { "History" } else { "Live" });
             status_badge(ui, entry.status, entry.live());
             if entry.chat_key.is_none() {
-                pill(ui, "No linked chat", DIM)
+                pill(ui, "No linked chat", look().dim)
                     .on_hover_text("This request did not come from a chat that T3 Code identified.");
             }
         });
@@ -259,7 +259,7 @@ pub(super) fn show(
             pill(
                 ui,
                 &format!("Fallback · {}", accounts.name(&fallback.next_account)),
-                GOLD,
+                look().gold,
             )
             .on_hover_text(if fallback.requires_confirmation {
                 "Confirmation required"

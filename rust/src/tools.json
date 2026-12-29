@@ -75,7 +75,22 @@
         },
         "fallbackAtOnePercent": {
           "type": "boolean",
-          "description": "True leaves an account when a quota window has 1% left. False waits until it is empty."
+          "description": "True leaves an account at the saved switchAtPercent, 1 unless changed. False waits until a limit is empty. Prefer switchAtPercent."
+        },
+        "switchAtPercent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 99,
+          "description": "Leave an account when one of its limits has this percentage or less left. 0 waits until a limit is empty. Applies while quotaRerouting is on."
+        },
+        "customSwitchLevels": {
+          "type": "boolean",
+          "description": "True uses switchLevels for the limits that have one. False uses switchAtPercent for every limit and keeps the saved levels."
+        },
+        "switchLevels": {
+          "type": "object",
+          "additionalProperties": {"type": "object", "additionalProperties": {"type": ["integer", "null"], "minimum": 0, "maximum": 99}},
+          "description": "Percent left at which single limits switch, as {account alias: {T3 limit ID: percent}}. null returns a limit to switchAtPercent. Only the limits given change."
         },
         "rotationLoop": {
           "type": "boolean",

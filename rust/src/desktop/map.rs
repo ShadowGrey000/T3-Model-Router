@@ -11,7 +11,6 @@ use router::activity::{ObservedStatus, TaskRecord};
 use router::engine::{Flow, FlowTask};
 use std::rc::Rc;
 
-pub(super) const WIRE: Color32 = Color32::from_rgb(84, 95, 112);
 /// More tasks than this share the last lane.
 pub(super) const LANES: usize = 4;
 const SAMPLE: &str = "Find out why the app freezes, fix it, then update the README.";
@@ -52,7 +51,7 @@ impl Node {
     pub fn ai(mut self, ai: bool) -> Self {
         self.open = ai;
         if ai {
-            self.border = VIOLET;
+            self.border = look().violet;
         }
         self
     }
@@ -88,7 +87,7 @@ impl Drawing {
             dim: false,
             ends: vec![],
             task_edges: None,
-            wire: WIRE,
+            wire: look().wire,
             moving: vec![],
             clicked: None,
         }
@@ -105,27 +104,27 @@ impl Drawing {
     fn node(&mut self, ui: &Ui, rect: Rect, node: &Node, id: Id) {
         let paint = ui.painter();
         let border = Stroke::new(1.2_f32, self.shade(node.border));
-        paint.rect_filled(rect, 9, self.shade(PANEL));
-        paint.rect_filled(rect, 9, self.shade(node.border).gamma_multiply(0.07));
+        paint.rect_filled(rect, 0, self.shade(look().panel));
+        paint.rect_filled(rect, 0, self.shade(node.border).gamma_multiply(0.07));
         if node.open {
             let r = rect.shrink(0.6);
             let corners =
                 [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
             paint.extend(Shape::dashed_line(&corners, border, 5., 3.5));
         } else {
-            paint.rect_stroke(rect, 9, border, StrokeKind::Inside);
+            paint.rect_stroke(rect, 0, border, StrokeKind::Inside);
         }
         if node.live {
             let beat = (ui.input(|i| i.time) * 2.6).sin() as f32 * 0.5 + 0.5;
             let glow = node.border.gamma_multiply(0.15 + 0.35 * beat);
-            paint.rect_stroke(rect.expand(3.), 12, Stroke::new(3_f32, glow), StrokeKind::Middle);
+            paint.rect_stroke(rect.expand(3.), 0, Stroke::new(3_f32, glow), StrokeKind::Middle);
         }
         let mut y = rect.top() + 10.;
         for (i, (text, size, color)) in node.lines.iter().enumerate() {
             let mut left = rect.left() + 10.;
             if let Some(n) = node.number.filter(|_| i == 0) {
                 let center = pos2(left + 8., y + size / 2. + 2.);
-                paint.circle_filled(center, 8.5, self.shade(node.border).gamma_multiply(0.22));
+                square(paint, center, 8.5, self.shade(node.border).gamma_multiply(0.22));
                 paint.text(
                     center,
                     Align2::CENTER_CENTER,
@@ -156,7 +155,7 @@ impl Drawing {
             )
         });
         if linked && (response.hovered() || response.has_focus()) {
-            paint.rect_stroke(rect, 9, Stroke::new(1.6_f32, MINT), StrokeKind::Inside);
+            paint.rect_stroke(rect, 0, Stroke::new(1.6_f32, look().accent), StrokeKind::Inside);
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         if response.clicked() {
@@ -182,7 +181,7 @@ impl Drawing {
             let tip = to - vec2(0., 5.);
             let bend = ((tip.y - from.y) * 0.5).max(6.);
             let moving = self.moving.get(lane) == Some(&true);
-            let color = if moving { MINT } else { color };
+            let color = if moving { look().accent } else { color };
             let wire = epaint::CubicBezierShape::from_points_stroke(
                 [from, from + vec2(0., bend), tip - vec2(0., bend), tip],
                 false,
@@ -193,7 +192,7 @@ impl Drawing {
                 let time = ui.input(|i| i.time) as f32;
                 for part in 0..2 {
                     let at = (time * 0.9 + part as f32 / 2.).fract();
-                    paint.circle_filled(wire.sample(at), 3.2, MINT);
+                    square(paint, wire.sample(at), 3.2, look().accent);
                 }
             }
             paint.add(wire);
@@ -230,17 +229,18 @@ impl Drawing {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             let (dot, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
-                            ui.painter().circle_filled(
+                            square(
+                                ui.painter(),
                                 dot.center(),
                                 10.,
-                                MINT.gamma_multiply(0.18),
+                                look().accent.gamma_multiply(0.18),
                             );
                             ui.painter().text(
                                 dot.center(),
                                 Align2::CENTER_CENTER,
                                 number,
                                 FontId::proportional(12.),
-                                MINT,
+                                look().accent,
                             );
                             small(ui, title);
                         });
@@ -279,7 +279,7 @@ impl Drawing {
                 pos2(left + self.width + 3., middle),
                 pos2(left + self.width + GAP - 3., middle),
             ],
-            Stroke::new(1_f32, self.shade(WIRE).gamma_multiply(0.7)),
+            Stroke::new(1_f32, self.shade(look().wire).gamma_multiply(0.7)),
             3.,
             3.,
         ));
@@ -288,7 +288,7 @@ impl Drawing {
             self.node(ui, rects[i], node, id);
         }
         self.ends = xs.iter().enumerate().map(|(i, x)| pos2(*x, edge(i).bottom())).collect();
-        self.wire = WIRE;
+        self.wire = look().wire;
         self.task_edges = None;
         self.moving.clear();
         ui.add_space(10.);
@@ -326,7 +326,7 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
         .prompt
         .as_deref()
         .unwrap_or("Original prompt unavailable");
-    let node = Node::new(MINT).line(first_line(prompt), 14., TEXT);
+    let node = Node::new(look().accent).line(first_line(prompt), 14., look().text);
     draw.step(
         ui,
         next(),
@@ -338,10 +338,10 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
         },
     );
     if let Some(improved) = &request.improved_prompt {
-        let node = Node::new(VIOLET)
-            .line(first_line(improved), 14., TEXT)
+        let node = Node::new(look().violet)
+            .line(first_line(improved), 14., look().text)
             .ai(true);
-        draw.wire = VIOLET;
+        draw.wire = look().violet;
         draw.step(
             ui,
             next(),
@@ -353,8 +353,8 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
             },
         );
     } else if entry.status == ObservedStatus::ImprovingPrompt {
-        let mut node = Node::new(VIOLET)
-            .line("Improving prompt", 14., VIOLET)
+        let mut node = Node::new(look().violet)
+            .line("Improving prompt", 14., look().violet)
             .ai(true);
         node.live = true;
         draw.step(
@@ -375,8 +375,8 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
             .any(|event| event.status == ObservedStatus::Thinking)
         || entry.status == ObservedStatus::Thinking
     {
-        let mut node = Node::new(VIOLET)
-            .line("Initial thinking", 14., VIOLET)
+        let mut node = Node::new(look().violet)
+            .line("Initial thinking", 14., look().violet)
             .ai(true);
         node.live = entry.status == ObservedStatus::Thinking;
         draw.step(
@@ -399,10 +399,10 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
         .routing_mode
         .as_deref()
         .unwrap_or("Routing mode unknown");
-    let mut node = Node::new(VIOLET).line(mode, 14., TEXT).line(
+    let mut node = Node::new(look().violet).line(mode, 14., look().text).line(
         format!("{} generated tasks", request.tasks.len()),
         12.,
-        DIM,
+        look().dim,
     );
     node.live = matches!(
         entry.status,
@@ -467,10 +467,10 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
                         let status = task_status(entry, task.status);
                         let route = entry.route(i);
                         let mut node = Node::new(cards::status_color(status))
-                            .line(task_title(entry, i), 13., TEXT)
+                            .line(task_title(entry, i), 13., look().text)
                             .line(status_name(status), 12., cards::status_color(status));
                         if !route.model.is_empty() {
-                            node = node.line(route.model, 12., DIM);
+                            node = node.line(route.model, 12., look().dim);
                         }
                         node.number = Some(i + 1);
                         node.identity = Some(ui.make_persistent_id(("task node", &task.task_id)));
@@ -550,7 +550,7 @@ fn execution_map(ui: &mut Ui, entry: &Entry<'_>, accounts: &AccountLabels) {
         "Execution progress"
     };
     let node =
-        Node::new(cards::status_color(entry.status)).line(status_name(entry.status), 14., TEXT);
+        Node::new(cards::status_color(entry.status)).line(status_name(entry.status), 14., look().text);
     draw.step(ui, next(), title, &[node], Some(Ports::Center), |ui| {
         cards::progress(ui, entry);
         if let Some(task) = request
@@ -778,7 +778,7 @@ pub(super) fn switch(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 2.;
             ui.label(bold(ui, title, 14.));
-            note(ui, effect, DIM);
+            note(ui, effect, look().dim);
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, on, title))
             .inner
@@ -804,7 +804,7 @@ fn choice<T: Copy + PartialEq>(
             .inner
         })
         .inner;
-    note(ui, effect, DIM);
+    note(ui, effect, look().dim);
     changed
 }
 
@@ -908,12 +908,12 @@ impl App {
         let on = self.b["AutoRoute"] == true;
         ui.horizontal_wrapped(|ui| {
             for (text, color) in [
-                ("Chat AI decides", VIOLET),
-                ("Your settings decide", MINT),
-                ("Needs you, or hits a limit", GOLD),
+                ("Chat AI decides", look().violet),
+                ("Your settings decide", look().accent),
+                ("Needs you, or hits a limit", look().gold),
             ] {
                 let (dot, _) = ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 4., color);
+                square(ui.painter(), dot.center(), 4., color);
                 small(ui, text);
                 ui.add_space(6.);
             }
@@ -933,13 +933,13 @@ impl App {
             if hidden > 0 {
                 let goals: Vec<_> = tasks[shown..].iter().map(|t| t.goal.as_str()).collect();
                 nodes.push(
-                    Node::new(WIRE)
-                        .line(format!("+{hidden} more"), 13.5, DIM)
+                    Node::new(look().wire)
+                        .line(format!("+{hidden} more"), 13.5, look().dim)
                         .hover(goals.join("\n")),
                 );
             }
             if nodes.is_empty() {
-                nodes.push(Node::new(GOLD).line("No plan for this prompt", 13., GOLD));
+                nodes.push(Node::new(look().gold).line("No plan for this prompt", 13., look().gold));
             }
             nodes
         };
@@ -949,12 +949,12 @@ impl App {
             "" => SAMPLE.to_owned(),
             text => text.to_owned(),
         };
-        let mut node = Node::new(if on { MINT } else { GOLD })
-            .line("Your prompt", 12., DIM)
-            .line(format!("“{prompt}”"), 14., TEXT)
+        let mut node = Node::new(if on { look().accent } else { look().gold })
+            .line("Your prompt", 12., look().dim)
+            .line(format!("“{prompt}”"), 14., look().text)
             .hover(&prompt);
         if !on {
-            node = node.line("Router is off. Your chat model answers directly.", 12.5, GOLD);
+            node = node.line("Router is off. Your chat model answers directly.", 12.5, look().gold);
         }
         map.step(ui, 1, "YOU SEND A PROMPT", &[node], Some(Ports::Center), |ui| {
             let effect = if on {
@@ -976,15 +976,15 @@ impl App {
         let result = self.enhancer.result.as_ref().filter(|(from, ..)| *from == prompt);
         let node = match result {
             Some((_, text, _)) => {
-                Node::new(VIOLET).line("Improved", 12., VIOLET).line(format!("“{}”", first_line(text)), 14., TEXT).hover(text)
+                Node::new(look().violet).line("Improved", 12., look().violet).line(format!("“{}”", first_line(text)), 14., look().text).hover(text)
             }
             None if improves => {
-                Node::new(VIOLET).line("AI improves it", 14., VIOLET).line("Before anything else sees it", 12., DIM).ai(true)
+                Node::new(look().violet).line("AI improves it", 14., look().violet).line("Before anything else sees it", 12., look().dim).ai(true)
             }
-            None => Node::new(WIRE).line("Used as you typed it", 14., TEXT).line("AI does not change it", 12., DIM),
+            None => Node::new(look().wire).line("Used as you typed it", 14., look().text).line("AI does not change it", 12., look().dim),
         };
         if improves {
-            map.wire = VIOLET;
+            map.wire = look().violet;
         }
         map.step(ui, 2, "IMPROVE THE PROMPT", &[node], Some(Ports::Center), |ui| {
             self.improve_settings(ui, &prompt)
@@ -993,16 +993,16 @@ impl App {
         // 3. Tasks.
         let whole = self.b["RoutingMode"] == "Prompt";
         let nodes = per_task(&|i, t| {
-            let mut node = Node::new(MINT)
-                .line(if whole { "Whole prompt" } else { &t.kind }, 13.5, TEXT)
-                .line(format!("{} class", t.class), 12., DIM)
+            let mut node = Node::new(look().accent)
+                .line(if whole { "Whole prompt" } else { &t.kind }, 13.5, look().text)
+                .line(format!("{} class", t.class), 12., look().dim)
                 .hover(format!("{}\n\nTask class: {}", t.goal, t.class))
                 .ai(ai.tasks);
             node.number = Some(i + 1);
             node
         });
         if ai.tasks {
-            map.wire = VIOLET;
+            map.wire = look().violet;
         }
         map.step(ui, 3, "SPLIT IT INTO TASKS", &nodes, None, |ui| self.split_settings(ui, plan));
 
@@ -1012,13 +1012,13 @@ impl App {
             plan.map(|f| f.pickable.iter().map(|a| label(a)).collect()).unwrap_or_default();
         let nodes = per_task(&|_, t| {
             if ai.account && !t.pinned {
-                let mut node = Node::new(VIOLET).line("AI picks from", 12., VIOLET);
+                let mut node = Node::new(look().violet).line("AI picks from", 12., look().violet);
                 let fits = if pickable.len() > 3 { 2 } else { pickable.len() };
                 for name in &pickable[..fits] {
-                    node = node.line(name, 13., TEXT);
+                    node = node.line(name, 13., look().text);
                 }
                 if pickable.len() > fits {
-                    node = node.line(format!("+{} more", pickable.len() - fits), 12., DIM);
+                    node = node.line(format!("+{} more", pickable.len() - fits), 12., look().dim);
                 }
                 return node
                     .ai(true)
@@ -1026,9 +1026,9 @@ impl App {
                     .link(ACCOUNTS, "");
             }
             let Some(first) = t.runs.first() else {
-                return Node::new(GOLD)
-                    .line("No account", 13.5, GOLD)
-                    .line("Check limits", 12., DIM)
+                return Node::new(look().gold)
+                    .line("No account", 13.5, look().gold)
+                    .line("Check limits", 12., look().dim)
                     .hover("No account can run this task. Check the order, models and limits.");
             };
             let why = if t.pinned {
@@ -1038,14 +1038,14 @@ impl App {
             } else {
                 "First in order"
             };
-            Node::new(MINT)
-                .line(label(&first.account), 13.5, TEXT)
-                .line(why, 12., DIM)
+            Node::new(look().accent)
+                .line(label(&first.account), 13.5, look().text)
+                .line(why, 12., look().dim)
                 .hover(format!("{}\n{why} for {}", label(&first.account), t.class))
                 .link(if custom { MODELS } else { ACCOUNTS }, &t.class)
         });
         if ai.account {
-            map.wire = VIOLET;
+            map.wire = look().violet;
         }
         map.step(ui, 4, "PICK AN ACCOUNT", &nodes, None, |ui| {
             self.account_settings(ui, &pickable)
@@ -1060,9 +1060,9 @@ impl App {
             let ai_model = ai.model && !t.pinned;
             let ai_effort = ai.effort && !t.pinned;
             let ai_account = ai.account && !t.pinned;
-            let mut node = Node::new(MINT);
+            let mut node = Node::new(look().accent);
             node = if ai_model {
-                node.line("AI picks model", 13., VIOLET)
+                node.line("AI picks model", 13., look().violet)
             } else if ai_account {
                 // The model depends on which account the AI picks.
                 let text = if fixed {
@@ -1070,24 +1070,24 @@ impl App {
                 } else {
                     format!("{model_preset} model")
                 };
-                node.line(text, 13.5, TEXT)
+                node.line(text, 13.5, look().text)
             } else {
-                node.line(first.map_or("No model".into(), |r| model_name(&self.names, &r.model)), 13.5, TEXT)
+                node.line(first.map_or("No model".into(), |r| model_name(&self.names, &r.model)), 13.5, look().text)
             };
             node = if ai_effort {
-                node.line("AI picks effort", 12., VIOLET)
+                node.line("AI picks effort", 12., look().violet)
             } else if ai_account || ai_model {
                 let text = if fixed {
                     "and effort".to_owned()
                 } else {
                     format!("{effort_preset} effort")
                 };
-                node.line(text, 12., DIM)
+                node.line(text, 12., look().dim)
             } else {
                 node.line(
                     first.map_or(String::new(), |r| format!("{} effort", effort_name(&r.effort))),
                     12.,
-                    DIM,
+                    look().dim,
                 )
             };
             let each: Vec<_> = t
@@ -1104,20 +1104,20 @@ impl App {
                 .link(MODELS, if fixed { "Build" } else { &t.class })
         });
         if ai.model || ai.effort {
-            map.wire = VIOLET;
+            map.wire = look().violet;
         }
         map.step(ui, 5, "PICK A MODEL AND EFFORT", &nodes, None, |ui| self.model_settings(ui));
 
         // 6. Approval.
         let start = self.b["AutoExecute"] == "Automatic";
         let node = if start {
-            Node::new(MINT)
-                .line("Starts right away", 13.5, TEXT)
-                .line("No approval needed", 12., DIM)
+            Node::new(look().accent)
+                .line("Starts right away", 13.5, look().text)
+                .line("No approval needed", 12., look().dim)
         } else {
-            Node::new(GOLD)
-                .line("Waits for you", 13.5, GOLD)
-                .line("You approve the plan in the chat", 12., DIM)
+            Node::new(look().gold)
+                .line("Waits for you", 13.5, look().gold)
+                .line("You approve the plan in the chat", 12., look().dim)
         };
         map.step(ui, 6, "APPROVE THE PLAN", &[node], Some(Ports::Lanes(lanes)), |ui| {
             let effect = if start {
@@ -1136,11 +1136,11 @@ impl App {
             let next: Vec<_> = t.runs.iter().skip(1).map(|r| label(&r.account)).collect();
             let run = |border, limit: &str| {
                 Node::new(border)
-                    .line(format!("Runs task {}", i + 1), 13.5, TEXT)
-                    .line(limit, 12., DIM)
+                    .line(format!("Runs task {}", i + 1), 13.5, look().text)
+                    .line(limit, 12., look().dim)
             };
             if next.is_empty() {
-                return run(RED, "On a limit").line("it stops", 12.5, RED).hover(if t.pinned {
+                return run(look().red, "On a limit").line("it stops", 12.5, look().red).hover(if t.pinned {
                     "This step is set to one account."
                 } else {
                     "No other account can take this task."
@@ -1148,11 +1148,11 @@ impl App {
             }
             let more = if next.len() > 1 { format!(" +{}", next.len() - 1) } else { String::new() };
             let order: Vec<_> = t.runs.iter().map(|r| label(&r.account)).collect();
-            run(GOLD, if ask { "On a limit, asks" } else { "On a limit, uses" })
+            run(look().gold, if ask { "On a limit, asks" } else { "On a limit, uses" })
                 .line(
                     if ai.account { "the next account".into() } else { format!("{}{more}", next[0]) },
                     12.5,
-                    GOLD,
+                    look().gold,
                 )
                 .hover(format!("Accounts, in order:\n{}", order.join("\n")))
         });
@@ -1161,19 +1161,19 @@ impl App {
         });
 
         // 8. Results.
-        let node = Node::new(MINT)
-            .line("Results in your chat", 14., TEXT)
-            .line("Each task passes its notes to the next", 12., DIM);
+        let node = Node::new(look().accent)
+            .line("Results in your chat", 14., look().text)
+            .line("Each task passes its notes to the next", 12., look().dim);
         map.step(ui, 8, "GET THE RESULTS", &[node], Some(Ports::Center), |ui| {
             note(
                 ui,
                 "History lists every prompt with its tasks. Usage shows what each account has left.",
-                DIM,
+                look().dim,
             );
-            note(ui, "Changes here apply from your next prompt, once you save them.", DIM);
+            note(ui, "Changes here apply from your next prompt, once you save them.", look().dim);
         });
         if let Err(e) = &*flow {
-            ui.colored_label(GOLD, e);
+            ui.colored_label(look().gold, e);
         }
         match map.clicked {
             Some((MODELS, class)) => self.open_custom(&class),
@@ -1205,7 +1205,7 @@ impl App {
         ui.separator();
         if plan.is_some_and(|p| p.scripted) {
             ui.horizontal(|ui| {
-                note(ui, "Your script sets the tasks.", DIM);
+                note(ui, "Your script sets the tasks.", look().dim);
                 if ui.button("Edit script").clicked() {
                     self.page = MISSION;
                 }
@@ -1272,7 +1272,7 @@ impl App {
                 note(
                     ui,
                     "Each kind of task follows your own list. The top account has the most priority.",
-                    DIM,
+                    look().dim,
                 );
             } else {
                 note(
@@ -1281,7 +1281,7 @@ impl App {
                         "AI picks between accounts with the same priority. Now: {}.",
                         pickable.join(", ")
                     ),
-                    DIM,
+                    look().dim,
                 );
             }
         }
@@ -1292,7 +1292,7 @@ impl App {
             .map(|a| self.label(a))
             .collect();
         if !skipped.is_empty() && router::availability::rerouting(&self.b) {
-            note(ui, format!("Out of quota, skipped for now: {}.", skipped.join(", ")), GOLD);
+            note(ui, format!("Out of quota, skipped for now: {}.", skipped.join(", ")), look().gold);
         }
     }
 

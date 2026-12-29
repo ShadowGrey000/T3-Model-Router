@@ -113,6 +113,8 @@ An AI decision goes through the same checks. A choice that fails them is rejecte
 ## Source map
 
 ```text
+rust/
+  build.rs             puts the icon into the programs
 rust/src/
   bin/Router.rs        desktop app: pages, save and reload, tray
   bin/RouterMcp.rs     MCP server over standard input and output
@@ -126,6 +128,12 @@ rust/src/
   activity.rs          versioned records and event types
   activity/            activity storage, event reconciliation, router updates and the import of older files
   desktop/custom.rs    the Custom table on the Models page
+  desktop/look.rs      colors, frames and typefaces made from a theme
+  desktop/prefs.rs     the App settings page and its file
+  appearance.rs        the built-in themes and the theme T3 Code uses
+  icon.rs              the app icon, drawn in code
+  startup.rs           starting with Windows
+  tray.rs              tray icon, and one running app at a time
   engine.rs            MCP operations as pure functions
   engine/
     assist.rs          prompt improvement options
@@ -179,6 +187,7 @@ All of these are in the router folder and are ignored by git, except `routes.jso
 | `mission.local.json`, `missions/chat-*.json` and other project plan files | Legacy plan inputs |
 | `missions/live.local.json`, `missions/requests.local.json`, `missions/history.local.json` and `missions/chat-*.submission` | Legacy activity, archives and submission inputs |
 | `availability.local.json` | Known limits and when they reset |
+| `app.local.json` | Theme, text size and window behavior of the desktop app |
 
 Turning off history permanently excludes current and new requests from the archive and clears persisted dashboard search text. Excluded requests keep the plan needed for active execution. Terminal cleanup retires a scrubbed record and removes prompt text, task results, fallbacks and events. Re-enabling history applies to new requests. Deleting history removes router request and result archives and any eligible records awaiting an archive move. Live requests and submission journals have separate lifecycles. The dashboard reads older files for compatibility. T3 Code manages its own conversations.
 

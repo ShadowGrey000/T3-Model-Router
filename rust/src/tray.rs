@@ -1,52 +1,33 @@
 use eframe::egui::{Context, ViewportCommand};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use crate::icon;
+use std::sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 use windows_sys::Win32::{
     Foundation::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 static CTX: OnceLock<Context> = OnceLock::new();
+/// The title of the app window.
+pub const TITLE: &str = "T3 Model Router";
 const EVENT: u32 = WM_APP + 10;
 
-/// The app mark as straight RGBA, shared by the window and the tray.
-pub fn icon(size: u32) -> Vec<u8> {
-    const MINT: [f32; 3] = [100., 224., 193.];
-    const INK: [f32; 3] = [11., 38., 35.];
-    let scale = 34. / size as f32;
-    let dot = |x: f32, y: f32, cx: f32, cy: f32| (x - cx).hypot(y - cy);
-    let line = |x: f32, y: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32)| {
-        let (dx, dy) = (bx - ax, by - ay);
-        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
-        dot(x, y, ax + t * dx, ay + t * dy)
-    };
-    // One pixel of smoothing around each edge.
-    let cover = |distance: f32| (0.5 - distance / scale).clamp(0., 1.);
-    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
-    for row in 0..size {
-        for col in 0..size {
-            let x = (col as f32 + 0.5) * scale;
-            let y = (row as f32 + 0.5) * scale;
-            let (qx, qy) = ((x - 17.).abs() - 8., (y - 17.).abs() - 8.);
-            let plate = qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - 9.;
-            let mark = (dot(x, y, 10., 17.) - 3.8)
-                .min(dot(x, y, 24., 10.) - 3.2)
-                .min(dot(x, y, 24., 24.) - 3.2)
-                .min(line(x, y, (10., 17.), (24., 10.)) - 1.1)
-                .min(line(x, y, (10., 17.), (24., 24.)) - 1.1);
-            let ink = cover(mark);
-            for i in 0..3 {
-                pixels.push((MINT[i] + (INK[i] - MINT[i]) * ink) as u8);
-            }
-            pixels.push((cover(plate) * 255.) as u8);
-        }
-    }
-    pixels
+/// Plate and mark of the tray icon. The app sets them from its theme.
+static COLORS: Mutex<([u8; 3], [u8; 3])> = Mutex::new((icon::PLATE, icon::INK));
+/// Set while the app is told to end, not only to close its window.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+pub fn quitting() -> bool {
+    QUITTING.load(Ordering::Relaxed)
+}
+pub fn set_quitting(on: bool) {
+    QUITTING.store(on, Ordering::Relaxed);
 }
 unsafe fn tray_icon() -> HICON {
     unsafe {
         let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64);
-        let mut color = icon(size as u32);
+        let (plate, ink) = *COLORS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut color = icon::icon(size as u32, plate, ink);
         for pixel in color.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
@@ -69,25 +50,32 @@ unsafe fn tray_icon() -> HICON {
     }
 }
 
-#[test]
-fn icon_has_transparent_corners_and_a_solid_center() {
-    let pixels = icon(32);
-    assert_eq!(pixels.len(), 32 * 32 * 4);
-    assert_eq!(pixels[3], 0);
-    assert_eq!(pixels[(16 * 32 + 16) * 4 + 3], 255);
+pub fn is_running() -> bool {
+    let class = wide("T3RouterNotify");
+    unsafe { !FindWindowW(class.as_ptr(), class.as_ptr()).is_null() }
 }
 
-pub fn open_router(root: &std::path::Path) -> anyhow::Result<()> {
+/// Bring a running app to the front. Returns false when none is running.
+pub fn show_running() -> anyhow::Result<bool> {
     let class = wide("T3RouterNotify");
     unsafe {
         let window = FindWindowW(class.as_ptr(), class.as_ptr());
-        if !window.is_null() {
-            // Use the same restore path as a left click on the tray icon.
-            if PostMessageW(window, EVENT, 1, WM_LBUTTONUP as LPARAM) == 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            return Ok(());
+        if window.is_null() {
+            return Ok(false);
         }
+        // Only the program the user just started may pass on the foreground.
+        AllowSetForegroundWindow(ASFW_ANY);
+        // Use the same restore path as a left click on the tray icon.
+        if PostMessageW(window, EVENT, 1, WM_LBUTTONUP as LPARAM) == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(true)
+}
+
+pub fn open_router(root: &std::path::Path) -> anyhow::Result<()> {
+    if show_running()? {
+        return Ok(());
     }
     let dist = root.join("rust/dist/Router.exe");
     let app = if dist.is_file() {
@@ -108,7 +96,31 @@ pub fn open_router(root: &std::path::Path) -> anyhow::Result<()> {
 fn wide(t: &str) -> Vec<u16> {
     t.encode_utf16().chain([0]).collect()
 }
+/// Finds this app's main window, visible or not.
+unsafe extern "system" fn main_window(window: HWND, found: LPARAM) -> i32 {
+    let mut process = 0;
+    let mut title = [0u16; 64];
+    unsafe {
+        GetWindowThreadProcessId(window, &mut process);
+        let length = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+        if process == std::process::id() && String::from_utf16_lossy(&title[..length.max(0) as usize]) == TITLE {
+            *(found as *mut HWND) = window;
+            return 0;
+        }
+    }
+    1
+}
 fn restore() {
+    // Windows sends no redraws to a hidden window, and without one the commands
+    // below would wait forever. So show the window first.
+    let mut window: HWND = null_mut();
+    unsafe {
+        EnumWindows(Some(main_window), &raw mut window as LPARAM);
+        if !window.is_null() {
+            ShowWindow(window, if IsIconic(window) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(window);
+        }
+    }
     if let Some(ctx) = CTX.get() {
         for c in [
             ViewportCommand::Visible(true),
@@ -146,6 +158,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                         restore()
                     }
                     if selected == 2 {
+                        set_quitting(true);
                         restore();
                         if let Some(c) = CTX.get() {
                             c.send_viewport_cmd(ViewportCommand::Close);
@@ -165,6 +178,24 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 }
 pub struct Tray(isize);
 impl Tray {
+    /// Draw the icon in other colors.
+    pub fn recolor(&self, plate: [u8; 3], ink: [u8; 3]) {
+        *COLORS.lock().unwrap_or_else(|e| e.into_inner()) = (plate, ink);
+        unsafe {
+            let handle = tray_icon();
+            let n = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.0 as HWND,
+                uID: 1,
+                uFlags: NIF_ICON,
+                hIcon: handle,
+                ..Default::default()
+            };
+            // The shell keeps a copy.
+            Shell_NotifyIconW(NIM_MODIFY, &n);
+            DestroyIcon(handle);
+        }
+    }
     pub fn start(ctx: Context) -> Option<Self> {
         CTX.set(ctx).ok()?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -216,6 +247,7 @@ impl Tray {
                 let mut m = MSG::default();
                 while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
                     if m.message == restart {
+                        n.hIcon = tray_icon();
                         Shell_NotifyIconW(NIM_ADD, &n);
                     }
                     TranslateMessage(&m);

@@ -39,6 +39,7 @@ Settings for new requests
        [--account-profile alias/Profile=model,effort | alias/Profile=auto]
        [--order a,b] [--priority alias=High|Medium|Low] [--excluded-accounts a,b | none] [--budget alias=tokens|null]
        [--fallback Off|Ask|Automatic] [--allow-provider-change true|false] [--quota-rerouting true|false]
+       [--switch-at 0-99] [--custom-switch-levels true|false] [--switch-level alias/LIMIT=0-99 | alias/LIMIT=default]
        [--fallback-at-one-percent true|false] [--rotation-loop true|false] [--rotation-check-seconds 5-3600]
        [--history true|false]
 
@@ -319,6 +320,14 @@ pub fn main(preview: bool) -> Result<()> {
                         };
                     }
                     "--fallback-at-one-percent" => a["fallbackAtOnePercent"] = boolean(&value)?.into(),
+                    "--switch-at" => a["switchAtPercent"] = value.parse::<i32>()?.into(),
+                    "--custom-switch-levels" => a["customSwitchLevels"] = boolean(&value)?.into(),
+                    "--switch-level" => {
+                        let (limit, level) = value.split_once('=').context("Use alias/LIMIT=percent")?;
+                        let (alias, window) = limit.split_once('/').context("Use alias/LIMIT=percent")?;
+                        a["switchLevels"][alias][window] =
+                            if level == "default" { V::Null } else { level.parse::<i32>()?.into() };
+                    }
                     "--history" => a["keepHistory"] = boolean(&value)?.into(),
                     "--ai-decision" => a["aiDecision"] = store::read(std::path::Path::new(&value))?,
                     "--routing-mode" => a["routingMode"] = value.into(),
@@ -384,7 +393,8 @@ pub fn main(preview: bool) -> Result<()> {
     ensure!(cmd == "mode" || a.get("modelPreset").is_none(),"--model-preset requires mode");
     for (key, flag) in [("effortPreset", "--effort-preset"), ("accountRouting", "--account-routing"), ("classOrder", "--class-order"), ("modelRouting", "--model-routing"), ("quotaRerouting", "--quota-rerouting"), ("improvePrompts", "--improve-prompts"), ("keepHistory", "--history"),
         ("autoAcceptEnhanced", "--auto-accept-enhanced"), ("rotationLoop", "--rotation-loop"), ("rotationCheckSeconds", "--rotation-check-seconds"),
-        ("excludedAccounts", "--excluded-accounts"), ("fallbackAtOnePercent", "--fallback-at-one-percent")] {
+        ("excludedAccounts", "--excluded-accounts"), ("fallbackAtOnePercent", "--fallback-at-one-percent"),
+        ("switchAtPercent", "--switch-at"), ("customSwitchLevels", "--custom-switch-levels"), ("switchLevels", "--switch-level")] {
         ensure!(cmd == "mode" || a.get(key).is_none(), "{flag} requires mode");
     }
     ensure!(matches!(cmd.as_str(),"mode"|"plan") || a.get("aiRouting").is_none(),"--ai-routing requires mode or plan");

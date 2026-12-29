@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.14.0
+
+**New**
+
+- Accounts shows every limit of each account, with what is left and when it resets.
+- **Switch at** takes any level from 1% to 99% left. **Custom per limit** gives each session, weekly and monthly limit its own level: drag the mark on its usage bar. The CLI and MCP tools accept the same settings.
+- **App settings** is a new page. It sets the theme, accent, background and text size, starting with Windows, closing to the tray, always on top and the first page. **Ctrl+7** opens it.
+- The programs have the app icon in Explorer, the Start menu and the taskbar. The window and tray icons take the colors of the theme.
+- The desktop app follows the theme of T3 Code: its background, its accent, and the look of system24 or SHADOW. A change in T3 Code shows within seconds.
+
+**Changed**
+
+- **Quota rerouting** can be turned off while **Switch early** is on. Existing settings keep their effect.
+- New switch levels apply to the last reading at once instead of after the next one.
+- Starting the app while it runs shows the running window instead of opening a second one.
+
+**Fixed**
+
+- A window hidden in the tray comes back when you click the tray icon.
+
 ## 1.13.2
 
 - Fixed a startup error in the PowerShell one-line installer. Setup now opens the menu when `-Keep` is omitted and still checks explicit choices before making changes.

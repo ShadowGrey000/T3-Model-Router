@@ -151,7 +151,7 @@ fn every_mode_setting_is_offered_to_the_chat() {
     let tools: V = serde_json::from_str(include_str!("../tools.json")).unwrap();
     let mode = rows(&tools).iter().find(|t| t["name"] == "router_mode").unwrap();
     let offered = &mode["inputSchema"]["properties"];
-    for key in ["autoAcceptEnhanced", "rotationLoop", "rotationCheckSeconds", "excludedAccounts", "fallbackAtOnePercent"] {
+    for key in ["autoAcceptEnhanced", "rotationLoop", "rotationCheckSeconds", "excludedAccounts", "fallbackAtOnePercent", "switchAtPercent", "customSwitchLevels", "switchLevels"] {
         assert!(offered[key].is_object(), "{key}");
     }
 }

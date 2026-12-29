@@ -16,10 +16,9 @@ pub struct Enhancer {
 
 /// A rounded button that stays lit while its option is on.
 fn chip(ui: &mut Ui, label: &str, on: bool, hint: &str) -> bool {
-    let button = Button::new(RichText::new(label).color(if on { TEXT } else { DIM }))
-        .fill(if on { MINT_DEEP } else { RAISED.gamma_multiply(0.7) })
-        .stroke(Stroke::new(1_f32, if on { MINT.gamma_multiply(0.7) } else { LINE }))
-        .corner_radius(14);
+    let button = Button::new(RichText::new(label).color(if on { look().text } else { look().dim }))
+        .fill(if on { look().deep } else { look().raised.gamma_multiply(0.7) })
+        .stroke(Stroke::new(1_f32, if on { look().accent.gamma_multiply(0.7) } else { look().line }));
     let response = ui.add(button);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, label));
     response.on_hover_text(hint).clicked()
@@ -29,7 +28,7 @@ fn chip(ui: &mut Ui, label: &str, on: bool, hint: &str) -> bool {
 fn name(ui: &mut Ui, width: f32, text: &str) {
     ui.allocate_ui_with_layout(vec2(width, 30.), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_width(width);
-        ui.add(Label::new(RichText::new(text).color(DIM)).truncate());
+        ui.add(Label::new(RichText::new(text).color(look().dim)).truncate());
     });
 }
 
@@ -63,7 +62,7 @@ impl App {
         let on = |b: &V| parts.iter().any(|(key, ai, .., open)| *open && b[*key] == *ai);
         let active = on(&self.b);
         card()
-            .stroke(Stroke::new(1_f32, if active { VIOLET.gamma_multiply(0.6) } else { LINE }))
+            .stroke(Stroke::new(1_f32, if active { look().violet.gamma_multiply(0.6) } else { look().line }))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let effect = if active {
@@ -73,7 +72,7 @@ impl App {
                 };
                 let clicked = row(ui, "AI model picker", effect, |ui| {
                     let clicked = toggle(ui, active, "AI model picker");
-                    pill(ui, if active { "On" } else { "Off" }, if active { VIOLET } else { DIM });
+                    pill(ui, if active { "On" } else { "Off" }, if active { look().violet } else { look().dim });
                     clicked
                 });
                 if clicked {
@@ -321,7 +320,7 @@ impl App {
         if from != sample {
             return;
         }
-        Frame::new().fill(VIOLET.gamma_multiply(0.1)).corner_radius(8).inner_margin(10).show(ui, |ui| {
+        Frame::new().fill(look().violet.gamma_multiply(0.1)).inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
             small(ui, format!("Improved by {by}"));
             ScrollArea::vertical().id_salt("improved").max_height(150.).show(ui, |ui| {

@@ -32,49 +32,38 @@ mod dashboard_cards;
 mod dashboard_filters;
 #[path = "../desktop/dashboard_state.rs"]
 mod dashboard_state;
+#[path = "../desktop/look.rs"]
+mod look;
 #[path = "../desktop/map.rs"]
 mod map;
 #[path = "../desktop/now.rs"]
 mod now;
+#[path = "../desktop/prefs.rs"]
+mod prefs;
+use look::{framed, heading, look};
 
-// Surfaces, from the back to the front.
-const BG: Color32 = Color32::from_rgb(13, 15, 19);
-const NAV: Color32 = Color32::from_rgb(18, 20, 25);
-const PANEL: Color32 = Color32::from_rgb(24, 27, 33);
-const RAISED: Color32 = Color32::from_rgb(37, 42, 52);
-const LINE: Color32 = Color32::from_rgb(45, 50, 61);
-const DIM: Color32 = Color32::from_rgb(153, 165, 184);
-const TEXT: Color32 = Color32::from_rgb(231, 236, 243);
-const MINT: Color32 = Color32::from_rgb(98, 224, 191);
-/// Behind the active choice, behind a card that is on, and around it.
-const MINT_DEEP: Color32 = Color32::from_rgb(27, 72, 66);
-const MINT_SOFT: Color32 = Color32::from_rgb(19, 34, 35);
-const MINT_EDGE: Color32 = Color32::from_rgb(36, 82, 74);
-/// Switches and meters.
-const MINT_FILL: Color32 = Color32::from_rgb(34, 140, 114);
-const VIOLET: Color32 = Color32::from_rgb(171, 162, 251);
-const CORAL: Color32 = Color32::from_rgb(240, 156, 122);
-const RED: Color32 = Color32::from_rgb(240, 112, 112);
-const GOLD: Color32 = Color32::from_rgb(246, 190, 115);
-const INK: Color32 = Color32::from_rgb(11, 38, 35);
 const GENERAL: usize = 0;
 const ACCOUNTS: usize = 1;
 const MODELS: usize = 2;
 const MISSION: usize = 3;
 const USAGE: usize = 4;
 const HISTORY: usize = 5;
+const SETTINGS: usize = 6;
+/// The smallest window that shows every page in full, before text size.
+const MIN_SIZE: Vec2 = vec2(990., 590.);
 struct Page {
     title: &'static str,
     icon: &'static str,
     about: &'static str,
 }
-const PAGES: [Page; 6] = [
+const PAGES: [Page; 7] = [
     Page { title: "General", icon: "⚙", about: "What happens to each prompt, with the settings for every step" },
     Page { title: "Accounts", icon: "◎", about: "Which accounts new tasks use, and in what order" },
     Page { title: "Models", icon: "≡", about: "The model and reasoning effort for each kind of task" },
     Page { title: "Mission", icon: "▷", about: "The steps each prompt follows in Mission mode" },
     Page { title: "Usage", icon: "◔", about: "Remaining provider limits, with reset times in local time" },
     Page { title: "History", icon: "↺", about: "Your prompts, their steps and results" },
+    Page { title: "App settings", icon: "◐", about: "Theme, window and startup. Changes apply at once" },
 ];
 #[derive(Clone, Copy, PartialEq)]
 enum ModelView {
@@ -82,8 +71,8 @@ enum ModelView {
     Custom,
 }
 fn highlight(t: &str) -> Button<'_> {
-    Button::new(RichText::new(t).color(INK).strong())
-        .fill(MINT)
+    Button::new(RichText::new(t).color(look().ink).strong())
+        .fill(look().accent)
         .min_size(vec2(90., 30.))
 }
 /// The semibold typeface, or the usual one where Windows does not have it.
@@ -107,14 +96,14 @@ fn tile(ui: &mut Ui, width: f32, name: &str, value: &str, color: Color32, active
     let hot = active.is_some() && (response.hovered() || response.has_focus());
     ui.painter().rect(
         rect,
-        10,
-        if on { MINT_SOFT } else { PANEL },
-        Stroke::new(1_f32, if on || hot { MINT } else { LINE }),
+        0,
+        if on { look().soft } else { look().panel },
+        Stroke::new(1_f32, if on || hot { look().accent } else { look().line }),
         StrokeKind::Inside,
     );
     let paint = ui.painter().with_clip_rect(rect.shrink2(vec2(10., 0.)));
     let left = rect.left() + 12.;
-    paint.text(pos2(left, rect.top() + 17.), Align2::LEFT_CENTER, name, FontId::proportional(12.), DIM);
+    paint.text(pos2(left, rect.top() + 17.), Align2::LEFT_CENTER, name, FontId::proportional(12.), look().dim);
     paint.text(pos2(left, rect.top() + 36.), Align2::LEFT_CENTER, value, FontId::new(17., heavy(ui)), color);
     if active.is_some() { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
 }
@@ -136,14 +125,30 @@ fn until(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
         (d, h, _) => format!("in {d}d {h}h"),
     })
 }
+/// The app mark in the colors of the theme.
+fn logo(ui: &mut Ui, size: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let k = size / 34.;
+    let paint = ui.painter();
+    paint.rect_filled(r, 0, look().accent);
+    let p = |x: f32, y: f32| r.min + vec2(x, y) * k;
+    for pt in [p(24., 10.), p(24., 24.)] {
+        paint.line_segment([p(10., 17.), pt], Stroke::new(2. * k, look().ink));
+        paint.circle_filled(pt, 3. * k, look().ink);
+    }
+    paint.circle_filled(p(10., 17.), 3.8 * k, look().ink);
+}
+/// A square mark, where a rounder app would draw a dot.
+fn square(paint: &Painter, center: Pos2, half: f32, color: Color32) {
+    paint.rect_filled(Rect::from_center_size(center, Vec2::splat(half * 1.8)), 0, color);
+}
 fn small(ui: &mut Ui, t: impl Into<String>) {
-    ui.label(RichText::new(t).color(DIM).size(12.));
+    ui.label(RichText::new(t).color(look().dim).size(12.));
 }
 fn card() -> Frame {
     Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1_f32, LINE))
-        .corner_radius(12)
+        .fill(look().panel)
+        .stroke(Stroke::new(1_f32, look().line))
         .inner_margin(14)
 }
 /// egui points the arrow up when the menu would open upwards, which reads as a
@@ -167,20 +172,24 @@ fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
     ui.painter()
-        .rect_filled(rect, 10, color.gamma_multiply(0.14));
+        .rect_filled(rect, 0, color.gamma_multiply(0.14));
     ui.painter()
         .galley(rect.center() - galley.size() / 2., galley, color);
     response
 }
 /// One setting: its name and effect on the left, its control on the right.
 fn row<R>(ui: &mut Ui, title: &str, effect: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    row_with(ui, title, effect, 170., control)
+}
+/// A setting whose control needs `space`.
+fn row_with<R>(ui: &mut Ui, title: &str, effect: &str, space: f32, control: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - 170.).max(260.);
+        let width = (ui.available_width() - space).max(260.);
         ui.vertical(|ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 2.;
             ui.label(bold(ui, title, 14.));
-            ui.add(Label::new(RichText::new(effect).color(DIM).size(12.5)).wrap());
+            ui.add(Label::new(RichText::new(effect).color(look().dim).size(12.5)).wrap());
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control)
             .inner
@@ -192,9 +201,8 @@ fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &st
     let before = *value;
     let mirrored = ui.layout().prefer_right_to_left();
     Frame::new()
-        .fill(BG)
-        .stroke(Stroke::new(1_f32, LINE))
-        .corner_radius(9)
+        .fill(look().bg)
+        .stroke(Stroke::new(1_f32, look().line))
         .inner_margin(3)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.;
@@ -213,13 +221,13 @@ fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &st
 /// The switch at the top of a page that turns its settings on or off.
 fn master(ui: &mut Ui, title: &str, effect: &str, on: bool) -> bool {
     let clicked = card()
-        .fill(if on { MINT_SOFT } else { PANEL })
-        .stroke(Stroke::new(1_f32, if on { MINT_EDGE } else { LINE }))
+        .fill(if on { look().soft } else { look().panel })
+        .stroke(Stroke::new(1_f32, if on { look().edge } else { look().line }))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             row(ui, title, effect, |ui| {
                 let clicked = toggle(ui, on, title);
-                pill(ui, if on { "On" } else { "Off" }, if on { MINT } else { DIM });
+                pill(ui, if on { "On" } else { "Off" }, if on { look().accent } else { look().dim });
                 clicked
             })
         })
@@ -237,10 +245,10 @@ fn input<'a>(text: &'a mut String, hint: &str) -> TextEdit<'a> {
 }
 fn provider(driver: &str) -> (&str, Color32) {
     match driver {
-        "codex" => ("ChatGPT", MINT),
-        "antigravity" => ("Antigravity", VIOLET),
-        "claudeAgent" => ("Claude", CORAL),
-        other => (other, DIM),
+        "codex" => ("ChatGPT", look().green),
+        "antigravity" => ("Antigravity", look().violet),
+        "claudeAgent" => ("Claude", look().coral),
+        other => (other, look().dim),
     }
 }
 /// Gateways such as OpenRouter run on T3's Claude agent but serve other vendors.
@@ -253,7 +261,7 @@ fn badge(ui: &mut Ui, account: &V, label: &str) {
                 .iter()
                 .any(|id| s(id).contains('/')));
     if gateway {
-        pill(ui, "Gateway", DIM).on_hover_text("Other vendors' models, run by T3's Claude agent.");
+        pill(ui, "Gateway", look().dim).on_hover_text("Other vendors' models, run by T3's Claude agent.");
         return;
     }
     let (name, color) = provider(s(&account["Driver"]));
@@ -283,11 +291,11 @@ fn grouped(n: i64) -> String {
 }
 fn level(left: f32) -> Color32 {
     if left <= 10. {
-        RED
+        look().red
     } else if left <= 25. {
-        GOLD
+        look().gold
     } else {
-        Color32::from_rgb(70, 187, 156)
+        look().accent
     }
 }
 fn local_time(value: &str, format: &str) -> Option<String> {
@@ -297,7 +305,7 @@ fn local_time(value: &str, format: &str) -> Option<String> {
 }
 fn section(ui: &mut Ui, t: &str) {
     ui.add_space(11.);
-    ui.label(bold(ui, t, 16.));
+    heading(ui, t, 16.);
     ui.add_space(4.);
 }
 fn choose(
@@ -328,10 +336,10 @@ fn choose(
 }
 fn state_color(state: &str) -> Color32 {
     match state {
-        "Review" => GOLD,
-        "Done" => MINT,
-        "Ready" => VIOLET,
-        _ => DIM,
+        "Review" => look().gold,
+        "Done" => look().accent,
+        "Ready" => look().violet,
+        _ => look().dim,
     }
 }
 fn project(v: &V) -> &str {
@@ -348,7 +356,7 @@ fn result(ui: &mut Ui, id: usize, t: &V) {
         ui.collapsing("Result and handoff", |ui| {
             for key in ["handoff", "receipt"] {
                 if !s(&t[key]).is_empty() {
-                    ui.add(Label::new(RichText::new(s(&t[key])).color(DIM).size(12.)).wrap());
+                    ui.add(Label::new(RichText::new(s(&t[key])).color(look().dim).size(12.)).wrap());
                 }
             }
         })
@@ -399,6 +407,236 @@ fn usage_group(driver: &str) -> &'static str {
         _ => "Other accounts",
     }
 }
+/// One limit of an account as the Accounts page shows it.
+struct Meter {
+    quota: router::providers::Quota,
+    left: f32,
+    /// The level routing switches at, if it looks at this limit early.
+    mark: Option<i64>,
+    /// Whether levels per limit are in use, for this limit too, and set.
+    custom: bool,
+    editable: bool,
+    own: bool,
+}
+/// An account's limits side by side. Returns the levels the user changed, where
+/// None goes back to the shared one.
+fn usage_bars(ui: &mut Ui, alias: &str, meters: &[Meter], reading: bool) -> Vec<(String, Option<i64>)> {
+    const INDENT: f32 = 50.;
+    let mut changed = vec![];
+    if meters.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(INDENT);
+            small(ui, if reading { "Checking limits…" } else { "No limits reported" });
+        });
+        return changed;
+    }
+    const GAP: f32 = 18.;
+    let space = ui.available_width() - INDENT;
+    let columns = (((space + GAP) / (150. + GAP)) as usize).clamp(1, 4).min(meters.len());
+    let width = ((space - GAP * (columns - 1) as f32) / columns as f32).floor();
+    for line in meters.chunks(columns) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.add_space(INDENT);
+            for (i, m) in line.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(GAP);
+                }
+                ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing = vec2(8., 0.);
+                    ui.spacing_mut().interact_size.y = 16.;
+                    if let Some(percent) = usage_bar(ui, alias, m, width) {
+                        changed.push((m.quota.id.clone(), percent));
+                    }
+                });
+            }
+        });
+    }
+    changed
+}
+fn usage_bar(ui: &mut Ui, alias: &str, m: &Meter, width: f32) -> Option<Option<i64>> {
+    let mut changed = None;
+    let reached = !m.quota.third_party && m.left <= m.mark.unwrap_or(0) as f32;
+    let color = if reached && m.left > 10. { look().gold } else { level(m.left) };
+    let title = m.quota.title();
+    let wait = until(&m.quota.reset, chrono::Utc::now());
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let alert = reached || m.left <= 25.;
+            ui.label(
+                RichText::new(format!("{:.0}% left", m.left))
+                    .size(12.)
+                    .color(if alert { color } else { look().text }),
+            );
+            if width > 240. && let Some(wait) = &wait {
+                small(ui, format!("resets {wait}"));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(RichText::new(&title).size(12.)).truncate());
+            });
+        });
+    });
+    let sense = if m.editable { Sense::click_and_drag() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 17.), sense);
+    let track = Rect::from_center_size(rect.center(), vec2(width, 5.));
+    let mut mark = m.mark;
+    if m.editable {
+        let now = mark.unwrap_or(0);
+        let mut next = now;
+        if (response.clicked() || response.dragged())
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            next = ((at.x - rect.left()) / width * 100.).round() as i64;
+        }
+        if response.has_focus() {
+            // The arrow keys move the mark, not the focus.
+            let keys = EventFilter { horizontal_arrows: true, ..Default::default() };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, keys));
+            next += ui.input(|i| {
+                i.num_presses(Key::ArrowRight) as i64 - i.num_presses(Key::ArrowLeft) as i64
+            });
+        }
+        next = next.clamp(0, 99);
+        if next != now {
+            mark = Some(next);
+            changed = Some(Some(next));
+        }
+        response.widget_info(|| {
+            WidgetInfo::slider(true, next as f64, format!("{alias} {title}: switch level"))
+        });
+    }
+    let paint = ui.painter();
+    paint.rect_filled(track, 0, look().line);
+    paint.rect_filled(track.with_max_x(track.left() + width * m.left / 100.), 0, color);
+    if let Some(level) = mark {
+        let hot = m.editable && (response.hovered() || response.dragged() || response.has_focus());
+        let size = match (m.editable, hot) {
+            (false, _) => vec2(2., 11.),
+            (_, false) => vec2(4., 13.),
+            _ => vec2(6., 17.),
+        };
+        let at = pos2(track.left() + width * level as f32 / 100., track.center().y);
+        // A dark edge keeps the mark visible on every bar color.
+        let bar = Rect::from_center_size(at, size);
+        paint.rect_filled(bar.expand2(vec2(1.5, 0.)), 0, look().bg);
+        paint.rect_filled(bar, 0, if hot { look().bright } else { look().text });
+    }
+    let hint = match (&wait, mark) {
+        (_, Some(n)) if m.editable => format!("Drag to choose when to switch. Now {}.", switch_text(n)),
+        (Some(wait), _) => format!("Resets {wait}"),
+        _ => String::new(),
+    };
+    let response = if m.editable { response.on_hover_cursor(CursorIcon::ResizeHorizontal) } else { response };
+    if !hint.is_empty() {
+        response.on_hover_text(hint);
+    }
+    if m.custom {
+        ui.horizontal(|ui| {
+            let Some(level) = mark.filter(|_| m.editable) else {
+                small(ui, if m.quota.third_party { "not used by routing" } else { "uses the shared level" });
+                return;
+            };
+            let own = m.own || changed.is_some();
+            let text = RichText::new(switch_text(level)).size(12.);
+            ui.label(text.color(if own { look().accent } else { look().dim }));
+            if own
+                && ui
+                    .add(Label::new(RichText::new("use default").size(11.5).underline().color(look().dim)).sense(Sense::click()))
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Use the level set in Switch at.")
+                    .clicked()
+            {
+                changed = Some(None);
+            }
+        });
+    }
+    changed
+}
+fn switch_text(level: i64) -> String {
+    if level == 0 { "use until empty".into() } else { format!("switch at {level}%") }
+}
+/// When a limit counts as used up: one level for all, or one for each limit.
+fn switch_level(ui: &mut Ui, b: &mut V, switch: &impl Fn(&mut Ui, &str, &str, bool) -> bool) {
+    let on = b["FallbackAtOnePercent"] == true;
+    let custom = b["CustomSwitchLevels"] == true;
+    let before = b["SwitchAtPercent"].as_i64().unwrap_or(1).clamp(1, 99);
+    let mut percent = before;
+    let title = match (on, custom) {
+        (false, _) => "Switch early".to_owned(),
+        (_, true) => format!("Switch at {before}% left, or a custom level"),
+        _ => format!("Switch at {before}% left"),
+    };
+    let effect = if !on {
+        "Use an account until one of its limits is empty.".to_owned()
+    } else if custom {
+        "Leave an account when any of its limits reaches its level.".to_owned()
+    } else {
+        format!("Leave an account when any of its limits has {before}% or less left.")
+    };
+    let number = |ui: &mut Ui, percent: &mut i64| {
+        ui.add_sized([64., 28.], DragValue::new(percent).speed(0.25).range(1..=99).suffix(" %"))
+            .on_hover_text("Drag, or click to type. 1 to 99.");
+    };
+    let slider = |ui: &mut Ui, percent: &mut i64| {
+        ui.spacing_mut().slider_width = 150.;
+        ui.add(Slider::new(percent, 1..=99).show_value(false));
+    };
+    let wide = ui.available_width() > 640.;
+    let clicked = if wide {
+        row_with(ui, &title, &effect, 320., |ui| {
+            let clicked = toggle(ui, on, "Switch early");
+            if on {
+                number(ui, &mut percent);
+                slider(ui, &mut percent);
+            }
+            clicked
+        })
+    } else {
+        let clicked = switch(ui, &title, &effect, on);
+        if on {
+            ui.horizontal(|ui| {
+                slider(ui, &mut percent);
+                number(ui, &mut percent);
+            });
+        }
+        clicked
+    };
+    if clicked {
+        b["FallbackAtOnePercent"] = json!(!on);
+    }
+    if clicked || percent != before {
+        b["SwitchAtPercent"] = json!(percent);
+    }
+    if !on {
+        return;
+    }
+    let mut own = custom;
+    let mut clear = false;
+    ui.horizontal_wrapped(|ui| {
+        segmented(ui, &mut own, &[
+            (false, "All limits", "Every account and limit uses the same level."),
+            (true, "Custom per limit", "Sessions, weeks and months of each account can have their own level."),
+        ]);
+        if custom && rows(&b["Accounts"]).iter().any(|a| a["SwitchLevels"].is_object()) {
+            clear = ui.button("Clear custom levels").clicked();
+        }
+        small(ui, if custom {
+            format!("Drag the mark on a usage bar in Accounts. Other limits use {percent}%.")
+        } else {
+            "Every account and limit uses the same level.".to_owned()
+        });
+    });
+    if own != custom {
+        b["CustomSwitchLevels"] = json!(own);
+        b["SwitchAtPercent"] = json!(percent);
+    }
+    if clear {
+        for a in b["Accounts"].as_array_mut().into_iter().flatten().filter_map(V::as_object_mut) {
+            a.remove("SwitchLevels");
+        }
+    }
+}
 /// Returns true when clicked.
 fn toggle(ui: &mut Ui, on: bool, label: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(38., 28.), Sense::click());
@@ -407,20 +645,20 @@ fn toggle(ui: &mut Ui, on: bool, label: &str) -> bool {
     });
     let track = Rect::from_center_size(rect.center(), vec2(36., 20.));
     let paint = ui.painter();
-    let edge = if response.hovered() || response.has_focus() {
-        MINT
+    let edge = if on || response.hovered() || response.has_focus() {
+        look().accent
     } else {
-        LINE
+        look().line
     };
     paint.rect(
         track,
-        10,
-        if on { MINT_FILL } else { Color32::from_rgb(58, 64, 75) },
+        0,
+        if on { look().deep } else { look().raised },
         Stroke::new(1_f32, edge),
         StrokeKind::Outside,
     );
     let x = if on { track.right() - 10. } else { track.left() + 10. };
-    paint.circle_filled(pos2(x, track.center().y), 7.5, if on { Color32::WHITE } else { DIM });
+    square(paint, pos2(x, track.center().y), 7., if on { look().accent } else { look().dim });
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 fn model_choices(
@@ -461,7 +699,7 @@ fn grip(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(17., 36.), Sense::hover());
     for x in [-2.5, 2.5] {
         for y in [-5., 0., 5.] {
-            ui.painter().circle_filled(rect.center() + vec2(x, y), 1.45, DIM);
+            square(ui.painter(), rect.center() + vec2(x, y), 1.45, look().dim);
         }
     }
 }
@@ -518,8 +756,8 @@ fn model_menu<'a>(
                     WidgetInfo::selected(WidgetType::SelectableLabel, true, active, &name)
                 });
                 if active || response.hovered() || response.has_focus() {
-                    let fill = if active { ui.visuals().selection.bg_fill } else { LINE };
-                    ui.painter().rect_filled(rect, 6, fill);
+                    let fill = if active { ui.visuals().selection.bg_fill } else { look().line };
+                    ui.painter().rect_filled(rect, 0, fill);
                 }
                 let tag = usual == Some(model.as_str());
                 let clip = rect.with_max_x(rect.right() - if tag { 74. } else { 8. });
@@ -532,15 +770,15 @@ fn model_menu<'a>(
                         color,
                     );
                 };
-                line(13., &name, 13.5, TEXT);
-                line(29., model, 11.5, DIM);
+                line(13., &name, 13.5, look().text);
+                line(29., model, 11.5, look().dim);
                 if tag {
                     ui.painter().text(
                         rect.right_center() - vec2(9., 0.),
                         Align2::RIGHT_CENTER,
                         "T3 default",
                         FontId::proportional(11.5),
-                        MINT,
+                        look().accent,
                     );
                 }
                 if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -609,74 +847,6 @@ fn reorder(list: &mut V, i: usize, j: usize) {
         v.insert(j, a);
     }
 }
-fn theme(ctx: &eg::Context) {
-    let mut fonts = FontDefinitions::default();
-    let folder = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
-        .join("Fonts");
-    for (name, file) in [("Segoe", "segoeui.ttf"), ("Symbols", "seguisym.ttf")] {
-        if let Ok(bytes) = std::fs::read(folder.join(file)) {
-            fonts
-                .font_data
-                .insert(name.into(), FontData::from_owned(bytes).into());
-            let family = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
-            if name == "Segoe" {
-                family.insert(0, name.into());
-            } else {
-                family.push(name.into());
-            }
-        }
-    }
-    if let Ok(bytes) = std::fs::read(folder.join("seguisb.ttf")) {
-        fonts.font_data.insert("Segoe Semibold".into(), FontData::from_owned(bytes).into());
-        let mut family = vec!["Segoe Semibold".to_owned()];
-        family.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
-        fonts.families.insert(FontFamily::Name("Semibold".into()), family);
-    }
-    ctx.set_fonts(fonts);
-    let mut v = Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = BG;
-    v.faint_bg_color = BG;
-    // Set text per state. A global override also recolors placeholder text,
-    // which makes empty inputs look like labels.
-    v.widgets.noninteractive.fg_stroke.color = TEXT;
-    v.widgets.inactive.fg_stroke.color = TEXT;
-    v.widgets.hovered.fg_stroke.color = Color32::WHITE;
-    v.widgets.active.fg_stroke.color = Color32::WHITE;
-    v.widgets.open.fg_stroke.color = TEXT;
-    v.widgets.inactive.bg_stroke = Stroke::new(1_f32, LINE);
-    v.selection.bg_fill = MINT_DEEP;
-    v.selection.stroke = Stroke::new(1_f32, MINT);
-    v.widgets.noninteractive.bg_stroke.color = LINE;
-    v.widgets.inactive.weak_bg_fill = RAISED;
-    v.widgets.inactive.bg_fill = LINE;
-    v.widgets.open.weak_bg_fill = RAISED;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 60, 73);
-    v.window_stroke = Stroke::new(1_f32, LINE);
-    v.window_corner_radius = CornerRadius::same(14);
-    v.menu_corner_radius = CornerRadius::same(10);
-    v.widgets.hovered.bg_stroke.color = MINT;
-    for widget in [
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
-    ] {
-        widget.corner_radius = CornerRadius::same(7);
-    }
-    ctx.set_visuals(v);
-    ctx.style_mut(|st| {
-        st.spacing.item_spacing = vec2(9., 8.);
-        st.spacing.button_padding = vec2(10., 6.);
-        st.spacing.interact_size.y = 31.;
-        st.spacing.window_margin = Margin::same(16);
-        st.text_styles
-            .insert(TextStyle::Body, FontId::proportional(14.));
-        st.text_styles
-            .insert(TextStyle::Button, FontId::proportional(14.));
-    });
-}
 enum Msg {
     Status(String),
     Done(Result<V>),
@@ -741,16 +911,29 @@ struct App {
     health: Vec<Check>,
     checking: bool,
     show_health: bool,
+    /// The app's own settings, now and as saved.
+    prefs: prefs::Prefs,
+    saved_prefs: prefs::Prefs,
+    /// Whether the app starts with Windows, and then whether hidden.
+    autostart: Option<bool>,
+    /// The colors the window and tray icons have.
+    icon: Option<(Color32, Color32)>,
+    /// The text size the smallest window size was set for.
+    sized_for: f32,
+    /// Hide the window once it exists.
+    hide: bool,
 }
 impl App {
-    fn new(ctx: &eg::Context, db: Store) -> Result<Self> {
-        theme(ctx);
+    fn new(ctx: &eg::Context, db: Store, hide: bool) -> Result<Self> {
+        let prefs = prefs::Prefs::load(&db.root);
+        prefs.start(ctx);
         let mut config = db.config()?;
         let mut initial = config.0.clone();
         if initial["MissionExamplesVersion"].as_u64().unwrap_or(0) < 2 {
             profiles::seed_examples(&mut initial, &config.1);
         }
         engine::split_routing(&mut initial);
+        router::availability::migrate(&mut initial);
         if initial != config.0 {
             db.settings(&config, &initial, &config.1)?;
             config.0 = initial;
@@ -765,7 +948,7 @@ impl App {
             b,
             r,
             db,
-            page: GENERAL,
+            page: if std::env::var_os("T3_ROUTER_CAPTURE_DIR").is_some() { GENERAL } else { prefs.page() },
             limited: vec![],
             sample: String::new(),
             map: None,
@@ -814,6 +997,12 @@ impl App {
             health: vec![],
             checking: false,
             show_health: false,
+            saved_prefs: prefs.clone(),
+            prefs,
+            autostart: router::startup::state(),
+            icon: None,
+            sized_for: 1.,
+            hide,
         };
         app.refresh(true);
         app.sync_models();
@@ -865,6 +1054,13 @@ impl App {
             .settings_for_mission(&self.original, &self.b, &self.r, mission)
         {
             Ok(()) => {
+                // New levels judge the accounts again now, not at the next check.
+                let db = self.db.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = db.sync_limits() {
+                        eprintln!("Limits not updated: {e:#}");
+                    }
+                });
                 self.original = (self.b.clone(), self.r.clone());
                 self.view = V::Null;
                 self.info("Settings saved");
@@ -1033,7 +1229,7 @@ impl App {
             let _ = tx.send(Msg::Done(result));
         });
     }
-    fn events(&mut self) {
+    fn events(&mut self, ctx: &eg::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Status(t) => self.info(t),
@@ -1076,12 +1272,65 @@ impl App {
             self.sync_models();
         }
         if self.refresh.elapsed() > Duration::from_secs(2) {
-            self.refresh(false)
+            self.refresh(false);
+            look::apply(ctx, self.prefs.theme(), false);
         }
     }
     fn accounts(&mut self, ui: &mut Ui) {
-        self.account_switching(ui);
-        section(ui, "Account priority");
+        framed(ui, "switching", |ui| self.account_switching(ui));
+        framed(ui, "priority", |ui| self.priority(ui));
+    }
+
+    /// How far each account is from its switch levels, and the first one that
+    /// new tasks try.
+    fn next_account(&self, ui: &mut Ui, ranks: &[usize]) {
+        let order = rows(&self.b["AccountOrder"]);
+        let routed: Vec<_> = ranks
+            .iter()
+            .filter_map(|i| order.get(*i))
+            .filter(|alias| !rows(&self.b["ExcludedAccounts"]).contains(alias))
+            .filter_map(|alias| rows(&self.b["Accounts"]).iter().find(|a| a["Alias"] == *alias))
+            .collect();
+        let anchor = self.first_driver();
+        let free = routed.iter().find(|a| {
+            (self.b["AllowProviderChange"] == true || a["Driver"] == anchor) && self.skipped(&self.b, a).is_none()
+        });
+        match free {
+            Some(a) if self.b["AccountRouting"] != "Custom" => {
+                ui.horizontal(|ui| {
+                    small(ui, "First account for new tasks");
+                    ui.label(RichText::new(s(&a["Label"])).color(look().accent));
+                })
+                .response
+                .on_hover_text("The AI, if it picks accounts, can choose another one of the same priority.");
+            }
+            None if !routed.is_empty() => {
+                ui.colored_label(look().gold, if self.b["RotationLoop"] == true {
+                    "No account is above its switch level. New requests wait for a reset."
+                } else {
+                    "No account is above its switch level. New requests stop."
+                });
+            }
+            _ => (),
+        }
+    }
+
+    /// Why routing passes over an account under these settings, if it does.
+    fn skipped(&self, b: &V, a: &V) -> Option<String> {
+        if !router::availability::rerouting(b) {
+            return None;
+        }
+        let report = self.usage.get(s(&a["Instance"])).filter(|u| u.lowest().is_some());
+        // The reading on screen decides. A saved record fills in without one.
+        match report {
+            Some(u) => u
+                .reached(|window| router::availability::level(b, a, window))
+                .map(|q| format!("{} at {:.0}%", q.title(), q.left().unwrap_or_default())),
+            None => self.limited.iter().any(|alias| a["Alias"] == alias.as_str()).then(|| "limit reached".into()),
+        }
+    }
+
+    fn priority(&mut self, ui: &mut Ui) {
         small(
             ui,
             if self.b["AccountRouting"] == "Custom" {
@@ -1104,7 +1353,7 @@ impl App {
         });
         if mixed && self.b["AllowProviderChange"] != true {
             ui.colored_label(
-                GOLD,
+                look().gold,
                 format!(
                     "Only {} accounts are used. Turn on Provider change to use the others.",
                     provider(&first).0
@@ -1120,6 +1369,7 @@ impl App {
                 _ => 1,
             }
         });
+        self.next_account(ui, &ranks);
         for (i, key) in rows(&order).iter().enumerate() {
             let Some(found) = rows(&self.b["Accounts"])
                 .iter()
@@ -1131,12 +1381,13 @@ impl App {
             let excluded = rows(&self.b["ExcludedAccounts"])
                 .iter()
                 .any(|v| v == alias_str.as_str());
+            let skipped = self.skipped(&self.b, &self.b["Accounts"][found]).filter(|_| !excluded);
+            let meters = self.meters(&self.b["Accounts"][found]);
             let a = &mut self.b["Accounts"][found];
             let known = self
                 .providers
                 .iter()
                 .any(|p| p["Instance"] == a["Instance"]);
-            let quota = self.usage.get(s(&a["Instance"])).and_then(Usage::lowest);
             let rank = ranks.iter().position(|r| *r == i).unwrap_or(i) + 1;
             let mut mv = None;
             let mut remove = false;
@@ -1150,7 +1401,7 @@ impl App {
                         ui.label(
                             RichText::new(format!("{rank:02}"))
                                 .monospace()
-                                .color(if rank == 1 { MINT } else { DIM }),
+                                .color(if rank == 1 { look().accent } else { look().dim }),
                         )
                         .on_hover_text("Position in which new tasks try this account.");
                         ui.allocate_ui_with_layout(
@@ -1166,7 +1417,7 @@ impl App {
                                     format!("{} / {}", s(key), s(&a["Instance"]))
                                 };
                                 ui.add(
-                                    Label::new(RichText::new(&id).color(DIM).size(12.)).truncate(),
+                                    Label::new(RichText::new(&id).color(look().dim).size(12.)).truncate(),
                                 )
                                 .on_hover_text(format!("Router alias / T3 instance\n{id}"));
                             },
@@ -1180,21 +1431,8 @@ impl App {
                             },
                         );
                         if !known {
-                            ui.colored_label(GOLD, "Offline")
+                            ui.colored_label(look().gold, "Offline")
                                 .on_hover_text("No matching enabled T3 instance");
-                        } else if let Some((left, window)) = quota {
-                            ui.label(
-                                RichText::new(if left <= 0. {
-                                    "No quota".to_owned()
-                                } else {
-                                    format!("{left:.0}% left")
-                                })
-                                .size(12.5)
-                                .color(level(left)),
-                            )
-                            .on_hover_text(format!(
-                                "Lowest provider limit: {window}. See Usage for reset times."
-                            ));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             remove = ui
@@ -1260,9 +1498,16 @@ impl App {
                             if priority != before {
                                 a["Priority"] = priority;
                             }
-                            let excl_label = if excluded { "Excluded" } else { "In routing" };
+                            let quiet = excluded || skipped.is_some();
+                            let excl_label = match &skipped {
+                                _ if excluded => "Excluded".to_owned(),
+                                Some(reason) => format!("Skipped: {reason}"),
+                                None => "In routing".to_owned(),
+                            };
                             let excl_hint = if excluded {
                                 "Excluded from automatic routing and rotation. Click to include this account again."
+                            } else if skipped.is_some() {
+                                "Tasks pass over this account until the limit resets or its switch level is lower. Click to exclude it."
                             } else {
                                 "Included in routing and rotation. Click to exclude this account without removing it."
                             };
@@ -1271,22 +1516,21 @@ impl App {
                                     Button::new(
                                         RichText::new(excl_label)
                                             .size(11.5)
-                                            .color(if excluded { GOLD } else { MINT }),
+                                            .color(if quiet { look().gold } else { look().accent }),
                                     )
-                                    .fill(if excluded {
-                                        GOLD.gamma_multiply(0.14)
+                                    .fill(if quiet {
+                                        look().gold.gamma_multiply(0.14)
                                     } else {
-                                        MINT.gamma_multiply(0.12)
+                                        look().accent.gamma_multiply(0.12)
                                     })
                                     .stroke(Stroke::new(
                                         1_f32,
-                                        if excluded {
-                                            GOLD.gamma_multiply(0.6)
+                                        if quiet {
+                                            look().gold.gamma_multiply(0.6)
                                         } else {
-                                            MINT.gamma_multiply(0.45)
+                                            look().accent.gamma_multiply(0.45)
                                         },
-                                    ))
-                                    .corner_radius(10),
+                                    )),
                                 )
                                 .on_hover_text(excl_hint)
                                 .clicked()
@@ -1295,6 +1539,12 @@ impl App {
                             }
                         });
                     });
+                    if known {
+                        ui.add_space(2.);
+                        for (window, percent) in usage_bars(ui, &alias_str, &meters, self.reading) {
+                            router::availability::set_level(a, &window, percent);
+                        }
+                    }
                 })
                 .response;
             if let Some(from) = row.dnd_hover_payload::<usize>()
@@ -1307,7 +1557,7 @@ impl App {
                     row.rect.top() - 3.
                 };
                 ui.painter()
-                    .hline(row.rect.x_range(), y, Stroke::new(2_f32, MINT));
+                    .hline(row.rect.x_range(), y, Stroke::new(2_f32, look().accent));
             }
             if let Some(j) = row.dnd_release_payload::<usize>() {
                 reorder(&mut self.b["AccountOrder"], *j, i)
@@ -1339,6 +1589,27 @@ impl App {
         self.available(ui, &order);
     }
 
+    /// An account's limits with the level at which each one moves work on.
+    fn meters(&self, a: &V) -> Vec<Meter> {
+        let early = router::availability::rerouting(&self.b) && self.b["FallbackAtOnePercent"] == true;
+        let custom = early && self.b["CustomSwitchLevels"] == true;
+        let quota = self.usage.get(s(&a["Instance"])).map_or(&[][..], |u| u.quota.as_slice());
+        quota
+            .iter()
+            .filter_map(|q| {
+                let level = router::availability::level(&self.b, a, &q.id);
+                Some(Meter {
+                    left: q.left()?.clamp(0., 100.),
+                    mark: (early && !q.third_party).then_some(level as i64),
+                    custom,
+                    editable: custom && !q.third_party && !q.id.is_empty(),
+                    own: !a["SwitchLevels"][q.id.as_str()].is_null(),
+                    quota: q.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// What happens when an account runs out, and where its tasks may go.
     fn account_switching(&mut self, ui: &mut Ui) {
         let fallback = !matches!(s(&self.b["Fallback"]), "" | "Off");
@@ -1350,11 +1621,8 @@ impl App {
         if master(ui, "Account switching", effect, fallback) {
             self.toggle_fallback();
         }
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            self.switching_rows(ui, |ui, title, effect, on| {
-                row(ui, title, effect, |ui| toggle(ui, on, title))
-            });
+        self.switching_rows(ui, |ui, title, effect, on| {
+            row(ui, title, effect, |ui| toggle(ui, on, title))
         });
     }
 
@@ -1392,19 +1660,15 @@ impl App {
             _ => "Ignore reported quota. A limit that stops a run still counts.",
         };
         if switch(ui, "Quota rerouting", effect, on) {
+            router::availability::migrate(b);
             b["QuotaRerouting"] = json!(!on);
         }
         ui.separator();
-        let one_pct = b["FallbackAtOnePercent"] == true;
-        let one_pct_effect = if one_pct {
-            "Leave an account when a quota window has 1% left."
-        } else {
-            "Use an account until a quota window is empty."
-        };
-        if switch(ui, "Switch at 1% left", one_pct_effect, one_pct) {
-            b["FallbackAtOnePercent"] = json!(!one_pct);
+        // Without rerouting the level has no effect.
+        if on {
+            switch_level(ui, b, &switch);
+            ui.separator();
         }
-        ui.separator();
         let rot_loop = b["RotationLoop"] == true;
         let rot_effect = if rot_loop {
             "When every account is out of quota, the request waits and continues once one resets."
@@ -1576,7 +1840,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.strong(s(&a["Label"])).on_hover_text(s(&a["Instance"]));
-                        ui.colored_label(GOLD, "Offline")
+                        ui.colored_label(look().gold, "Offline")
                             .on_hover_text("No matching enabled T3 instance");
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button("Add to priority").clicked() {
@@ -1721,7 +1985,7 @@ impl App {
         }
         if self.removing_profile.as_ref() == Some(&(tab, current.to_owned())) {
             if ui
-                .add(Button::new(RichText::new("Confirm remove").color(RED)))
+                .add(Button::new(RichText::new("Confirm remove").color(look().red)))
                 .clicked()
             {
                 *result = Some(kind.switch_desktop(&self.db, &self.original, None, &self.m));
@@ -1777,7 +2041,7 @@ impl App {
             if !missing.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
-                        GOLD,
+                        look().gold,
                         format!("{name} has no model on {}", missing.join(", ")),
                     );
                     if ui.small_button(format!("Set {name}")).clicked() {
@@ -1800,7 +2064,7 @@ impl App {
         let table = match engine::preset_table(&self.b, &self.r) {
             Ok(table) => table,
             Err(e) => {
-                ui.colored_label(GOLD, format!("{e:#}"));
+                ui.colored_label(look().gold, format!("{e:#}"));
                 return;
             }
         };
@@ -1831,7 +2095,7 @@ impl App {
                                 "gateway" => "Gateway",
                                 _ => provider(s(&a["Driver"])).0,
                             });
-                        text(ui, RichText::new(driver).size(12.).color(DIM));
+                        text(ui, RichText::new(driver).size(12.).color(look().dim));
                     });
                     for (class, accounts) in &table {
                         let response = ui
@@ -1839,13 +2103,13 @@ impl App {
                                 ui.set_width(cell);
                                 ui.spacing_mut().item_spacing.y = 1.;
                                 let Some(target) = accounts.get(alias) else {
-                                    text(ui, RichText::new("Not available").size(12.).color(GOLD));
+                                    text(ui, RichText::new("Not available").size(12.).color(look().gold));
                                     return;
                                 };
-                                let color = |changed, usual| if changed { MINT } else { usual };
+                                let color = |changed, usual| if changed { look().accent } else { usual };
                                 let model = model_name(&self.names, &target.model);
-                                text(ui, RichText::new(model).size(12.5).color(color(target.model_changed, TEXT)));
-                                text(ui, RichText::new(caption(&target.effort)).size(12.).color(color(target.effort_changed, DIM)));
+                                text(ui, RichText::new(model).size(12.5).color(color(target.model_changed, look().text)));
+                                text(ui, RichText::new(caption(&target.effort)).size(12.).color(color(target.effort_changed, look().dim)));
                             })
                             .response
                             .interact(Sense::click())
@@ -1867,9 +2131,9 @@ impl App {
             if self.b["ModelRouting"] == false {
                 "Model routing is off, so every class uses the Build model."
             } else if self.suggested() {
-                "Chat AI reads this as a guide and can pick differently. Green shows what a preset changed."
+                "Chat AI reads this as a guide and can pick differently. The accent color shows what a preset changed."
             } else {
-                "Green shows what a preset changed. Click a model to change it."
+                "The accent color shows what a preset changed. Click a model to change it."
             },
         );
         if let Some(class) = open {
@@ -1887,13 +2151,13 @@ impl App {
         let mut alias = s(&self.b["ToolThinking"]["Account"]).to_owned();
         let shown = if alias.is_empty() { "Automatic".to_owned() } else { self.label(&alias) };
         let frame = card()
-            .fill(Color32::from_rgb(33, 31, 50))
-            .stroke(Stroke::new(1_f32, VIOLET.gamma_multiply(0.6)));
+            .fill(look().bg.lerp_to_gamma(look().violet, 0.1))
+            .stroke(Stroke::new(1_f32, look().violet.gamma_multiply(0.6)));
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(bold(ui, "Tool thinking", 16.));
-                pill(ui, "Separate thinking runs", VIOLET);
+                pill(ui, "Separate thinking runs", look().violet);
             });
             small(ui, "The account and model used when a task thinks in its own run. Planning still starts in your chat.");
             ui.horizontal_wrapped(|ui| {
@@ -1950,7 +2214,7 @@ impl App {
         let accounts = self.b["Accounts"].clone();
         let steps = &mut self.b["MissionProfiles"][&name]["steps"];
         if !steps.is_array() {
-            ui.colored_label(GOLD, "Invalid script.");
+            ui.colored_label(look().gold, "Invalid script.");
             if ui.button("Reset script").clicked() {
                 self.b["MissionProfiles"][&name]["steps"] = profiles::starter_script();
             }
@@ -1989,7 +2253,7 @@ impl App {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(MINT, format!("{:02}", i + 1));
+                        ui.colored_label(look().accent, format!("{:02}", i + 1));
                         choose(
                             ui,
                             "kind",
@@ -2138,7 +2402,7 @@ impl App {
         small(ui, facts.join("   ·   "));
         if mode == "Mission" && profile != profiles::Kind::Mission.active(&self.original.0) {
             ui.colored_label(
-                GOLD,
+                look().gold,
                 "Current tasks kept. The workflow selected in Mission applies to new requests.",
             );
         }
@@ -2179,7 +2443,7 @@ impl App {
         section(ui, &format!("Progress     {done} / {n}"));
         ui.add(
             ProgressBar::new(done as f32 / n.max(1) as f32)
-                .fill(MINT)
+                .fill(look().accent)
                 .desired_height(5.),
         )
         .on_hover_text("Finished and skipped steps as a share of the request.");
@@ -2198,7 +2462,7 @@ impl App {
                     ui.label(
                         RichText::new(format!("{:02}", i + 1))
                             .monospace()
-                            .color(DIM),
+                            .color(look().dim),
                     );
                     ui.strong(s(&t["kind"]));
                     pill(ui, s(&t["state"]), state_color(s(&t["state"])));
@@ -2249,7 +2513,7 @@ impl App {
                     small(ui, format!("Ran on {}", self.ran_on(&t["ranOn"])));
                 } else if !finished && p.is_null() {
                     ui.colored_label(
-                        GOLD,
+                        look().gold,
                         "No compatible account. Check priority, limits and Models.",
                     );
                 } else if !finished {
@@ -2269,7 +2533,7 @@ impl App {
                         format!("Why: {}", s(&t["reason"]).trim_start_matches("AI / ")),
                     );
                     if !finished && p.is_object() && chosen["account"] != p["account"] {
-                        ui.colored_label(GOLD, format!("Rerouted from {}", self.ran_on(chosen)));
+                        ui.colored_label(look().gold, format!("Rerouted from {}", self.ran_on(chosen)));
                     }
                 }
                 result(ui, i, t);
@@ -2413,7 +2677,7 @@ impl App {
                 });
                 ui.add(
                     ProgressBar::new(done as f32 / tasks.len() as f32)
-                        .fill(MINT)
+                        .fill(look().accent)
                         .desired_height(6.),
                 );
             });
@@ -2431,10 +2695,7 @@ impl App {
         let empty: Vec<_> = routed
             .iter()
             .filter(|a| {
-                self.usage.get(s(&a["Instance"])).and_then(Usage::lowest).map_or_else(
-                    || self.limited.iter().any(|alias| a["Alias"] == alias.as_str()),
-                    |(left, _)| left <= 0.,
-                )
+                self.used_up(a)
             })
             .collect();
         let most = routed
@@ -2442,31 +2703,42 @@ impl App {
             .filter_map(|a| Some((self.usage.get(s(&a["Instance"]))?.lowest()?.0, s(&a["Label"]))))
             .max_by(|a, b| a.0.total_cmp(&b.0));
         let now = chrono::Utc::now();
-        // Only a window that is empty keeps its account from being used.
+        // Only a window at its switch level keeps its account from being used.
         let reset = empty
             .iter()
             .filter_map(|a| {
                 let quota = &self.usage.get(s(&a["Instance"]))?.quota;
-                let blocked = quota.iter().filter(|q| !q.third_party && q.percentage.trim_end_matches('%').parse::<f32>().is_ok_and(|n| n <= 0.));
+                let blocked = quota.iter().filter(|q| {
+                    let level = router::availability::level(&self.original.0, a, &q.id);
+                    !q.third_party && q.left().is_some_and(|n| f64::from(n) <= level)
+                });
                 Some((blocked.map(|q| q.reset.as_str()).max()?, s(&a["Label"])))
             })
             .min();
         let width = tile_width(ui, 165., 4);
         ui.horizontal_wrapped(|ui| {
             let ready = routed.len() - empty.len();
-            tile(ui, width, "Accounts ready", &format!("{ready} of {}", routed.len()), if ready == 0 { RED } else { MINT }, None)
-                .on_hover_text("Accounts in priority that still have quota.");
+            tile(ui, width, "Accounts ready", &format!("{ready} of {}", routed.len()), if ready == 0 { look().red } else { look().accent }, None)
+                .on_hover_text("Accounts in priority above their switch level.");
             let names = empty.iter().map(|a| s(&a["Label"])).collect::<Vec<_>>().join(", ");
-            let hint = if names.is_empty() { "No account in priority is out of quota." } else { &names };
-            tile(ui, width, "Out of quota", &empty.len().to_string(), if empty.is_empty() { TEXT } else { GOLD }, None)
+            let hint = if names.is_empty() { "Every account in priority is above its switch level." } else { &names };
+            tile(ui, width, "Skipped", &empty.len().to_string(), if empty.is_empty() { look().text } else { look().gold }, None)
                 .on_hover_text(hint);
             let (value, hint) = most.map_or(("—".to_owned(), "No limits reported"), |(left, label)| (format!("{left:.0}%"), label));
-            tile(ui, width, "Most quota left", &value, TEXT, None).on_hover_text(hint);
+            tile(ui, width, "Most quota left", &value, look().text, None).on_hover_text(hint);
             let (value, hint) = reset.map_or(("—".to_owned(), "Nothing is waiting for a reset"), |(at, label)| {
                 (until(at, now).unwrap_or_else(|| at.to_owned()), label)
             });
-            tile(ui, width, "Next account back", &value, TEXT, None).on_hover_text(hint);
+            tile(ui, width, "Next account back", &value, look().text, None).on_hover_text(hint);
         });
+    }
+
+    /// Whether an account is at a limit under the saved settings.
+    fn used_up(&self, a: &V) -> bool {
+        match self.usage.get(s(&a["Instance"])).filter(|u| u.lowest().is_some()) {
+            Some(u) => u.reached(|window| router::availability::level(&self.original.0, a, window)).is_some(),
+            None => self.limited.iter().any(|alias| a["Alias"] == alias.as_str()),
+        }
     }
 
     /// One account's limits. Returns true when the user puts it back into use.
@@ -2485,11 +2757,7 @@ impl App {
             .usage
             .get(s(&a["Instance"]))
             .filter(|_| allowed);
-        // The reading on screen decides. A saved record fills in without one.
-        let limited = report.and_then(Usage::lowest).map_or_else(
-            || self.limited.iter().any(|alias| alias == key),
-            |(left, _)| left <= 0.,
-        );
+        let limited = self.used_up(a);
         // Set aside for the current request, by hand or by a run that stopped.
         let set_aside = !limited
             && rows(&self.m["Limited"]).contains(&a["Alias"])
@@ -2499,12 +2767,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(bold(ui, s(&a["Label"]), 14.5)).on_hover_text(s(&a["Instance"]));
                 if limited {
-                    pill(ui, "Limit reached", GOLD).on_hover_text(
-                        "The router skips this account until the limit resets.",
+                    pill(ui, "Skipped", look().gold).on_hover_text(
+                        "A limit is empty or at its switch level. The router skips this account until it resets.",
                     );
                 }
                 if set_aside {
-                    pill(ui, "Skipped in current request", DIM).on_hover_text(
+                    pill(ui, "Skipped in current request", look().dim).on_hover_text(
                         "The current request stopped using this account. New limits are not recorded.",
                     );
                     if ui.small_button("Use again").clicked() {
@@ -2543,10 +2811,10 @@ impl App {
                         ui.label(
                             RichText::new(format!("{left:.0}% left"))
                                 .strong()
-                                .color(if left <= 25. { color } else { TEXT }),
+                                .color(if left <= 25. { color } else { look().text }),
                         );
                         if let Some(wait) = until(&q.reset, chrono::Utc::now()) {
-                            ui.label(RichText::new(format!("Resets {wait}")).color(DIM).size(12.))
+                            ui.label(RichText::new(format!("Resets {wait}")).color(look().dim).size(12.))
                                 .on_hover_text(local_time(&q.reset, "%A, %B %-d, %-I:%M %p").unwrap_or_default());
                         } else if !q.reset.is_empty() {
                             small(ui, format!("Resets {}", q.reset));
@@ -2555,12 +2823,12 @@ impl App {
                 });
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
-                ui.painter().rect_filled(rect, 3, LINE);
+                ui.painter().rect_filled(rect, 0, look().line);
                 if left > 0. {
                     let width = (rect.width() * left / 100.).max(6.);
                     ui.painter().rect_filled(
                         Rect::from_min_size(rect.min, vec2(width, rect.height())),
-                        3,
+                        0,
                         color,
                     );
                 }
@@ -2574,7 +2842,7 @@ impl App {
                 return;
             }
             ui.push_id(("usage", s(&a["Instance"])), |ui| {
-                ui.collapsing(RichText::new("Token details").size(12.5).color(DIM), |ui| {
+                ui.collapsing(RichText::new("Token details").size(12.5).color(look().dim), |ui| {
                     if budget > 0 {
                         small(
                             ui,
@@ -2586,7 +2854,7 @@ impl App {
                         );
                         ui.add(
                             ProgressBar::new((used as f32 / budget as f32).min(1.))
-                                .fill(MINT)
+                                .fill(look().accent)
                                 .desired_height(6.),
                         );
                     } else if used > 0 {
@@ -2671,7 +2939,7 @@ impl App {
                     return;
                 }
                 ui.label("Delete all finished prompts and results? Requests with work left are kept.");
-                if ui.add(Button::new(RichText::new("Delete").color(RED))).clicked() {
+                if ui.add(Button::new(RichText::new("Delete").color(look().red))).clicked() {
                     match self.db.clear_history() {
                         Ok(()) => self.info("History deleted"),
                         Err(e) => self.error(e),
@@ -2712,16 +2980,16 @@ impl App {
             let count = |state: &str| tasks.iter().filter(|t| t["state"] == state).count();
             let done = count("Done") + count("Skipped");
             let (status, color) = if count("Review") > 0 {
-                ("Needs review".to_owned(), GOLD)
+                ("Needs review".to_owned(), look().gold)
             } else if done == tasks.len() {
-                ("Finished".to_owned(), MINT)
+                ("Finished".to_owned(), look().accent)
             } else if let Some((label, color)) = past_status(s(&v["status"])) {
                 let steps = if done > 0 { format!(" · {done} of {}", tasks.len()) } else { String::new() };
                 (format!("{label}{steps}"), color)
             } else if done == 0 {
-                ("Not run".to_owned(), DIM)
+                ("Not run".to_owned(), look().dim)
             } else {
-                (format!("{done} of {} steps", tasks.len()), VIOLET)
+                (format!("{done} of {} steps", tasks.len()), look().violet)
             };
             card().inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2734,7 +3002,7 @@ impl App {
                             local_time(s(&v["at"]), "%b %-d, %-I:%M %p").unwrap_or_default(),
                         );
                         ui.add(
-                            Label::new(RichText::new(project(v)).color(DIM).size(12.)).truncate(),
+                            Label::new(RichText::new(project(v)).color(look().dim).size(12.)).truncate(),
                         );
                     });
                 });
@@ -2742,7 +3010,7 @@ impl App {
                 let first = objective.lines().find(|l| !l.trim().is_empty());
                 ui.add(Label::new(first.unwrap_or_default()).truncate());
                 ui.push_id(("request", s(&v["at"]), i), |ui| {
-                    let title = RichText::new("Prompt and steps").size(12.5).color(DIM);
+                    let title = RichText::new("Prompt and steps").size(12.5).color(look().dim);
                     ui.collapsing(title, |ui| {
                         ui.add(Label::new(objective).wrap().selectable(true));
                         if v["improved"].is_string() {
@@ -2755,7 +3023,7 @@ impl App {
                                 ui.label(
                                     RichText::new(format!("{:02}", n + 1))
                                         .monospace()
-                                        .color(DIM),
+                                        .color(look().dim),
                                 );
                                 ui.strong(s(&t["kind"]));
                                 pill(ui, s(&t["state"]), state_color(s(&t["state"])));
@@ -2798,11 +3066,11 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (state, color) = match s(&v["outcome"]) {
-                        "done" => ("Done", MINT),
-                        "limit" => ("Limit reached", GOLD),
-                        "blocked" => ("Blocked", GOLD),
-                        "error" => ("Error", RED),
-                        other => (other, DIM),
+                        "done" => ("Done", look().accent),
+                        "limit" => ("Limit reached", look().gold),
+                        "blocked" => ("Blocked", look().gold),
+                        "error" => ("Error", look().red),
+                        other => (other, look().dim),
                     };
                     pill(ui, state, color);
                     ui.strong(format!("Step {}", v["step"]));
@@ -3054,11 +3322,13 @@ impl App {
                     }
                     if ui.button("Keep editing").clicked() {
                         self.closing = false;
+                        router::tray::set_quitting(false);
                     }
                 });
             });
             if modal.should_close() {
                 self.closing = false;
+                router::tray::set_quitting(false);
             }
         }
         if let Some((text, tx)) = self.question.clone() {
@@ -3099,16 +3369,16 @@ impl App {
                 ui.set_width(480.);
                 for check in &self.health {
                     let (mark, color) = match check.state {
-                        State::Ok => ("✔", MINT),
-                        State::Note => ("●", VIOLET),
-                        State::Problem => ("!", GOLD),
+                        State::Ok => ("✔", look().accent),
+                        State::Note => ("●", look().violet),
+                        State::Problem => ("!", look().gold),
                     };
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui(vec2(16., 20.), |ui| ui.colored_label(color, mark));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.;
                             ui.label(bold(ui, check.name, 14.));
-                            ui.add(Label::new(RichText::new(&check.detail).color(DIM).size(12.5)).wrap());
+                            ui.add(Label::new(RichText::new(&check.detail).color(look().dim).size(12.5)).wrap());
                             if !check.fix.is_empty() {
                                 ui.add(Label::new(RichText::new(check.fix).color(color).size(12.5)).wrap());
                             }
@@ -3128,7 +3398,7 @@ impl App {
         self.show_health = open;
     }
 
-    /// Ctrl+S saves, Ctrl+1 to Ctrl+6 open a page and F5 reads everything again.
+    /// Ctrl+S saves, Ctrl+1 to Ctrl+7 open a page and F5 reads everything again.
     fn shortcuts(&mut self, ctx: &eg::Context) {
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
         // Text fields and dialogs keep their own keys.
@@ -3138,7 +3408,7 @@ impl App {
         if pressed(Modifiers::COMMAND, Key::S) && self.dirty() && !self.busy {
             self.save();
         }
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7];
         for (page, key) in keys.into_iter().enumerate() {
             if pressed(Modifiers::COMMAND, key) {
                 self.open_page(page);
@@ -3150,6 +3420,22 @@ impl App {
                 self.fetch(self.page == USAGE);
             }
             self.check_health();
+        }
+    }
+
+    /// Keep the window and tray icons in the colors of the theme.
+    fn icons(&mut self, ctx: &eg::Context) {
+        let now = (look().accent, look().ink);
+        if self.icon == Some(now) {
+            return;
+        }
+        self.icon = Some(now);
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+        let (plate, ink) = (rgb(now.0), rgb(now.1));
+        let rgba = router::icon::icon(64, plate, ink);
+        ctx.send_viewport_cmd(ViewportCommand::Icon(Some(Arc::new(IconData { rgba, width: 64, height: 64 }))));
+        if let Some(tray) = &self.tray {
+            tray.recolor(plate, ink);
         }
     }
 
@@ -3172,15 +3458,27 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
-        self.events();
+        self.follow_prefs(ctx);
+        self.events(ctx);
         self.shortcuts(ctx);
+        self.icons(ctx);
+        if self.hide && self.tray.is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+        self.hide = false;
+        let to_tray = self.prefs.close_to_tray && self.tray.is_some() && !router::tray::quitting() && self.capture.is_none();
         self.now.apply_updates(ctx, &self.original.0);
         ctx.request_repaint_after(Duration::from_millis(if self.busy || self.reading {
             150
         } else {
             1000
         }));
-        if self.busy && ctx.input(|i| i.viewport().close_requested()) {
+        if to_tray && ctx.input(|i| i.viewport().close_requested()) {
+            // Runs and unsaved edits stay as they are.
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        } else if self.busy && ctx.input(|i| i.viewport().close_requested()) {
+            router::tray::set_quitting(false);
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.stop.store(true, Ordering::Relaxed);
             self.info("Waiting for T3 before closing. Close again after the task finishes.");
@@ -3192,8 +3490,8 @@ impl eframe::App for App {
         TopBottomPanel::bottom("status")
             .frame(
                 Frame::new()
-                    .fill(NAV)
-                    .inner_margin(Margin::symmetric(20, 7)),
+                    .fill(look().bg)
+                    .inner_margin(Margin::symmetric(16, 5)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -3201,14 +3499,14 @@ impl eframe::App for App {
                         ui.spinner();
                     }
                     ui.colored_label(
-                        if self.ok { MINT } else { GOLD },
-                        if self.ok { "●" } else { "!" },
+                        if self.ok { look().accent } else { look().gold },
+                        if self.ok { "■" } else { "!" },
                     );
                     ui.add(
                         Label::new(RichText::new(&self.status).color(if self.ok {
-                            DIM
+                            look().dim
                         } else {
-                            GOLD
+                            look().gold
                         }))
                         .truncate(),
                     )
@@ -3219,25 +3517,18 @@ impl eframe::App for App {
                 });
             });
         SidePanel::left("nav")
-            .exact_width(199.)
+            .exact_width(214.)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(NAV)
-                    .inner_margin(16),
+                    .fill(look().bg)
+                    .inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 2 }),
             )
-            .show(ctx, |ui| {
-                ui.add_space(9.);
+            .show(ctx, |ui| framed(ui, "router", |ui| {
+                ui.add_space(4.);
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
-                    ui.painter().rect_filled(r, 9, MINT);
-                    let p = |x, y| r.min + vec2(x, y);
-                    for pt in [p(24., 10.), p(24., 24.)] {
-                        ui.painter()
-                            .line_segment([p(10., 17.), pt], Stroke::new(2_f32, INK));
-                        ui.painter().circle_filled(pt, 3., INK);
-                    }
-                    ui.painter().circle_filled(p(10., 17.), 3.8, INK);
+                    logo(ui, 34.);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
                         ui.label(bold(ui, "Model Router", 16.5));
@@ -3245,32 +3536,40 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(18.);
+                ui.spacing_mut().item_spacing.y = 4.;
                 for (i, page) in PAGES.iter().enumerate() {
-                    if i == GENERAL || i == USAGE {
-                        ui.add_space(10.);
-                        small(ui, if i == GENERAL { "SETTINGS" } else { "ACTIVITY" });
+                    if let Some(group) = match i {
+                        GENERAL => Some("routing"),
+                        USAGE => Some("activity"),
+                        SETTINGS => Some("app"),
+                        _ => None,
+                    } {
+                        ui.add_space(4.);
+                        small(ui, group);
                     }
                     let active = self.page == i;
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
                     response.widget_info(|| {
                         WidgetInfo::selected(WidgetType::SelectableLabel, true, active, page.title)
                     });
                     let paint = ui.painter();
-                    let col = if active { MINT } else { DIM };
+                    let col = if active { look().accent } else { look().dim };
                     if active || response.hovered() || response.has_focus() {
                         paint.rect_filled(
                             rect,
-                            7,
+                            0,
                             if active {
-                                MINT_SOFT
+                                look().soft
                             } else {
-                                PANEL
+                                look().panel
                             },
                         );
-                        if active {
-                            let bar = Rect::from_center_size(rect.left_center() + vec2(1.5, 0.), vec2(3., 18.));
-                            paint.rect_filled(bar, 2, MINT);
+                        if active && look().shadow {
+                            paint.rect_stroke(rect, 0, Stroke::new(1_f32, look().accent), StrokeKind::Inside);
+                        } else if active {
+                            let bar = Rect::from_center_size(rect.left_center() + vec2(1.5, 0.), vec2(3., rect.height()));
+                            paint.rect_filled(bar, 0, look().accent);
                         }
                     }
                     let p = rect.left_center();
@@ -3278,7 +3577,7 @@ impl eframe::App for App {
                         p + vec2(16., 0.),
                         Align2::LEFT_CENTER,
                         page.icon,
-                        FontId::proportional(17.),
+                        FontId::new(17., look::icons(ui)),
                         col,
                     );
                     paint.text(
@@ -3286,13 +3585,13 @@ impl eframe::App for App {
                         Align2::LEFT_CENTER,
                         page.title,
                         if active { FontId::new(14.5, heavy(ui)) } else { FontId::proportional(14.5) },
-                        if active { TEXT } else { DIM },
+                        if active { look().text } else { look().dim },
                     );
                     let fresh = if i == ACCOUNTS { self.unknown_accounts() } else { 0 };
                     if fresh > 0 {
                         let dot = rect.right_center() - vec2(18., 0.);
-                        paint.circle_filled(dot, 9., MINT);
-                        paint.text(dot, Align2::CENTER_CENTER, fresh, FontId::proportional(11.5), INK);
+                        square(paint, dot, 9., look().accent);
+                        paint.text(dot, Align2::CENTER_CENTER, fresh, FontId::proportional(11.5), look().ink);
                     }
                     if response
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -3309,10 +3608,10 @@ impl eframe::App for App {
                     ui.separator();
                     let problems = self.health.iter().filter(|c| c.state == State::Problem).count();
                     let (text, color) = match problems {
-                        _ if self.checking || self.health.is_empty() => ("Checking the installation…".to_owned(), DIM),
-                        0 => ("●  Installation is fine".to_owned(), MINT),
-                        1 => ("!  1 thing needs repair".to_owned(), GOLD),
-                        n => (format!("!  {n} things need repair"), GOLD),
+                        _ if self.checking || self.health.is_empty() => ("Checking the installation…".to_owned(), look().dim),
+                        0 => ("■  Installation is fine".to_owned(), look().accent),
+                        1 => ("!  1 thing needs repair".to_owned(), look().gold),
+                        n => (format!("!  {n} things need repair"), look().gold),
                     };
                     if ui
                         .add(Label::new(RichText::new(text).color(color).size(12.)).sense(Sense::click()))
@@ -3344,13 +3643,13 @@ impl eframe::App for App {
                     .response
                     .on_hover_text("Route each new prompt automatically. Saved at once.");
                 });
-            });
-        CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(28,20))).show(ctx,|ui|{
+            }));
+        CentralPanel::default().frame(Frame::new().fill(look().bg).inner_margin(Margin { left: 6, right: 12, top: 4, bottom: 2 })).show(ctx,|ui|{
         let dirty=self.dirty();
-        ui.horizontal(|ui|{
+        framed(ui,"page",|ui|ui.horizontal(|ui|{
             ui.vertical(|ui|{
                 ui.spacing_mut().item_spacing.y=4.;
-                ui.label(bold(ui,PAGES[self.page].title,25.));
+                heading(ui,PAGES[self.page].title,20.);
                 small(ui,PAGES[self.page].about);
             });
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
@@ -3359,16 +3658,16 @@ impl eframe::App for App {
                         self.save();
                     }
                     if ui.button(if dirty{"Discard edits"}else{"Reload"}).on_hover_text(if dirty{"Return to the saved settings."}else{"Read the settings and accounts again (F5)."}).clicked(){(self.b,self.r)=self.original.clone();self.info(if dirty {"Edits discarded"} else {"Settings reloaded"});self.refresh(true);}
-                    if dirty { pill(ui,"Unsaved changes",GOLD); }
+                    if dirty { pill(ui,"Unsaved changes",look().gold); }
                 }
             });
-        });ui.add_space(14.);
+        }));ui.add_space(8.);
         if self.page == GENERAL {
             self.general(ui);
         } else {
             ScrollArea::both().auto_shrink([false,false]).id_salt(self.page).show(ui,|ui|{
                 ui.set_width(ui.available_width().max(727.)-8.);
-                match self.page{ACCOUNTS=>self.accounts(ui),MODELS=>self.profiles(ui),MISSION=>self.mission(ui),USAGE=>self.usage(ui),_=>self.history(ui)}
+                match self.page{ACCOUNTS=>self.accounts(ui),MODELS=>self.profiles(ui),MISSION=>self.mission(ui),USAGE=>self.usage(ui),SETTINGS=>self.app_settings(ui),_=>self.history(ui)}
             });
         }
     });
@@ -3401,7 +3700,7 @@ impl eframe::App for App {
                     image::ColorType::Rgba8,
                 );
                 self.frame = 0;
-                if self.page == HISTORY {
+                if self.page == SETTINGS {
                     ctx.send_viewport_cmd(ViewportCommand::Close)
                 } else {
                     self.page += 1
@@ -3414,12 +3713,12 @@ impl eframe::App for App {
 /// one that is on its first step has no finished steps, but it did run.
 fn past_status(status: &str) -> Option<(&'static str, Color32)> {
     Some(match status {
-        "Failed" => ("Failed", RED),
-        "Blocked" => ("Blocked", RED),
-        "Canceled" => ("Canceled", DIM),
-        "WaitingForConfirmation" | "WaitingForUserInput" => ("Waiting for you", GOLD),
-        "Paused" => ("Paused", GOLD),
-        "Executing" | "Delegating" | "Verifying" | "Reviewing" | "SwitchingAccounts" | "Retrying" => ("Running", MINT),
+        "Failed" => ("Failed", look().red),
+        "Blocked" => ("Blocked", look().red),
+        "Canceled" => ("Canceled", look().dim),
+        "WaitingForConfirmation" | "WaitingForUserInput" => ("Waiting for you", look().gold),
+        "Paused" => ("Paused", look().gold),
+        "Executing" | "Delegating" | "Verifying" | "Reviewing" | "SwitchingAccounts" | "Retrying" => ("Running", look().accent),
         _ => return None,
     })
 }
@@ -3433,20 +3732,26 @@ fn launch() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut root = None;
     let mut key = String::new();
+    let mut hidden = false;
     while let Some(k) = args.next() {
         match k.as_str() {
             "--root" => root = args.next(),
+            "--hidden" => hidden = true,
             "--workspace" => key = args.next().unwrap_or_default(),
             _ => anyhow::bail!("Unknown option {k}"),
         }
     }
     let db = Store::new(&store::root(root.as_deref())?, &key)?;
+    // A second start shows the app that already runs. Screenshots use their own.
+    if std::env::var_os("T3_ROUTER_CAPTURE_DIR").is_none() && (hidden && router::tray::is_running() || !hidden && router::tray::show_running()?) {
+        return Ok(());
+    }
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([capture_size("WIDTH").unwrap_or(1200.), capture_size("HEIGHT").unwrap_or(860.)])
-            .with_min_inner_size([990., 590.])
+            .with_min_inner_size(MIN_SIZE)
             .with_icon(IconData {
-                rgba: router::tray::icon(64),
+                rgba: router::icon::icon(64, router::icon::PLATE, router::icon::INK),
                 width: 64,
                 height: 64,
             }),
@@ -3454,9 +3759,9 @@ fn launch() -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "T3 Model Router",
+        router::tray::TITLE,
         opts,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, db)?))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, db, hidden)?))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
@@ -3485,6 +3790,48 @@ mod tests {
         for quiet in ["", "Queued", "Completed", "Unknown"] {
             assert!(past_status(quiet).is_none());
         }
+    }
+
+    #[test]
+    fn dragging_the_mark_on_a_usage_bar_sets_its_level() {
+        let ctx = eg::Context::default();
+        let quota = router::providers::Quota {
+            id: "primary".into(), third_party: false, name: String::new(),
+            window: "5h".into(), percentage: "90%".into(), reset: String::new(),
+        };
+        let mut meter = Meter { quota, left: 90., mark: Some(20), custom: true, editable: true, own: false };
+        let frame = |meter: &Meter, events: Vec<Event>| {
+            let mut out = vec![];
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(450., 200.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    ui.spacing_mut().interact_size.y = 16.;
+                    out = usage_bars(ui, "one", std::slice::from_ref(meter), false);
+                });
+            });
+            out
+        };
+        // The bar starts after the indent and is 400 wide, below one line of text.
+        let at = |percent: f32| pos2(50. + 4. * percent, 26.);
+        let button = |pos, pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        assert!(frame(&meter, vec![]).is_empty());
+        frame(&meter, vec![Event::PointerMoved(at(20.)), button(at(20.), true)]);
+        let level = |percent| vec![("primary".to_owned(), Some(percent))];
+        assert_eq!(frame(&meter, vec![Event::PointerMoved(at(35.))]), level(35));
+        meter.mark = Some(35);
+        // Past either end stays in range.
+        assert_eq!(frame(&meter, vec![Event::PointerMoved(at(140.))]), level(99));
+        assert_eq!(frame(&meter, vec![Event::PointerMoved(at(-9.))]), level(0));
+        frame(&meter, vec![button(at(35.), false)]);
+        meter.editable = false;
+        frame(&meter, vec![Event::PointerMoved(at(50.)), button(at(50.), true)]);
+        assert!(frame(&meter, vec![Event::PointerMoved(at(60.))]).is_empty());
     }
 
     #[test]

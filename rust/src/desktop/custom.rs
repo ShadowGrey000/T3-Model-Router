@@ -49,13 +49,12 @@ impl App {
             });
             ui.separator();
             Frame::new()
-                .fill(MINT.gamma_multiply(0.09))
-                .corner_radius(8)
+                .fill(look().accent.gamma_multiply(0.09))
                 .inner_margin(Margin::symmetric(11, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Tip").color(MINT).strong());
+                        ui.label(RichText::new("Tip").color(look().accent).strong());
                         ui.label("Accounts at the top have more priority. Drag a row, or use its arrows, to move it.");
                     });
                 });
@@ -102,12 +101,11 @@ impl App {
             let mut model = json!(current_model);
             let mut effort = json!(current_effort);
             let row = Frame::new()
-                .fill(if i == 0 { MINT_SOFT } else { BG })
+                .fill(if i == 0 { look().soft } else { look().bg })
                 .stroke(Stroke::new(
                     1_f32,
-                    if i == 0 { MINT_EDGE } else { LINE },
+                    if i == 0 { look().edge } else { look().line },
                 ))
-                .corner_radius(9)
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -116,7 +114,7 @@ impl App {
                         ui.label(
                             RichText::new((i + 1).to_string())
                                 .size(15.)
-                                .color(if i == 0 { MINT } else { DIM }),
+                                .color(if i == 0 { look().accent } else { look().dim }),
                         )
                         .on_hover_text("1 has the most priority.");
                         ui.allocate_ui_with_layout(
@@ -136,12 +134,12 @@ impl App {
                                 let own = format!("{current_model} · {current_effort}");
                                 let limited = self.limited.contains(alias);
                                 let (text, color) = match preview.get(alias) {
-                                    _ if limited => ("Out of quota".to_owned(), GOLD),
+                                    _ if limited => ("Out of quota".to_owned(), look().gold),
                                     Some(now) if *now != own => {
                                         let (id, effort) = now.split_once(" · ").unwrap_or((now, ""));
-                                        (format!("Runs {} · {effort}", model_name(&self.names, id)), MINT)
+                                        (format!("Runs {} · {effort}", model_name(&self.names, id)), look().accent)
                                     }
-                                    _ => (vendor.to_owned(), DIM),
+                                    _ => (vendor.to_owned(), look().dim),
                                 };
                                 ui.add(
                                     Label::new(RichText::new(&text).size(12.).color(color))
@@ -215,7 +213,7 @@ impl App {
             {
                 // A row lands below the target when moving down, above it when moving up.
                 let y = if *from < i { row.rect.bottom() + 3. } else { row.rect.top() - 3. };
-                ui.painter().hline(row.rect.x_range(), y, Stroke::new(2_f32, MINT));
+                ui.painter().hline(row.rect.x_range(), y, Stroke::new(2_f32, look().accent));
             }
             if let Some(from) = row.dnd_release_payload::<usize>()
                 && *from != i

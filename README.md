@@ -56,7 +56,7 @@ Run the same command again to **update**, **clean install** or **remove** the ro
 
 ## T3 Code version
 
-Router 1.13.0 passed all 11 extension checks and the Windows installer tests on **T3 Code Nightly 0.1.19-nightly.20261229.6978**. Live chat behavior on this build still needs verification.
+Router 1.13.0 passed all 11 extension checks and the Windows installer tests on **T3 Code Nightly 0.1.19-nightly.20261229.6978**. Live chat behavior on this build still needs verification. Router 1.14.0 changes the desktop app and account switching, and keeps the same extension.
 
 Earlier releases were tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
@@ -96,13 +96,13 @@ The router never talks to a model provider for this. It returns the choices, and
 
 | Real time dashboard | Execution map |
 | --- | --- |
-| [![Real time dashboard with two running requests and one waiting for confirmation, from three projects](docs/screenshots/real-time.png)](docs/screenshots/real-time.png) | [![One request expanded into its map: the original prompt, the improved prompt and four tasks with their accounts and models](docs/screenshots/execution-map.png)](docs/screenshots/execution-map.png) |
+| [![Real time dashboard with two running requests and one waiting for confirmation, from three projects](docs/screenshots/real-time.png)](docs/screenshots/real-time.png) | [![One request expanded into its map: the original prompt, four tasks with their accounts and models, and the progress](docs/screenshots/execution-map.png)](docs/screenshots/execution-map.png) |
 
 **Accounts**
 
 - **Several accounts and providers.** Codex, Claude, Antigravity and gateways such as OpenRouter, read from T3 Code.
 - **Priority and custom order.** Set High, Medium or Low for each account, or a different order for each kind of task.
-- **Limits.** Skip accounts that are out of quota, switch when a limit hits, and return when it resets. Switch at 1% left instead of 0%, or let a request wait until an account is free again.
+- **Limits.** Skip accounts that are out of quota, switch when a limit hits, and return when it resets. Switch at any percentage left, the same for every account or set for each session, weekly and monthly limit, or let a request wait until an account is free again.
 - **Exclude an account** from routing without removing it.
 
 **Models**
@@ -119,9 +119,16 @@ The router never talks to a model provider for this. It returns the choices, and
 
 | Accounts | Models |
 | --- | --- |
-| [![Accounts page with four accounts in priority order](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Models page with the AI picker and presets](docs/screenshots/models.png)](docs/screenshots/models.png) |
+| [![Accounts page with four accounts in priority order, a usage bar for each limit and the level where work moves on](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Models page with the AI picker and presets](docs/screenshots/models.png)](docs/screenshots/models.png) |
 | **Mission** | **History** |
 | [![Mission page with a three-step script and its prompts](docs/screenshots/mission.png)](docs/screenshots/mission.png) | [![History page with a request in progress and past requests](docs/screenshots/history.png)](docs/screenshots/history.png) |
+
+**App**
+
+- **Themes.** The app follows the theme of T3 Code, or keeps one of seven you choose, in dark or light, with your own accent and background colors.
+- **Window.** Set the text size, start with Windows, close to the tray and keep the window on top.
+
+[![App settings page with theme previews, colors, text size and window options](docs/screenshots/app-settings.png)](docs/screenshots/app-settings.png)
 
 ## Structure of the application
 

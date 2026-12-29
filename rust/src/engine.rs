@@ -186,6 +186,9 @@ pub(crate) fn call_available(
             let rotation_check_seconds = args.int("rotationCheckSeconds")?;
             let excluded_accounts = args.get("excludedAccounts");
             let fallback_at_one_percent = args.boolean("fallbackAtOnePercent")?;
+            let switch_at = args.int("switchAtPercent")?;
+            let custom_levels = args.boolean("customSwitchLevels")?;
+            let switch_levels = args.get("switchLevels");
             let history = args.boolean("keepHistory")?;
             let preset = args.string("modelPreset")?.map(|name| {
                 ModelPreset::ALL.into_iter().find(|p| p.label() == name).context("Unknown model preset.")
@@ -199,7 +202,8 @@ pub(crate) fn call_available(
             let class_order = args.get("classOrder");
             if patch.changed() || account_routing.is_some() || class_order.is_some() || effort_preset.is_some() || priorities.is_some() || overrides.is_some() || mode.is_some() || ai.is_some() || preset.is_some()
                 || model_routing.is_some() || quota_rerouting.is_some() || improve.is_some() || auto_accept_enhanced.is_some()
-                || rotation_loop.is_some() || rotation_check_seconds.is_some() || excluded_accounts.is_some() || fallback_at_one_percent.is_some() || history.is_some() {
+                || rotation_loop.is_some() || rotation_check_seconds.is_some() || excluded_accounts.is_some() || fallback_at_one_percent.is_some()
+                || switch_at.is_some() || custom_levels.is_some() || switch_levels.is_some() || history.is_some() {
                 let mut candidate = bindings.clone();
                 if let Some(changes) = priorities {
                     let accounts = candidate["Accounts"].as_array_mut().context("Missing accounts")?;
@@ -251,6 +255,22 @@ pub(crate) fn call_available(
                         settings.account(alias)?;
                     }
                     candidate["ExcludedAccounts"] = json!(list);
+                }
+                if quota_rerouting.is_some() || switch_at.is_some() || custom_levels.is_some() || switch_levels.is_some() {
+                    crate::availability::migrate(&mut candidate);
+                }
+                if let Some(changes) = switch_levels {
+                    patch_switch_levels(&mut candidate, changes)?;
+                }
+                if let Some(on) = custom_levels {
+                    candidate["CustomSwitchLevels"] = json!(on);
+                }
+                if let Some(percent) = switch_at {
+                    ensure!((0..=99).contains(&percent), "switchAtPercent must be between 0 and 99.");
+                    candidate["FallbackAtOnePercent"] = json!(percent > 0);
+                    if percent > 0 {
+                        candidate["SwitchAtPercent"] = json!(percent);
+                    }
                 }
                 if let Some(one_pct) = fallback_at_one_percent {
                     candidate["FallbackAtOnePercent"] = json!(one_pct);
@@ -775,6 +795,10 @@ fn mode_view(settings: &Settings, bindings: &Value) -> Value {
         "rotationCheckSeconds": local.rotation_check_seconds.clamp(5, 3600),
         "excludedAccounts": local.excluded_accounts,
         "fallbackAtOnePercent": local.fallback_at_one_percent,
+        "switchAtPercent": crate::availability::fallback_threshold(bindings) as i64,
+        "customSwitchLevels": local.custom_switch_levels,
+        "switchLevels": local.accounts.iter().filter(|a| !a.switch_levels.is_empty())
+            .map(|a| (&a.alias, &a.switch_levels)).collect::<BTreeMap<_,_>>(),
         "aiPicker": {"favor":local.ai_picker.favor,"notes":local.ai_picker.notes,"skip":local.ai_picker.skip},
         "keepHistory": crate::store::keeps_history(bindings),
         "modelPreset": local.model_preset,
@@ -793,6 +817,25 @@ fn mode_view(settings: &Settings, bindings: &Value) -> Value {
             .map(|a|(&a.alias,&a.profile_overrides)).collect::<BTreeMap<_,_>>(),
         "note": "SoftTokenBudget values are optional local heuristics (null = unlimited). Tiered routing checks cached T3 limits before planning and dispatch. Unknown quota is not exhaustion."
     })
+}
+
+/// Set or, with null, drop the level of single limits: `{alias: {window: percent}}`.
+fn patch_switch_levels(bindings: &mut Value, changes: &Value) -> Result<()> {
+    let accounts = bindings["Accounts"].as_array_mut().context("Missing accounts")?;
+    for (alias, levels) in changes.as_object().context("Expected switch levels by account.")? {
+        let account = accounts
+            .iter_mut()
+            .find(|a| a["Alias"] == *alias)
+            .with_context(|| format!("Unknown account: {alias}"))?;
+        for (window, level) in levels.as_object().context("Expected a percentage for each limit.")? {
+            ensure!(
+                level.is_null() || level.as_i64().is_some_and(|n| (0..=99).contains(&n)),
+                "Switch levels must be whole numbers between 0 and 99, or null."
+            );
+            crate::availability::set_level(account, window, level.as_i64());
+        }
+    }
+    Ok(())
 }
 
 fn accounts_view(settings: &Settings) -> Value {

@@ -186,3 +186,24 @@ fn fallback_at_one_percent_raises_threshold_and_enables_rerouting() {
     assert_eq!(availability::fallback_threshold(&bindings), 1.0);
     assert!(availability::rerouting(&bindings));
 }
+
+#[test]
+fn any_switch_level_can_be_set_for_all_limits_or_one() {
+    let (mut bindings, routes) = sample_config();
+    let mut mission = V::Null;
+    let mut mode = |args: V| engine::call("router_mode", &args, &mut bindings, &routes, &mut mission);
+    let alias = mode(json!({})).unwrap()["order"][0].as_str().unwrap().to_owned();
+    let set = mode(json!({"switchAtPercent":20,"quotaRerouting":true,"customSwitchLevels":true,
+        "switchLevels":{&alias:{"primary":10,"secondary":0}}})).unwrap();
+    assert_eq!((&set["switchAtPercent"], &set["fallbackAtOnePercent"]), (&json!(20), &json!(true)));
+    assert_eq!(set["switchLevels"][&alias], json!({"primary":10,"secondary":0}));
+    let cleared = mode(json!({"switchLevels":{&alias:{"primary":null}}})).unwrap();
+    assert_eq!(cleared["switchLevels"][&alias], json!({"secondary":0}));
+    assert_eq!(mode(json!({"switchAtPercent":0})).unwrap()["switchAtPercent"], 0);
+    // The level is remembered while the switch is off.
+    assert_eq!(mode(json!({"fallbackAtOnePercent":true})).unwrap()["switchAtPercent"], 20);
+    for bad in [json!({"switchAtPercent":100}), json!({"switchLevels":{&alias:{"primary":-1}}}),
+        json!({"switchLevels":{&alias:{"primary":2.5}}}), json!({"switchLevels":{"nobody":{"primary":1}}})] {
+        assert!(mode(bad).is_err());
+    }
+}
