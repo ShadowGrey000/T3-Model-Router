@@ -1,12 +1,15 @@
 //! Colors, type and frames. They follow the theme T3 Code uses: neutral greys
-//! mixed from its canvas, one accent, square corners and labeled frames.
+//! mixed from its canvas, one accent, square corners and labeled frames. Classic
+//! has rounded cards instead.
 use super::*;
-use router::appearance::Theme;
+use router::appearance::{Style as Kind, Theme};
 use std::sync::{LazyLock, RwLock};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     pub bg: Color32,
+    /// Behind the page list.
+    pub nav: Color32,
     pub panel: Color32,
     pub raised: Color32,
     pub hover: Color32,
@@ -32,6 +35,7 @@ pub struct Look {
     pub gold: Color32,
     pub frame: f32,
     pub shadow: bool,
+    pub classic: bool,
     light: bool,
 }
 
@@ -40,6 +44,16 @@ static LOOK: LazyLock<RwLock<Look>> = LazyLock::new(|| RwLock::new(Look::new(The
 /// The colors in use now.
 pub fn look() -> Look {
     *LOOK.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A corner radius, which only Classic has.
+pub fn round(radius: u8) -> u8 {
+    if look().classic { radius } else { 0 }
+}
+
+/// The mark before a status line.
+pub fn mark() -> &'static str {
+    if look().classic { "●" } else { "■" }
 }
 
 fn brightness(c: Color32) -> f32 {
@@ -51,7 +65,11 @@ impl Look {
         let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
         let (bg, accent) = (rgb(theme.canvas), rgb(theme.accent));
         let light = brightness(bg) > 0.5;
-        let text = Color32::from_gray(if light { 41 } else if theme.shadow { 205 } else { 214 });
+        let (shadow, classic) = (theme.style == Kind::Shadow, theme.style == Kind::Classic);
+        let text = match (light, classic) {
+            (false, true) => Color32::from_rgb(231, 236, 243),
+            _ => Color32::from_gray(if light { 41 } else if shadow { 205 } else { 214 }),
+        };
         let bright = if light { Color32::BLACK } else { Color32::WHITE };
         let grey = |t| bg.lerp_to_gamma(text, t);
         let tint = |t| bg.lerp_to_gamma(accent, t);
@@ -60,12 +78,18 @@ impl Look {
             let c = Color32::from_rgb(r, g, b);
             if light { c.lerp_to_gamma(Color32::BLACK, 0.45) } else { c }
         };
-        Self {
+        let ink = match brightness(accent) > 0.45 {
+            true if classic => Color32::BLACK.lerp_to_gamma(accent, 0.17),
+            true => Color32::from_gray(16),
+            false => Color32::WHITE,
+        };
+        let look = Self {
             bg,
+            nav: if classic { grey(0.025) } else { bg },
             panel: grey(0.04),
             raised: grey(0.09),
             hover: grey(0.17),
-            line: grey(if theme.shadow { 0.21 } else { 0.15 }),
+            line: grey(if shadow { 0.21 } else { 0.15 }),
             wire: grey(0.34),
             label: grey(0.58),
             dim: grey(0.68),
@@ -75,15 +99,34 @@ impl Look {
             deep: tint(0.24),
             soft: tint(0.13),
             edge: tint(0.42),
-            ink: if brightness(accent) > 0.45 { Color32::from_gray(16) } else { Color32::WHITE },
+            ink,
             violet: signal(171, 162, 251),
             coral: signal(240, 156, 122),
             green: signal(127, 207, 159),
             red: signal(240, 112, 112),
             gold: signal(246, 190, 115),
-            frame: if theme.shadow { 1. } else { 2. },
-            shadow: theme.shadow,
+            frame: if shadow || classic { 1. } else { 2. },
+            shadow,
+            classic,
             light,
+        };
+        if !classic || light {
+            return look;
+        }
+        let look = Self { deep: tint(0.27), soft: tint(0.09), edge: tint(0.32), ..look };
+        // Its own canvas has cooler greys than a mix gives.
+        if Some(theme.canvas) != router::appearance::named("classic", false).map(|t| t.canvas) {
+            return look;
+        }
+        Self {
+            nav: Color32::from_rgb(18, 20, 25),
+            panel: Color32::from_rgb(24, 27, 33),
+            raised: Color32::from_rgb(37, 42, 52),
+            hover: Color32::from_rgb(50, 60, 73),
+            line: Color32::from_rgb(45, 50, 61),
+            wire: Color32::from_rgb(84, 95, 112),
+            dim: Color32::from_rgb(153, 165, 184),
+            ..look
         }
     }
 }
@@ -177,9 +220,10 @@ fn style(ctx: &eg::Context, l: &Look) {
     v.window_stroke = Stroke::new(l.frame, l.line);
     v.window_shadow = Shadow::NONE;
     v.popup_shadow = Shadow::NONE;
-    v.window_corner_radius = CornerRadius::ZERO;
-    v.menu_corner_radius = CornerRadius::ZERO;
-    v.handle_shape = style::HandleShape::Rect { aspect_ratio: 0.45 };
+    let corner = |radius| CornerRadius::same(if l.classic { radius } else { 0 });
+    v.window_corner_radius = corner(14);
+    v.menu_corner_radius = corner(10);
+    v.handle_shape = if l.classic { style::HandleShape::Circle } else { style::HandleShape::Rect { aspect_ratio: 0.45 } };
     v.slider_trailing_fill = true;
     for widget in [
         &mut v.widgets.noninteractive,
@@ -188,7 +232,7 @@ fn style(ctx: &eg::Context, l: &Look) {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        widget.corner_radius = CornerRadius::ZERO;
+        widget.corner_radius = corner(7);
     }
     // Only one theme is in use, whichever Windows prefers.
     ctx.set_theme(if l.light { eg::Theme::Light } else { eg::Theme::Dark });
@@ -203,8 +247,24 @@ fn style(ctx: &eg::Context, l: &Look) {
     });
 }
 
+/// The frame around a whole part of the window. Classic has none there.
+pub fn outer<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if look().classic { add(ui) } else { framed(ui, name, add) }
+}
+
 /// A frame with its name in the upper edge. It lights up under the pointer.
+/// In Classic it is a card with its name above.
 pub fn framed<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if look().classic {
+        let (first, rest) = name.split_at(name.len().min(1));
+        section(ui, &format!("{}{rest}", first.to_uppercase()));
+        return card()
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner;
+    }
     // The name reaches above the edge.
     ui.add_space(7.);
     let shown = Frame::new()
@@ -232,9 +292,13 @@ pub fn framed<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     shown.inner
 }
 
-/// A heading in the accent color, after the ones in T3's chats.
+/// A heading in the accent color, after the ones in T3's chats. Plain in Classic.
 pub fn heading(ui: &mut Ui, text: &str, size: f32) {
     let l = look();
+    if l.classic {
+        ui.label(bold(ui, text, if size > 16. { size * 1.25 } else { size }));
+        return;
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = size * 0.4;
         ui.label(bold(ui, "#", size).color(l.accent.gamma_multiply(0.5)));

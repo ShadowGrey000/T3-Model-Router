@@ -40,7 +40,7 @@ mod map;
 mod now;
 #[path = "../desktop/prefs.rs"]
 mod prefs;
-use look::{framed, heading, look};
+use look::{framed, heading, look, mark, outer, round};
 
 const GENERAL: usize = 0;
 const ACCOUNTS: usize = 1;
@@ -96,7 +96,7 @@ fn tile(ui: &mut Ui, width: f32, name: &str, value: &str, color: Color32, active
     let hot = active.is_some() && (response.hovered() || response.has_focus());
     ui.painter().rect(
         rect,
-        0,
+        round(10),
         if on { look().soft } else { look().panel },
         Stroke::new(1_f32, if on || hot { look().accent } else { look().line }),
         StrokeKind::Inside,
@@ -130,7 +130,7 @@ fn logo(ui: &mut Ui, size: f32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let k = size / 34.;
     let paint = ui.painter();
-    paint.rect_filled(r, 0, look().accent);
+    paint.rect_filled(r, 9. * k * f32::from(round(1)), look().accent);
     let p = |x: f32, y: f32| r.min + vec2(x, y) * k;
     for pt in [p(24., 10.), p(24., 24.)] {
         paint.line_segment([p(10., 17.), pt], Stroke::new(2. * k, look().ink));
@@ -138,8 +138,12 @@ fn logo(ui: &mut Ui, size: f32) {
     }
     paint.circle_filled(p(10., 17.), 3.8 * k, look().ink);
 }
-/// A square mark, where a rounder app would draw a dot.
+/// A small mark: square, or round in Classic.
 fn square(paint: &Painter, center: Pos2, half: f32, color: Color32) {
+    if look().classic {
+        paint.circle_filled(center, half, color);
+        return;
+    }
     paint.rect_filled(Rect::from_center_size(center, Vec2::splat(half * 1.8)), 0, color);
 }
 fn small(ui: &mut Ui, t: impl Into<String>) {
@@ -149,6 +153,7 @@ fn card() -> Frame {
     Frame::new()
         .fill(look().panel)
         .stroke(Stroke::new(1_f32, look().line))
+        .corner_radius(round(12))
         .inner_margin(14)
 }
 /// egui points the arrow up when the menu would open upwards, which reads as a
@@ -172,7 +177,7 @@ fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
     ui.painter()
-        .rect_filled(rect, 0, color.gamma_multiply(0.14));
+        .rect_filled(rect, round(10), color.gamma_multiply(0.14));
     ui.painter()
         .galley(rect.center() - galley.size() / 2., galley, color);
     response
@@ -203,6 +208,7 @@ fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &st
     Frame::new()
         .fill(look().bg)
         .stroke(Stroke::new(1_f32, look().line))
+        .corner_radius(round(9))
         .inner_margin(3)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.;
@@ -507,8 +513,8 @@ fn usage_bar(ui: &mut Ui, alias: &str, m: &Meter, width: f32) -> Option<Option<i
         });
     }
     let paint = ui.painter();
-    paint.rect_filled(track, 0, look().line);
-    paint.rect_filled(track.with_max_x(track.left() + width * m.left / 100.), 0, color);
+    paint.rect_filled(track, round(3), look().line);
+    paint.rect_filled(track.with_max_x(track.left() + width * m.left / 100.), round(3), color);
     if let Some(level) = mark {
         let hot = m.editable && (response.hovered() || response.dragged() || response.has_focus());
         let size = match (m.editable, hot) {
@@ -519,8 +525,8 @@ fn usage_bar(ui: &mut Ui, alias: &str, m: &Meter, width: f32) -> Option<Option<i
         let at = pos2(track.left() + width * level as f32 / 100., track.center().y);
         // A dark edge keeps the mark visible on every bar color.
         let bar = Rect::from_center_size(at, size);
-        paint.rect_filled(bar.expand2(vec2(1.5, 0.)), 0, look().bg);
-        paint.rect_filled(bar, 0, if hot { look().bright } else { look().text });
+        paint.rect_filled(bar.expand2(vec2(1.5, 0.)), round(2), look().bg);
+        paint.rect_filled(bar, round(2), if hot { look().bright } else { look().text });
     }
     let hint = match (&wait, mark) {
         (_, Some(n)) if m.editable => format!("Drag to choose when to switch. Now {}.", switch_text(n)),
@@ -645,20 +651,28 @@ fn toggle(ui: &mut Ui, on: bool, label: &str) -> bool {
     });
     let track = Rect::from_center_size(rect.center(), vec2(36., 20.));
     let paint = ui.painter();
-    let edge = if on || response.hovered() || response.has_focus() {
+    let l = look();
+    // Classic has a filled track with a white knob, and marks only the pointer.
+    let (fill, knob) = match (on, l.classic) {
+        (true, true) => (l.bg.lerp_to_gamma(l.accent, 0.6), Color32::WHITE),
+        (true, false) => (l.deep, l.accent),
+        (false, true) => (l.hover, l.dim),
+        (false, false) => (l.raised, l.dim),
+    };
+    let edge = if on && !l.classic || response.hovered() || response.has_focus() {
         look().accent
     } else {
         look().line
     };
     paint.rect(
         track,
-        0,
-        if on { look().deep } else { look().raised },
+        round(10),
+        fill,
         Stroke::new(1_f32, edge),
         StrokeKind::Outside,
     );
     let x = if on { track.right() - 10. } else { track.left() + 10. };
-    square(paint, pos2(x, track.center().y), 7., if on { look().accent } else { look().dim });
+    square(paint, pos2(x, track.center().y), 7., knob);
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 fn model_choices(
@@ -757,7 +771,7 @@ fn model_menu<'a>(
                 });
                 if active || response.hovered() || response.has_focus() {
                     let fill = if active { ui.visuals().selection.bg_fill } else { look().line };
-                    ui.painter().rect_filled(rect, 0, fill);
+                    ui.painter().rect_filled(rect, round(6), fill);
                 }
                 let tag = usual == Some(model.as_str());
                 let clip = rect.with_max_x(rect.right() - if tag { 74. } else { 8. });
@@ -2823,12 +2837,12 @@ impl App {
                 });
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
-                ui.painter().rect_filled(rect, 0, look().line);
+                ui.painter().rect_filled(rect, round(3), look().line);
                 if left > 0. {
                     let width = (rect.width() * left / 100.).max(6.);
                     ui.painter().rect_filled(
                         Rect::from_min_size(rect.min, vec2(width, rect.height())),
-                        0,
+                        round(3),
                         color,
                     );
                 }
@@ -3500,7 +3514,7 @@ impl eframe::App for App {
                     }
                     ui.colored_label(
                         if self.ok { look().accent } else { look().gold },
-                        if self.ok { "■" } else { "!" },
+                        if self.ok { mark() } else { "!" },
                     );
                     ui.add(
                         Label::new(RichText::new(&self.status).color(if self.ok {
@@ -3517,15 +3531,15 @@ impl eframe::App for App {
                 });
             });
         SidePanel::left("nav")
-            .exact_width(214.)
+            .exact_width(if look().classic { 199. } else { 214. })
             .resizable(false)
-            .show_separator_line(false)
+            .show_separator_line(look().classic)
             .frame(
                 Frame::new()
-                    .fill(look().bg)
-                    .inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 2 }),
+                    .fill(look().nav)
+                    .inner_margin(if look().classic { Margin::same(16) } else { Margin { left: 12, right: 4, top: 4, bottom: 2 } }),
             )
-            .show(ctx, |ui| framed(ui, "router", |ui| {
+            .show(ctx, |ui| outer(ui, "router", |ui| {
                 ui.add_space(4.);
                 ui.horizontal(|ui| {
                     logo(ui, 34.);
@@ -3545,7 +3559,7 @@ impl eframe::App for App {
                         _ => None,
                     } {
                         ui.add_space(4.);
-                        small(ui, group);
+                        small(ui, if look().classic { group.to_uppercase() } else { group.to_owned() });
                     }
                     let active = self.page == i;
                     let (rect, response) =
@@ -3558,7 +3572,7 @@ impl eframe::App for App {
                     if active || response.hovered() || response.has_focus() {
                         paint.rect_filled(
                             rect,
-                            0,
+                            round(7),
                             if active {
                                 look().soft
                             } else {
@@ -3568,8 +3582,8 @@ impl eframe::App for App {
                         if active && look().shadow {
                             paint.rect_stroke(rect, 0, Stroke::new(1_f32, look().accent), StrokeKind::Inside);
                         } else if active {
-                            let bar = Rect::from_center_size(rect.left_center() + vec2(1.5, 0.), vec2(3., rect.height()));
-                            paint.rect_filled(bar, 0, look().accent);
+                            let bar = Rect::from_center_size(rect.left_center() + vec2(1.5, 0.), vec2(3., if look().classic { 18. } else { rect.height() }));
+                            paint.rect_filled(bar, round(2), look().accent);
                         }
                     }
                     let p = rect.left_center();
@@ -3609,7 +3623,7 @@ impl eframe::App for App {
                     let problems = self.health.iter().filter(|c| c.state == State::Problem).count();
                     let (text, color) = match problems {
                         _ if self.checking || self.health.is_empty() => ("Checking the installation…".to_owned(), look().dim),
-                        0 => ("■  Installation is fine".to_owned(), look().accent),
+                        0 => (format!("{}  Installation is fine", mark()), look().accent),
                         1 => ("!  1 thing needs repair".to_owned(), look().gold),
                         n => (format!("!  {n} things need repair"), look().gold),
                     };
@@ -3644,9 +3658,9 @@ impl eframe::App for App {
                     .on_hover_text("Route each new prompt automatically. Saved at once.");
                 });
             }));
-        CentralPanel::default().frame(Frame::new().fill(look().bg).inner_margin(Margin { left: 6, right: 12, top: 4, bottom: 2 })).show(ctx,|ui|{
+        CentralPanel::default().frame(Frame::new().fill(look().bg).inner_margin(if look().classic { Margin::symmetric(28, 20) } else { Margin { left: 6, right: 12, top: 4, bottom: 2 } })).show(ctx,|ui|{
         let dirty=self.dirty();
-        framed(ui,"page",|ui|ui.horizontal(|ui|{
+        outer(ui,"page",|ui|ui.horizontal(|ui|{
             ui.vertical(|ui|{
                 ui.spacing_mut().item_spacing.y=4.;
                 heading(ui,PAGES[self.page].title,20.);

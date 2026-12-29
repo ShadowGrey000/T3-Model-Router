@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.0
+
+**New**
+
+- **Classic** in App settings brings back the look from before 1.14.0: blue-gray and mint with rounded cards. Its frames are also a **Style** for every other theme, and it has a light version.
+
 ## 1.14.0
 
 **New**

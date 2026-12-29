@@ -18,7 +18,8 @@ pub struct Enhancer {
 fn chip(ui: &mut Ui, label: &str, on: bool, hint: &str) -> bool {
     let button = Button::new(RichText::new(label).color(if on { look().text } else { look().dim }))
         .fill(if on { look().deep } else { look().raised.gamma_multiply(0.7) })
-        .stroke(Stroke::new(1_f32, if on { look().accent.gamma_multiply(0.7) } else { look().line }));
+        .stroke(Stroke::new(1_f32, if on { look().accent.gamma_multiply(0.7) } else { look().line }))
+        .corner_radius(round(14));
     let response = ui.add(button);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, label));
     response.on_hover_text(hint).clicked()
@@ -320,7 +321,7 @@ impl App {
         if from != sample {
             return;
         }
-        Frame::new().fill(look().violet.gamma_multiply(0.1)).inner_margin(10).show(ui, |ui| {
+        Frame::new().fill(look().violet.gamma_multiply(0.1)).corner_radius(round(8)).inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
             small(ui, format!("Improved by {by}"));
             ScrollArea::vertical().id_salt("improved").max_height(150.).show(ui, |ui| {

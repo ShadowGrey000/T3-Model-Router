@@ -57,7 +57,7 @@ pub(super) fn status_badge(ui: &mut Ui, status: ObservedStatus, animate: bool) {
         let beat = 0.5 + 0.5 * (ui.input(|i| i.time) * 2.6).sin() as f32;
         ui.painter().rect_stroke(
             response.rect,
-            0,
+            crate::round(10),
             crate::Stroke::new(1_f32, color.gamma_multiply(0.14 + 0.3 * beat)),
             crate::StrokeKind::Inside,
         );

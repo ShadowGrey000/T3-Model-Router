@@ -184,8 +184,8 @@ These settings change only the app, never routing. They apply at once and are ke
 
 | Setting | What it does |
 | --- | --- |
-| **Theme** | **Follow T3 Code** uses its theme and changes with it. The other seven stay as chosen, in dark or light |
-| **Style** | The frames, labels and typeface of system24 or SHADOW, with any theme |
+| **Theme** | **Follow T3 Code** uses its theme and changes with it. The other eight stay as chosen, in dark or light. **Classic** is the look from before 1.14.0 |
+| **Style** | The frames, labels and typeface of system24, SHADOW or Classic, with any theme |
 | **Accent**, **Background** | Your own colors. **From theme** goes back |
 | **Text size** | 80% to 150%, as far as the screen has room |
 | **Start with Windows** | Opens the app when you sign in. **Start in the tray** shows only the tray icon |

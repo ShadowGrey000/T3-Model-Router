@@ -104,20 +104,20 @@ impl Drawing {
     fn node(&mut self, ui: &Ui, rect: Rect, node: &Node, id: Id) {
         let paint = ui.painter();
         let border = Stroke::new(1.2_f32, self.shade(node.border));
-        paint.rect_filled(rect, 0, self.shade(look().panel));
-        paint.rect_filled(rect, 0, self.shade(node.border).gamma_multiply(0.07));
+        paint.rect_filled(rect, round(9), self.shade(look().panel));
+        paint.rect_filled(rect, round(9), self.shade(node.border).gamma_multiply(0.07));
         if node.open {
             let r = rect.shrink(0.6);
             let corners =
                 [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
             paint.extend(Shape::dashed_line(&corners, border, 5., 3.5));
         } else {
-            paint.rect_stroke(rect, 0, border, StrokeKind::Inside);
+            paint.rect_stroke(rect, round(9), border, StrokeKind::Inside);
         }
         if node.live {
             let beat = (ui.input(|i| i.time) * 2.6).sin() as f32 * 0.5 + 0.5;
             let glow = node.border.gamma_multiply(0.15 + 0.35 * beat);
-            paint.rect_stroke(rect.expand(3.), 0, Stroke::new(3_f32, glow), StrokeKind::Middle);
+            paint.rect_stroke(rect.expand(3.), round(12), Stroke::new(3_f32, glow), StrokeKind::Middle);
         }
         let mut y = rect.top() + 10.;
         for (i, (text, size, color)) in node.lines.iter().enumerate() {
@@ -155,7 +155,7 @@ impl Drawing {
             )
         });
         if linked && (response.hovered() || response.has_focus()) {
-            paint.rect_stroke(rect, 0, Stroke::new(1.6_f32, look().accent), StrokeKind::Inside);
+            paint.rect_stroke(rect, round(9), Stroke::new(1.6_f32, look().accent), StrokeKind::Inside);
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         if response.clicked() {

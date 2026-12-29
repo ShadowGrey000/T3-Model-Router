@@ -1,7 +1,7 @@
 //! The App settings page: how the app looks and behaves. These settings have a
 //! file of their own, apply at once and never touch routing.
 use super::*;
-use router::{appearance::{self, THEMES, Theme}, startup, tray};
+use router::{appearance::{self, Style as Kind, THEMES, Theme}, startup, tray};
 use serde::{Deserialize, Serialize};
 
 const FOLLOW: &str = "follow";
@@ -17,6 +17,7 @@ enum Frames {
     Theme,
     System24,
     Shadow,
+    Classic,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -79,9 +80,11 @@ impl Prefs {
         let mut theme = appearance::named(&self.theme, self.light).unwrap_or_else(appearance::theme);
         theme.canvas = self.background.unwrap_or(theme.canvas);
         theme.accent = self.accent.unwrap_or(theme.accent);
-        theme.shadow = match self.frames {
-            Frames::Theme => theme.shadow,
-            style => style == Frames::Shadow,
+        theme.style = match self.frames {
+            Frames::Theme => theme.style,
+            Frames::System24 => Kind::System24,
+            Frames::Shadow => Kind::Shadow,
+            Frames::Classic => Kind::Classic,
         };
         theme
     }
@@ -108,18 +111,20 @@ fn theme_tile(ui: &mut Ui, width: f32, name: &str, theme: Theme, active: bool) -
     response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, name));
     let paint = ui.painter();
     let hot = response.hovered() || response.has_focus();
-    paint.rect_filled(rect, 0, if active { l.soft } else { l.panel });
+    paint.rect_filled(rect, round(10), if active { l.soft } else { l.panel });
     let screen = Rect::from_min_size(rect.min, vec2(width, 54.)).shrink(6.);
-    paint.rect_filled(screen, 0, t.bg);
+    let corner = |radius: u8| if t.classic { radius } else { 0 };
+    paint.rect_filled(screen, round(6), t.bg);
     let frame = screen.shrink(5.);
     let side = frame.with_max_x(frame.left() + frame.width() * 0.3);
     let main = frame.with_min_x(side.right() + 4.);
-    for part in [side, main] {
-        paint.rect_stroke(part, 0, Stroke::new(t.frame, t.line), StrokeKind::Inside);
+    for (part, fill) in [(side, t.nav), (main, if t.classic { t.panel } else { t.bg })] {
+        paint.rect_filled(part, corner(5), fill);
+        paint.rect_stroke(part, corner(5), Stroke::new(t.frame, t.line), StrokeKind::Inside);
     }
     let bar = |area: Rect, y: f32, share: f32, color| {
         let from = area.min + vec2(6., y);
-        paint.rect_filled(Rect::from_min_size(from, vec2((area.width() - 12.) * share, 4.)), 0, color);
+        paint.rect_filled(Rect::from_min_size(from, vec2((area.width() - 12.) * share, 4.)), corner(2), color);
     };
     bar(side, 8., 1., t.accent);
     bar(side, 18., 0.7, t.dim);
@@ -134,9 +139,9 @@ fn theme_tile(ui: &mut Ui, width: f32, name: &str, theme: Theme, active: bool) -
         if active { l.accent } else { l.text },
     );
     if active || hot {
-        paint.rect_stroke(rect, 0, Stroke::new(l.frame, l.accent), StrokeKind::Inside);
+        paint.rect_stroke(rect, round(10), Stroke::new(l.frame, l.accent), StrokeKind::Inside);
     } else {
-        paint.rect_stroke(rect, 0, Stroke::new(1_f32, l.line), StrokeKind::Inside);
+        paint.rect_stroke(rect, round(10), Stroke::new(1_f32, l.line), StrokeKind::Inside);
     }
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -154,9 +159,9 @@ fn color(ui: &mut Ui, title: &str, own: &mut Option<[u8; 3]>, usual: [u8; 3], ch
             let active = *own == Some(*choice);
             let hex = format!("#{:02x}{:02x}{:02x}", choice[0], choice[1], choice[2]);
             response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, format!("{title} {hex}")));
-            ui.painter().rect_filled(rect, 0, Color32::from_rgb(choice[0], choice[1], choice[2]));
+            ui.painter().rect_filled(rect, round(5), Color32::from_rgb(choice[0], choice[1], choice[2]));
             if active || response.hovered() || response.has_focus() {
-                ui.painter().rect_stroke(rect.expand(2.), 0, Stroke::new(1.5_f32, look().bright), StrokeKind::Inside);
+                ui.painter().rect_stroke(rect.expand(2.), round(7), Stroke::new(1.5_f32, look().bright), StrokeKind::Inside);
             }
             if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hex).clicked() {
                 *own = Some(*choice);
@@ -220,7 +225,7 @@ impl App {
         } else {
             "The app keeps this theme, whatever T3 Code uses."
         });
-        let width = tile_width(ui, 150., 4);
+        let width = tile_width(ui, 128., 5);
         ui.horizontal_wrapped(|ui| {
             if theme_tile(ui, width, "Follow T3 Code", appearance::theme(), following) {
                 prefs.theme = FOLLOW.into();
@@ -239,11 +244,12 @@ impl App {
             });
             ui.separator();
         }
-        row_with(ui, "Style", "Frames, labels and typeface.", 330., |ui| {
+        row_with(ui, "Style", "Frames, labels and typeface.", 410., |ui| {
             segmented(ui, &mut prefs.frames, &[
                 (Frames::Theme, "From theme", "The style that belongs to the theme."),
                 (Frames::System24, "system24", "Strong frames, small labels and Segoe UI."),
                 (Frames::Shadow, "SHADOW", "Thin frames, labels in brackets and Cascadia Mono."),
+                (Frames::Classic, "Classic", "Rounded cards, as before version 1.14."),
             ]);
         });
         ui.separator();

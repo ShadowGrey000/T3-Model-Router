@@ -50,6 +50,7 @@ impl App {
             ui.separator();
             Frame::new()
                 .fill(look().accent.gamma_multiply(0.09))
+                .corner_radius(round(8))
                 .inner_margin(Margin::symmetric(11, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -102,6 +103,7 @@ impl App {
             let mut effort = json!(current_effort);
             let row = Frame::new()
                 .fill(if i == 0 { look().soft } else { look().bg })
+                .corner_radius(round(9))
                 .stroke(Stroke::new(
                     1_f32,
                     if i == 0 { look().edge } else { look().line },
