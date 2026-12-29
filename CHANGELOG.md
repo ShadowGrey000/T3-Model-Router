@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.1
+
+- Fixed a startup error in the PowerShell one-line installer. Setup now opens the menu when `-Keep` is omitted and still checks explicit choices before making changes.
+
 ## 1.13.0
 
 - Setup now offers update, clean install and removal with separate choices for routing data and request history.

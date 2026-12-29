@@ -13,7 +13,7 @@ $keep = @{}
 foreach ($name in 'LOCALAPPDATA', 'APPDATA', 'T3CODE_HOME', 'PSModulePath', 'T3_ROUTER_NO_PAUSE') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
 function Assert($ok, $what) { if (!$ok) { throw "Install test failed: $what" } }
 function Read-Json($path) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json }
-# Like the one-line install on a new PC: the script runs as text while Windows blocks script files.
+# The parameterized form runs as text while Windows blocks script files.
 # `$typed` answers its questions.
 function Invoke-Setup([string]$options, [string]$typed) {
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -21,6 +21,26 @@ function Invoke-Setup([string]$options, [string]$typed) {
         "& ([scriptblock]::Create((Get-Content -LiteralPath '$PSScriptRoot\install.ps1' -Raw))) $options"
     $typed | & $shell -NoProfile -ExecutionPolicy Restricted -Command $command | Out-Host
     Assert ($LASTEXITCODE -eq 0) "setup $options"
+}
+# The public one-liner has different parameter binding from & ([scriptblock]::Create(...)).
+# Exercise the exact pipeline twice in the same shell and cancel before any removal.
+function Test-ExpressionSetup {
+    $command = @'
+$ErrorActionPreference = 'Stop'
+$setup = Get-Content -LiteralPath './install.ps1' -Raw
+1..2 | ForEach-Object { $setup | Invoke-Expression }
+'@
+    $shells = @("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")
+    if ($seven = Get-Command pwsh.exe -ErrorAction SilentlyContinue) { $shells += $seven.Source }
+    Push-Location $app
+    try {
+        foreach ($shell in $shells) {
+            $output = "3`n4`nn`n3`n4`nn`n" | & $shell -NoProfile -Command $command
+            Assert ($LASTEXITCODE -eq 0) "Invoke-Expression in $shell"
+            Assert (@($output -match 'Cancelled. Nothing changed.').Count -eq 2) "repeat setup and cancel in $shell"
+            Assert (Test-Path "$app\Router.exe") "router kept after cancellation in $shell"
+        }
+    } finally { Pop-Location }
 }
 # The double-click file, as started from PowerShell 7. It must survive replacing and removing itself.
 function Invoke-Installed([string[]]$options) {
@@ -83,7 +103,7 @@ try {
     Set-Content "$app\missions\activity\v2\history\sample.txt" 'saved'
     Set-Content "$app\mission.local.json" '{}'
     Set-Content "$app\unrelated.local.json" '{}'
-    Invoke-Setup '' "3`n4`nn`n"
+    Test-ExpressionSetup
     Assert ((Test-Path "$app\Router.exe") -and (Test-Path "$app\mission.local.json")) 'cancel before any changes'
     Invoke-Installed '-Uninstall', '-Yes'
     $settings = Read-Json "$userdata\settings.json"

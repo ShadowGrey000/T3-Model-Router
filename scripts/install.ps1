@@ -42,12 +42,16 @@ param(
     [switch]$Yes,
     [Alias('Remove')][switch]$Uninstall,
     [Alias('Clean')][switch]$CleanInstall,
-    [ValidateSet('All','Data','History','None')][string]$Keep
+    [string]$Keep
 )
 # A child scope, so running this through iex leaves the caller's session as it was.
 & {
     param($here)
     $ErrorActionPreference = 'Stop'
+    # Invoke-Expression applies ValidateSet to the empty value of an omitted
+    # string parameter. Validate explicit choices here so omission opens the menu.
+    $keepOptions = 'All','Data','History','None'
+    if ($Keep -and $Keep -notin $keepOptions) { throw 'Use -Keep All, Data, History or None.' }
     $ProgressPreference = 'SilentlyContinue'
     $releases = 'https://github.com/ShadowGrey000/T3-Model-Router/releases'
     $themeSetup = 'https://raw.githubusercontent.com/ShadowGrey000/T3-Code-system24-Theme/main/install.ps1'
@@ -456,7 +460,7 @@ param(
                 $choice = (Read-Answer 'Keep which? 1 Both [Enter]   2 Data only   3 History only   4 Neither   Q Quit').Trim()
             } until ($choice -match '^[1-4q]?$')
             if ($choice -eq 'q') { return }
-            if ($choice) { $Keep = @('All','Data','History','None')[[int]$choice - 1] }
+            if ($choice) { $Keep = $keepOptions[[int]$choice - 1] }
         }
         if (!$Keep) { $Keep = 'All' }
         $delete = @{ All = ''; Data = 'history'; History = 'settings and routing data'; None = 'settings, routing data and history' }
