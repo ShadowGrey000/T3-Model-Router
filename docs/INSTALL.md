@@ -22,7 +22,9 @@ It asks what to install:
 | 2 | T3 Code system24: the theme. Its own installer asks for the look and the accent color. T3 Code can stay open for this one |
 | 3 | Account usage: the limits of all accounts in Thread Details. It needs Node.js, but no router. The extension of 1 includes it |
 
-[See each one](../README.md#choose-what-to-install). Enter one number or several, such as `1,3`. Enter alone installs the router, or updates what you have.
+[See each one](../README.md#choose-what-to-install). Move with the arrow keys, select with Space and install with Enter. The keys `1` to `3` select too. Enter alone installs the router, or updates what you have.
+
+Without an interactive console, with `-Yes` or with the environment variable `NO_COLOR` set, setup prints plain text. It then asks for numbers instead, such as `1,3`.
 
 T3 Code must be closed because it rewrites its settings while it is open. If it is running, the installer asks you to close it and waits.
 
@@ -44,7 +46,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | `-SkipExtension` | Install without the extension |
 | `-Theme` | Same as `-Install router,theme` |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.11.0` | Install a specific release |
+| `-Version v1.12.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Installs the router unless you use `-Install` or `-Theme`. Stops if T3 Code is open |
 | `-Uninstall` | Remove the router |

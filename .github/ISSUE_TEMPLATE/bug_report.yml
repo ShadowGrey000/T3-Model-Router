@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Router version
+      description: Run `RouterCli --version`, or look under Settings in T3 Code.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows and T3 Code version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: Remove tokens, account names and private prompts from logs and screenshots.
+    validations:
+      required: true

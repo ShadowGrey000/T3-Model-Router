@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.12.0
+
+**Changed**
+
+- The installer has a new look: a logo, a menu with arrow keys, a download bar and a route line that shows each step. `-Yes`, `NO_COLOR` and terminals without colors get plain text.
+- The uninstaller has the same look.
+
+**Fixed**
+
+- Setup in Windows PowerShell no longer flashes a progress banner while it unpacks the download.
+
 ## 1.11.0
 
 **New**

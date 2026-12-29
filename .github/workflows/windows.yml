@@ -65,7 +65,9 @@ jobs:
           irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1 | iex
           ```
 
-          It asks which of these you want. Enter one number or several, such as `1,2`.
+          It asks which of these you want. Move with the arrow keys, select with Space and install with Enter.
+
+          ![The installer in a terminal: a T3 Router logo and a menu with three parts to choose from](https://raw.githubusercontent.com/ShadowGrey000/T3-Model-Router/@TAG@/docs/screenshots/install.png)
 
           #### 1. T3 Model Router
 

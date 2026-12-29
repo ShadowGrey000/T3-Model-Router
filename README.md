@@ -23,9 +23,11 @@ irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/in
 
 Or download **[Install-T3-Model-Router.cmd](https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/Install-T3-Model-Router.cmd)** and double-click it. It does the same thing. The files are not code-signed, so Windows may ask you to confirm.
 
+![The installer in a terminal: a T3 Router logo and a menu with three parts to choose from](docs/screenshots/install.png)
+
 ### Choose what to install
 
-The command asks which of these you want. Enter one number or several, such as `1,2`.
+The command asks which of these you want. Move with the arrow keys, select with Space and install with Enter.
 
 | | What you get | Preview |
 | --- | --- | --- |
@@ -54,7 +56,7 @@ Run the same command to update. Enter updates the parts you have. Your settings 
 
 ## T3 Code version
 
-Router 1.11.0 is tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
+Router 1.12.0 is tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
 | Your T3 Code | App, usage and limits | MCP server | Extension in the T3 Code window |
 | --- | --- | --- | --- |
