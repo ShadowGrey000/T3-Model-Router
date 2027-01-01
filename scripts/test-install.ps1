@@ -140,7 +140,7 @@ try {
     # A failure says why.
     Set-Content "$userdata\settings.json" -Encoding ascii -Value '{'
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $told = & $shell -NoProfile -ExecutionPolicy Restricted -Command "try { & ([scriptblock]::Create((Get-Content -LiteralPath '$PSScriptRoot\install.ps1' -Raw))) -Package '$Package' -SkipExtension -Yes } catch { `"REASON: `$_`" }"
+    $told = & $shell -NoProfile -ExecutionPolicy Restricted -Command "try { & ([scriptblock]::Create((Get-Content -LiteralPath '$PSScriptRoot\install.ps1' -Raw))) -Package '$Package' -SkipExtension -Yes } catch { 'REASON: ' + `$_ }"
     Assert ("$told" -match 'REASON: RouterCli connect-t3 failed\. Invalid JSON in .*settings\.json') "the reason is shown: $($told | Select-Object -Last 3)"
     Set-Content "$userdata\settings.json" -Value $saved
     Move-Item "$box\bindings.json" "$app\bindings.local.json" -Force
