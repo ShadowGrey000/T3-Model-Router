@@ -54,6 +54,14 @@ Then open T3 Code, turn on **Router** beside the paperclip and send a normal mes
 
 Run the same command again to **update**, **clean install** or **remove** the router. Enter updates the installed parts and keeps your settings and history. For a clean install or removal, choose whether to keep both, just routing data, just history or neither. Your T3 Code conversations and separately installed theme stay in place. See the [installation guide](docs/INSTALL.md) for command options and troubleshooting.
 
+### Uninstall
+
+Close T3 Code and run this in PowerShell. When asked what to keep, press **Enter** to keep both routing data and history.
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1))) -Uninstall
+```
+
 ## T3 Code version
 
 Router 1.16.0 passed all 11 extension checks and the Windows installer tests on **T3 Code Nightly 0.1.19-nightly.20261229.6992**. AI planning and a routed message also worked in a live chat on this build. Its other live chat behavior, such as canceling, was tested only against a simulated T3 Code.
