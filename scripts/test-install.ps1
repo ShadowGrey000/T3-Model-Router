@@ -78,7 +78,12 @@ try {
         $folder = (Read-Json "$userdata\desktop-settings.json").customFrontend.directory
         Assert (Test-Path "$folder\router-composer.js") 'patched frontend'
         Assert (Test-Path "$folder\router-submission.mjs") 'submission hook installed'
-        foreach ($asset in 'ChatView', 'ownerWindow', 'ProviderModelPicker', 'ReadOnlyThreadTimeline') {
+        # T3 renames the file with the effort names between builds. The patched chat imports it.
+        $chat = Get-Content -LiteralPath (Get-ChildItem -LiteralPath "$folder\assets" -Filter 'ChatView-*.js')[0].FullName -Raw
+        Assert ($chat -match 'as routerEffortLabel\}\s*from\s*"\./([^"]+)"') 'effort names imported'
+        & node.exe --check "$folder\assets\$($Matches[1])"
+        Assert ($LASTEXITCODE -eq 0) "$($Matches[1]) syntax"
+        foreach ($asset in 'ChatView', 'ProviderModelPicker', 'ReadOnlyThreadTimeline') {
             $files = @(Get-ChildItem -LiteralPath "$folder\assets" -Filter "$asset-*.js")
             Assert ($files.Count -eq 1) "one patched $asset"
             & node.exe --check $files[0].FullName
@@ -125,6 +130,20 @@ try {
     Assert (Test-Path "$app\bindings.local.json") 'settings kept'
     Assert (Test-Path "$app\missions\activity\v2\history\sample.txt") 'history kept by default'
     if ($T3App) { Assert (!(Read-Json "$userdata\desktop-settings.json").customFrontend) 'bundled frontend restored' }
+
+    # A new T3 Code has saved no accounts yet.
+    $saved = Get-Content "$userdata\settings.json" -Raw
+    Move-Item "$app\bindings.local.json" "$box\bindings.json"
+    Set-Content "$userdata\settings.json" -Encoding ascii -Value '{"defaultTheme":"dark"}'
+    Invoke-Setup "-Package '$Package' -SkipExtension -Yes"
+    Assert ((Read-Json "$userdata\settings.json").mcpServers.'t3-model-router') 'setup works without saved accounts'
+    # A failure says why.
+    Set-Content "$userdata\settings.json" -Encoding ascii -Value '{'
+    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $told = & $shell -NoProfile -ExecutionPolicy Restricted -Command "try { & ([scriptblock]::Create((Get-Content -LiteralPath '$PSScriptRoot\install.ps1' -Raw))) -Package '$Package' -SkipExtension -Yes } catch { `"REASON: `$_`" }"
+    Assert ("$told" -match 'REASON: RouterCli connect-t3 failed\. Invalid JSON in .*settings\.json') "the reason is shown: $($told | Select-Object -Last 3)"
+    Set-Content "$userdata\settings.json" -Value $saved
+    Move-Item "$box\bindings.json" "$app\bindings.local.json" -Force
 
     # The question: an unknown number asks again, and Enter takes the router.
     Invoke-Setup "-Package '$Package' -SkipExtension" "1`n9`n`n"

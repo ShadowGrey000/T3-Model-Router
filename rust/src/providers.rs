@@ -33,7 +33,11 @@ pub fn inventory() -> Result<Vec<V>> {
     inventory_in(&data()?)
 }
 fn inventory_in(data: &std::path::Path) -> Result<Vec<V>> {
-    let settings: V = serde_json::from_slice(&fs::read(data.join("settings.json"))?)?;
+    let path = data.join("settings.json");
+    let text = fs::read_to_string(&path).with_context(|| format!("Cannot open {}", path.display()))?;
+    let mut settings: V = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .with_context(|| format!("Invalid JSON in {}", path.display()))?;
+    add_defaults(&mut settings, data)?;
     // T3 refreshes this public catalog itself. Without it, the desktop app asks for a model ID.
     let manifest = fs::read(data.join("model-manifest.json"))
         .ok()
@@ -46,18 +50,40 @@ fn inventory_in(data: &std::path::Path) -> Result<Vec<V>> {
     }
     Ok(found)
 }
-/// The models T3 itself offers for an account, from the list it refreshes. Reads
-/// nothing else from that file.
-fn t3_models(data: &std::path::Path, instance: &str, driver: &str, gateway: bool) -> Vec<V> {
+/// T3 always has a Codex and a Claude account, and saves them only once they are edited.
+/// Add the ones that it reports as signed in.
+fn add_defaults(settings: &mut V, data: &std::path::Path) -> Result<()> {
+    let saved = settings.as_object_mut().context("T3 settings are not an object")?;
+    let saved = saved.entry("providerInstances").or_insert_with(|| json!({}));
+    let saved = saved.as_object_mut().context("T3 setting providerInstances is not an object")?;
+    for id in ["codex", "claudeAgent"] {
+        let state = t3_state(data, id);
+        if !saved.contains_key(id)
+            && state["status"] == "ready"
+            && state["enabled"] != false
+            && state["auth"]["status"] != "unauthenticated"
+        {
+            saved.insert(id.into(), json!({"driver": id}));
+        }
+    }
+    Ok(())
+}
+/// What T3 last saw for an account, or null. It also holds private data, so callers
+/// only take the fields they need.
+fn t3_state(data: &std::path::Path, instance: &str) -> V {
     let safe = !instance.is_empty()
         && instance.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
         && !instance.starts_with('.');
-    let list: V = safe
+    safe
         .then(|| data.parent().map(|t3| t3.join("caches").join(format!("{instance}.json"))))
         .flatten()
         .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+/// The models T3 itself offers for an account, from the list it refreshes.
+fn t3_models(data: &std::path::Path, instance: &str, driver: &str, gateway: bool) -> Vec<V> {
+    let list = t3_state(data, instance);
     // A signed-out or failing provider can report a partial list.
     if list["status"] != "ready" || list["enabled"] == false {
         return vec![];
@@ -627,6 +653,35 @@ fn models_come_from_the_list_t3_keeps_for_each_account() {
     }
     sync(&mut b, &inventory);
     crate::engine::validate(&b, &r).unwrap();
+}
+
+#[test]
+fn accounts_t3_has_not_saved_are_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("userdata");
+    let caches = dir.path().join("caches");
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&caches).unwrap();
+    let settings = |v: V| fs::write(data.join("settings.json"), v.to_string()).unwrap();
+    let state = |id: &str, v: V| fs::write(caches.join(format!("{id}.json")), v.to_string()).unwrap();
+    let found = || discover_in(&data).unwrap().iter().map(|p| s(&p["Instance"]).to_owned()).collect::<Vec<_>>();
+    // A new T3 Code saves no accounts.
+    settings(json!({"defaultTheme":"dark"}));
+    assert!(found().is_empty());
+    state("codex", json!({"status":"ready","enabled":true,"auth":{"status":"authenticated"},"models":[{"slug":"gpt-6-luna"}]}));
+    state("claudeAgent", json!({"status":"error","enabled":true,"auth":{"status":"unauthenticated"}}));
+    state("antigravity", json!({"status":"disabled","enabled":false}));
+    assert_eq!(found(), ["codex"]);
+    assert_eq!(discover_in(&data).unwrap()[0]["Models"][0]["Id"], "gpt-6-luna");
+    // After one account is edited, T3 saves that one and still has the other.
+    state("claudeAgent", json!({"status":"ready","auth":{"status":"authenticated"}}));
+    settings(json!({"providerInstances":{"codex":{"driver":"codex","displayName":"Main"}}}));
+    assert_eq!(found().len(), 2);
+    settings(json!({"providerInstances":{"codex":{"driver":"codex"},"claudeAgent":{"driver":"claudeAgent","enabled":false}}}));
+    assert_eq!(found(), ["codex"]);
+    // Broken settings still name the file.
+    fs::write(data.join("settings.json"), "{").unwrap();
+    assert!(format!("{:#}", discover_in(&data).unwrap_err()).contains("settings.json"));
 }
 
 #[test]

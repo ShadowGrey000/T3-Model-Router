@@ -295,6 +295,23 @@ mod tests {
     }
 
     #[test]
+    fn a_new_t3_code_without_saved_accounts_connects() {
+        let (dir, st, data) = install();
+        fs::write(data.join("settings.json"), r#"{"defaultTheme":"dark"}"#).unwrap();
+        let before = st.config().unwrap().0;
+        let out = connect(&st, &data, true, None).unwrap();
+        assert_eq!((&out["accounts"], &out["needModel"]), (&json!([]), &json!([])));
+        assert_eq!(st.config().unwrap().0, before);
+        assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains(SERVER));
+        // Once T3 has signed in, its default account is imported.
+        let caches = dir.path().join("caches");
+        fs::create_dir(&caches).unwrap();
+        fs::write(caches.join("codex.json"), r#"{"status":"ready","enabled":true,"models":[{"slug":"gpt-6-luna"}]}"#).unwrap();
+        connect(&st, &data, true, None).unwrap();
+        assert_eq!(st.config().unwrap().0["AccountOrder"], json!(["codex"]));
+    }
+
+    #[test]
     fn disconnect_leaves_other_installations_alone() {
         let (dir, st, data) = install();
         connect(&st, &data, false, None).unwrap();

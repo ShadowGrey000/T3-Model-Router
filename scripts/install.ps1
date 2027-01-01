@@ -354,9 +354,14 @@ param(
         if ((Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).only) { 'usage' } else { 'full' }
     }
     function Invoke-Router([string[]]$arguments) {
-        $text = & (Join-Path $Directory 'RouterCli.exe') --root $Directory @arguments --json
-        if ($LASTEXITCODE) { throw "RouterCli $($arguments[0]) failed" }
-        $text | ConvertFrom-Json
+        # With Stop, Windows PowerShell would end at the first error line and hide the rest.
+        $ErrorActionPreference = 'Continue'
+        $text = @(& (Join-Path $Directory 'RouterCli.exe') --root $Directory @arguments --json 2>&1)
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        $problem = @($text | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_".Trim() }) -join ' '
+        if ($code) { throw "RouterCli $($arguments[0]) failed. $(if ($problem) { $problem } else { "Exit code $code" })" }
+        $text | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ConvertFrom-Json
     }
     function Stop-Bridge {
         Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
@@ -602,6 +607,7 @@ param(
                 Start-Step 'T3 Code' 'connecting'
                 $done = Invoke-Router $connect
                 if ($done.accounts) { Write-Step 'Accounts' $done.accounts }
+                elseif ($first -and !$done.needModel) { Write-Note 'No signed-in accounts found in T3 Code yet. Sign in there, then add them in the app, Accounts page.' }
                 if ($done.needModel) { Write-Note "Add these in the app, Accounts page. They need a model ID: $($done.needModel -join ', ')" }
                 if ($done.replaced) { Write-Note "The MCP entry pointed to $($done.replaced) before." }
                 Write-Step 'MCP server' 'registered in T3 Code'

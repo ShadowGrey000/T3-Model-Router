@@ -31,6 +31,10 @@ try {
         $copy = $check + $item.FullName.Substring($stage.Length)
         if ((Get-FileHash -LiteralPath $copy).Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) { throw "Corrupt entry $copy" }
     }
+    foreach ($name in $Names) {
+        $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$check\$name"))
+        if ($text -match '(?i)(vcruntime|msvcp)\d+\w*\.dll') { throw "$name needs $($Matches[0]), which a new PC may not have" }
+    }
     $preview = & "$check\Preview.exe" --json 'Inspect the code and add tests' | ConvertFrom-Json
     if ($LASTEXITCODE -or !$preview.offline -or !$preview.tasks.Count) { throw 'Preview failed' }
     & "$check\RouterCli.exe" --workspace Demo plan 'Implement search and test it' | Out-Null

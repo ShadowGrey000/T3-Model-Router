@@ -11,7 +11,9 @@ try {
     $previous = $env:CARGO_ENCODED_RUSTFLAGS
     try {
         $root = Split-Path -Parent $PSScriptRoot
-        $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=/user","--remap-path-prefix=$root=/source") -join [char]31
+        $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=/user","--remap-path-prefix=$root=/source",
+            # Without this, a PC needs the Visual C++ runtime installed.
+            '-Ctarget-feature=+crt-static') -join [char]31
         cargo build --release --bins --target-dir target/public @cargoArgs
         if ($LASTEXITCODE) { throw 'Release build failed' }
     } finally { $env:CARGO_ENCODED_RUSTFLAGS = $previous }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.17.1
+
+**Fixed**
+
+- Setup stopped with `RouterCli connect-t3 failed` on a PC where no account had been edited in T3 Code yet. It now finishes, and finds the Codex and Claude accounts that T3 Code adds by itself once they are signed in.
+- The router also finds such an account when only other accounts were edited in T3 Code.
+- When setup cannot connect to T3 Code, the error says why.
+- The programs no longer need the Microsoft Visual C++ runtime, which some PCs do not have.
+
 ## 1.17.0
 
 **New**
