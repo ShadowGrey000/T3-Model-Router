@@ -1,0 +1,47 @@
+name: T3 Code Nightly
+# Tries the extension on the newest T3 Code Nightly each day. A failed run means that
+# a part of the extension needs an update. It cannot sign in, so it runs no live chat.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fit:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the newest Nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release list --repo pingdotgg/t3code --limit 30 --json tagName --jq '[.[].tagName | select(contains("-nightly."))][0]'
+          if (!$tag) { throw 'No Nightly release found' }
+          "Testing $tag" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          gh release download $tag --repo pingdotgg/t3code --pattern 'T3-Code-*-x64.exe' --dir "$env:RUNNER_TEMP\t3"
+          if ($LASTEXITCODE) { throw 'Download failed' }
+          # The installer holds the app in an archive of its own. Nothing of it is run.
+          $setup = (Get-Item "$env:RUNNER_TEMP\t3\*.exe").FullName
+          7z e $setup -o"$env:RUNNER_TEMP\t3" '$PLUGINSDIR\app-64.7z' -y | Out-Null
+          7z x "$env:RUNNER_TEMP\t3\app-64.7z" -o"$env:RUNNER_TEMP\app" 'resources\*' -y | Out-Null
+          if (!(Test-Path "$env:RUNNER_TEMP\app\resources\server.asar")) { throw 'The installer has another layout now' }
+      - name: Fit the extension to it
+        run: |
+          foreach ($only in @(), @('--usage')) {
+            $report = node extension/prepare.cjs --check "$env:RUNNER_TEMP\app\resources" @only 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            $report | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+            if ($code -or $report -match 'except for') { throw 'A part of the extension does not fit this build' }
+          }
+      - name: Run a routed chat on a simulated T3 Code
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          cargo build --locked --manifest-path rust/Cargo.toml --bin RouterCli
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $env:T3_ROUTER_TEST_CLI = (Resolve-Path rust/target/debug/RouterCli.exe).Path
+          node --test "extension/tests/*.test.cjs"

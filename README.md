@@ -64,7 +64,7 @@ Close T3 Code and run this in PowerShell. When asked what to keep, press **Enter
 
 ## T3 Code version
 
-Router 1.16.0 passed all 11 extension checks and the Windows installer tests on **T3 Code Nightly 0.1.19-nightly.20261229.6992**. AI planning and a routed message also worked in a live chat on this build. Its other live chat behavior, such as canceling, was tested only against a simulated T3 Code.
+Router 1.17.0 passed all 11 extension checks on **T3 Code Nightly 0.1.19-nightly.20261231.7098**. Routing, plan approval, the stronger retry, rating and canceling also worked in a real T3 Code window of this build, with a stand-in for Codex that sends sample answers. AI planning was last tried in a live chat with Router 1.16.0 on Nightly 0.1.19-nightly.20261229.6992. A daily check on GitHub tries the extension on the newest Nightly.
 
 Earlier releases were tested with **T3 Code Nightly [`0.1.19-nightly.20261226.6833`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.19-nightly.20261226.6833), [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587)** on Windows.
 
@@ -100,6 +100,10 @@ The router never talks to a model provider for this. It returns the choices, and
 - **Three modes.** *Prompt* sends your text once to one model. *Auto* makes a task of each separate action. *Mission* runs an ordered script whose prompts you write.
 - **Per chat.** Turn the router on in one chat and off in another. **Cancel** stops a routed request while it is planned or running.
 - **AI or rules.** The model in your current chat can plan the request, or local keyword rules can. You choose separately for accounts, models and effort.
+- **Learns from results.** Rate a request, and the AI sees how often each model did well at each kind of task.
+- **Stronger retry.** When a check finds problems, the router can have them fixed once by a stronger model and checked again.
+- **Projects.** Give one project its own accounts, mode, approval or presets.
+- **Languages.** The local rules read English, Spanish, French, German, Portuguese, Italian and Arabic.
 - **Process map and Real time dashboard.** Preview a prompt's route, or track requests across projects and T3 Code chats. Filter Live and History, pin requests, and expand several execution maps independently.
 - **Prompt improvement.** Rewrite every prompt automatically, or press ✨ in T3 Code and compare both versions first. Choose the styles, account and model.
 
@@ -121,7 +125,9 @@ The router never talks to a model provider for this. It returns the choices, and
 
 **Tracking**
 
-- **Usage.** Remaining provider limits with their reset times, and soft token budgets.
+- **Usage.** Remaining provider limits with their reset times, when each will run out at the current pace, and soft token budgets.
+- **Insights.** Runs, good results, limits reached and tokens by account, model, project and kind of task.
+- **Notifications.** Windows tells you when a plan waits for you, a request ends, an account changes or a limit resets.
 - **History.** Browse saved requests, task results and account fallbacks in Real time. Turn **Save history** off to exclude active and future requests from the archive, or delete saved history from the History page.
 - **Installation check.** The app and `RouterCli doctor` test every part of the setup and say how to repair it.
 - **Dry run.** See the exact prompt and target of each task before anything is sent.
@@ -130,11 +136,14 @@ The router never talks to a model provider for this. It returns the choices, and
 | --- | --- |
 | [![Accounts page with four accounts in priority order, a usage bar for each limit and the level where work moves on](docs/screenshots/accounts.png)](docs/screenshots/accounts.png) | [![Models page with the AI picker and presets](docs/screenshots/models.png)](docs/screenshots/models.png) |
 | **Mission** | **History** |
-| [![Mission page with a three-step script and its prompts](docs/screenshots/mission.png)](docs/screenshots/mission.png) | [![History page with a request in progress and past requests](docs/screenshots/history.png)](docs/screenshots/history.png) |
+| [![Mission page with a three-step script and its prompts](docs/screenshots/mission.png)](docs/screenshots/mission.png) | [![History page with a request in progress and past requests, which can be rated good or bad](docs/screenshots/history.png)](docs/screenshots/history.png) |
+| **Insights** | **Usage** |
+| [![Insights page with runs per day and good results by account, model, project and kind of task](docs/screenshots/insights.png)](docs/screenshots/insights.png) | [![Usage page with the limits of four accounts and how much will stay unused at the current pace](docs/screenshots/usage.png)](docs/screenshots/usage.png) |
 
 **App**
 
 - **Themes.** The app follows the theme of T3 Code, or keeps one of eight you choose, in dark or light, with your own accent and background colors.
+- **Move and share.** Export all settings for another computer, or only your Mission scripts.
 - **Window.** Set the text size, start with Windows, close to the tray and keep the window on top.
 
 [![App settings page with theme previews, colors, text size and window options](docs/screenshots/app-settings.png)](docs/screenshots/app-settings.png)
@@ -211,6 +220,8 @@ After a T3 Code update the bridge rebuilds the copy by itself. If the bridge is 
 ## Privacy
 
 - Settings, plans and history stay in the router folder on your PC. The router has no telemetry.
+- Once a day the app asks GitHub for the address of the newest release. The request says nothing about you or your projects. Turn off **Look for updates** in App settings to stop it.
+- Insights and **Learn from results** use how each run ended, without prompts or replies. Turning **Save history** off stops this too, and **Delete saved history** removes it.
 - With **Save history** off, the router keeps live state as needed to run a request and removes prompt and result content from its activity record when it closes. History settings apply to the router's files. T3 Code keeps its own conversations.
 - It reads account names, models and limits from T3 Code. It does not read or store sign-in tokens.
 - The bridge listens on `127.0.0.1` only and requires a token made for each install.

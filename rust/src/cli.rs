@@ -41,7 +41,14 @@ Settings for new requests
        [--fallback Off|Ask|Automatic] [--allow-provider-change true|false] [--quota-rerouting true|false]
        [--switch-at 0-99] [--custom-switch-levels true|false] [--switch-level alias/LIMIT=0-99 | alias/LIMIT=default]
        [--fallback-at-one-percent true|false] [--rotation-loop true|false] [--rotation-check-seconds 5-3600]
-       [--history true|false]
+       [--history true|false] [--learn-from-results true|false] [--ask-ai-when-unsure true|false]
+       [--escalate-on-failure true|false] [--parallel-read-only true|false] [--use-expiring-quota true|false]
+  export FILE [--scripts]         Save all settings to a file, or only the Mission scripts
+  import FILE                     Replace the settings with those of a file, or add its scripts
+
+Results
+  rate REQUEST_ID good|bad|none   Say whether a result was good. Routing learns from it [--step N]
+  insights [--days N]             Show how accounts, models and kinds of task did
 
 Installation
   doctor                          Check the installation and say how to repair it
@@ -251,11 +258,26 @@ fn control_panel(st: &Store, request: V) -> Result<V> {
             "toolThinking": bindings["ToolThinking"]}),
     )
 }
+/// Results by account, model, project and kind of task.
+fn insights(st: &Store, days: Option<i64>) -> Result<V> {
+    use crate::outcomes::{Run, tally};
+    let since = days.map(|n| chrono::Utc::now() - chrono::TimeDelta::days(n.clamp(1, 3650)));
+    let mut runs = crate::outcomes::load(&st.root)?;
+    runs.retain(|run| since.is_none_or(|at| run.at >= at));
+    let group = |name: fn(&Run) -> String| -> Vec<V> {
+        tally(&runs, name).into_iter().map(|t| json!({"name":t.name,"runs":t.runs,
+            "successPercent":t.success().map(|n| n.round() as i64),"reportedTokens":t.tokens,"limitsHit":t.switches})).collect()
+    };
+    Ok(json!({"runs":runs.len(),"accounts":group(|r| r.account.clone()),"models":group(|r| r.model.clone()),
+        "projects":group(|r| r.project.clone()),"kinds":group(|r| r.kind.clone())}))
+}
 pub fn main(preview: bool) -> Result<()> {
     let mut words = vec![];
     let mut a = json!({});
     let mut as_json = false;
     let mut all = false;
+    let mut only_scripts = false;
+    let mut days = None;
     let mut import = false;
     let mut folder = None;
     let mut root = None;
@@ -274,6 +296,7 @@ pub fn main(preview: bool) -> Result<()> {
             }
             "--json" => as_json = true,
             "--all" => all = true,
+            "--scripts" => only_scripts = true,
             "--import-accounts" => import = true,
             "--clear-limited" => a["clearLimited"] = true.into(),
             "--reset-tokens" => a["resetTokens"] = true.into(),
@@ -328,6 +351,12 @@ pub fn main(preview: bool) -> Result<()> {
                         a["switchLevels"][alias][window] =
                             if level == "default" { V::Null } else { level.parse::<i32>()?.into() };
                     }
+                    "--learn-from-results" => a["learnFromResults"] = boolean(&value)?.into(),
+                    "--ask-ai-when-unsure" => a["askAiWhenUnsure"] = boolean(&value)?.into(),
+                    "--escalate-on-failure" => a["escalateOnFailure"] = boolean(&value)?.into(),
+                    "--parallel-read-only" => a["parallelReadOnly"] = boolean(&value)?.into(),
+                    "--use-expiring-quota" => a["useExpiringQuota"] = boolean(&value)?.into(),
+                    "--days" => days = Some(value.parse::<i64>()?),
                     "--history" => a["keepHistory"] = boolean(&value)?.into(),
                     "--ai-decision" => a["aiDecision"] = store::read(std::path::Path::new(&value))?,
                     "--routing-mode" => a["routingMode"] = value.into(),
@@ -392,11 +421,15 @@ pub fn main(preview: bool) -> Result<()> {
     ensure!(cmd == "mode" || a.get("priorities").is_none(),"--priority requires mode");
     ensure!(cmd == "mode" || a.get("modelPreset").is_none(),"--model-preset requires mode");
     for (key, flag) in [("effortPreset", "--effort-preset"), ("accountRouting", "--account-routing"), ("classOrder", "--class-order"), ("modelRouting", "--model-routing"), ("quotaRerouting", "--quota-rerouting"), ("improvePrompts", "--improve-prompts"), ("keepHistory", "--history"),
+        ("learnFromResults", "--learn-from-results"), ("askAiWhenUnsure", "--ask-ai-when-unsure"), ("escalateOnFailure", "--escalate-on-failure"),
+        ("parallelReadOnly", "--parallel-read-only"), ("useExpiringQuota", "--use-expiring-quota"),
         ("autoAcceptEnhanced", "--auto-accept-enhanced"), ("rotationLoop", "--rotation-loop"), ("rotationCheckSeconds", "--rotation-check-seconds"),
         ("excludedAccounts", "--excluded-accounts"), ("fallbackAtOnePercent", "--fallback-at-one-percent"),
         ("switchAtPercent", "--switch-at"), ("customSwitchLevels", "--custom-switch-levels"), ("switchLevels", "--switch-level")] {
         ensure!(cmd == "mode" || a.get(key).is_none(), "{flag} requires mode");
     }
+    ensure!(cmd == "export" || !only_scripts, "--scripts requires export");
+    ensure!(cmd == "insights" || days.is_none(), "--days requires insights");
     ensure!(matches!(cmd.as_str(),"mode"|"plan") || a.get("aiRouting").is_none(),"--ai-routing requires mode or plan");
     ensure!(cmd=="plan" || a.get("aiDecision").is_none(),"--ai-decision requires plan");
     ensure!(matches!(cmd.as_str(), "connect-t3" | "disconnect-t3") || !import && folder.is_none(), "That option requires connect-t3 or disconnect-t3");
@@ -456,6 +489,27 @@ pub fn main(preview: bool) -> Result<()> {
                 st.call("router_plan", a)?
             }
         }
+        "export" => {
+            let file = std::path::absolute(arg(0)?)?;
+            crate::transfer::export(&st, &file, only_scripts)?;
+            json!({"exported":file})
+        }
+        "import" => {
+            let known = crate::providers::inventory().unwrap_or_default();
+            let done = crate::transfer::import(&st, &std::path::absolute(arg(0)?)?, &known)?;
+            json!({"imported":if done.scripts.is_empty() { "settings" } else { "scripts" },"scripts":done.scripts,
+                "backup":done.backup,"accountsNotInT3":done.missing})
+        }
+        "rate" => {
+            let good = match arg(1)?.as_str() {
+                "good" => Some(true),
+                "bad" => Some(false),
+                "none" => None,
+                _ => bail!("Use good, bad or none"),
+            };
+            json!({"rated":crate::outcomes::rate(&st, arg(0)?, a["step"].as_u64().map(|n| n as usize), good)?})
+        }
+        "insights" => insights(&st, days)?,
         "mode" | "accounts" | "policy" | "show" => st.call(&format!("router_{cmd}"), a)?,
         "override" => {
             a["step"] = arg(0)?.parse::<usize>()?.into();

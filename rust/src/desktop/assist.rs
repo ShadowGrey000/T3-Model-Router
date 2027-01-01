@@ -122,6 +122,14 @@ impl App {
                     name(ui, 110., "Your guidance");
                     guidance(ui, &mut self.b, "AiPicker", "Optional. Example: use Claude for UI work and GPT for tests");
                 });
+                let learn = self.b["LearnFromResults"] != false;
+                if row(ui, "Learn from results", if learn {
+                    "The AI sees how often each model did well at each kind of task."
+                } else {
+                    "The AI picks without looking at past results."
+                }, |ui| toggle(ui, learn, "Learn from results")) {
+                    self.b["LearnFromResults"] = json!(!learn);
+                }
                 if models {
                     self.pickable_models(ui);
                 }

@@ -24,6 +24,11 @@ jobs:
       - name: Test, build and package
         shell: powershell
         run: .\rust\build.ps1 -ReleaseOnly
+      - name: Test routed chats with the built router
+        shell: pwsh
+        run: |
+          $env:T3_ROUTER_TEST_CLI = (Resolve-Path rust/target/public/release/RouterCli.exe).Path
+          node --test "extension/tests/submission.test.cjs"
       - uses: actions/upload-artifact@v7
         with:
           name: release
@@ -68,6 +73,16 @@ jobs:
           If you already have the router, choose Install or update, Clean install, or Remove. For a clean install or removal, choose whether to keep routing data, history, both or neither. Enter keeps both. For component selection, move with the arrow keys, select with Space and install with Enter.
 
           ![The installer in a terminal: a T3 Router logo and a menu with three parts to choose from](https://raw.githubusercontent.com/ShadowGrey000/T3-Model-Router/@TAG@/docs/screenshots/install.png)
+
+          ### Uninstall
+
+          Close T3 Code and run this in PowerShell. When asked what to keep, press Enter to keep both routing data and history.
+
+          ```powershell
+          & ([scriptblock]::Create((irm https://github.com/ShadowGrey000/T3-Model-Router/releases/latest/download/install.ps1))) -Uninstall
+          ```
+
+          ### What you can install
 
           #### 1. T3 Model Router
 

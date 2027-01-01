@@ -1,8 +1,8 @@
 # User guide
 
-The desktop app, the CLI and T3 chats share the same settings. Click **Save changes** in the app, or press **Ctrl+S**, to apply an edit. **Auto-route** in the sidebar saves at once. **Ctrl+1** to **Ctrl+7** open the pages and **F5** reads everything again. Edits apply to new requests. The current request keeps the settings it was planned with.
+The desktop app, the CLI and T3 chats share the same settings. Click **Save changes** in the app, or press **Ctrl+S**, to apply an edit. **Auto-route** in the sidebar saves at once. **Ctrl+1** to **Ctrl+9** open the pages and **F5** reads everything again. Edits apply to new requests. The current request keeps the settings it was planned with.
 
-[General](#general) · [Accounts](#accounts) · [Models](#models) · [Mission](#mission) · [Usage](#usage) · [History](#history) · [T3 chat](#t3-chat) · [CLI](#cli) · [App settings](#app-settings) · [Settings file](#settings-file)
+[General](#general) · [Accounts](#accounts) · [Models](#models) · [Mission](#mission) · [Projects](#projects) · [Usage](#usage) · [History](#history) · [Insights](#insights) · [T3 chat](#t3-chat) · [CLI](#cli) · [App settings](#app-settings) · [Settings file](#settings-file)
 
 ## General
 
@@ -39,6 +39,8 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose it
 
 **Local rules** use task keywords, risk terms and the length of the request. They can miss implied actions. Use Mission when you need a fixed sequence.
 
+With local rules, **Ask AI when unsure** lets your chat's model split a prompt in which the rules recognize nothing. The rules read English, Spanish, French, German, Portuguese, Italian and Arabic.
+
 ### Other switches
 
 | Switch | On | Off |
@@ -49,6 +51,7 @@ Use **Improve prompts with AI** to rewrite new requests automatically. Choose it
 | **Ask before switching** | You confirm each move | Moves happen by themselves |
 | **Quota rerouting** | Accounts that T3 reports as out of quota are skipped | Reports are ignored. A limit that stopped a run still counts |
 | **Switch early** | An account counts as used up when one of its limits reaches the level you set, from 1% to 99% left. Needs **Quota rerouting** | It counts as used up at 0% left |
+| **Use quota before it expires** | Between equal accounts, one whose weekly quota resets within a day mostly unused goes first. Needs **Quota rerouting** | Equal accounts keep their order |
 | **Wait for a reset** | With every account at its limit, the request waits and continues once one resets. **Cancel** beside the message box ends the wait. It also stops a running request | The router stops when every eligible account has hit its limit |
 | **Provider change** | Tasks can move to another provider | Tasks stay with the provider of the first account that is not excluded |
 
@@ -71,7 +74,7 @@ The app lists the accounts enabled in T3 Code. Choose **Add to priority** beside
 
 **Tool thinking** sets the account and model for tasks that think in their own run. Planning still starts in your chat.
 
-In **AI model picker**, choose whether the AI decides the account, model or effort. Pick **Balanced**, **Best quality**, **Fastest** or **Save quota**, and add guidance if needed. Expand the model list to exclude individual models from AI picks. Keep at least one enabled per account.
+In **AI model picker**, choose whether the AI decides the account, model or effort. Pick **Balanced**, **Best quality**, **Fastest** or **Save quota**, and add guidance if needed. Expand the model list to exclude individual models from AI picks. Keep at least one enabled per account. **Learn from results** shows the AI how often each model did well at each kind of task, once it has three results from the last 90 days.
 
 ### Presets
 
@@ -104,9 +107,20 @@ The steps each prompt follows in Mission mode. The switch at the top turns the m
 - **Pin.** Choose an account on a step to fix its model and effort. The account must be in your priority list. A pinned step does not switch accounts.
 - **New** makes a named copy, **Rename** and **Remove** manage it.
 
+Two switches apply while steps run, in Auto and Mission mode:
+
+- **Try again with a stronger model.** When a check finds problems in the earlier changes, the router adds two steps: a fix with a stronger model or more effort, and the same check again. It does this once for each request. With **Run without asking** off, you are asked first.
+- **Run read-only steps together.** Lets a chat that uses the MCP tools run neighboring steps side by side when they only read. Edits always run in order, and so does every step of a request sent from a T3 chat with the extension.
+
+## Projects
+
+A project can keep its own accounts, routing mode, approval, behavior on a limit, provider change and presets. Everything you leave as **Shared** follows the other pages. The list shows the projects the router has worked in. Enter a folder to add another one. An account excluded from routing in **Accounts** stays excluded in every project.
+
 ## Usage
 
 The figures at the top count the accounts in routing that still have quota and show when the next empty one resets. Below are the remaining limits of each account and the time until they reset, as reported by T3 Code. Point at a time for the exact date. They can be a few minutes old. **Refresh usage** asks again and clears limits that have reset. **Token details** shows estimates for the current request.
+
+Below a limit, the app says when it will run out at the pace so far, or how much of a weekly or monthly limit will stay unused. It says nothing during the first tenth of a limit's time, because that tells too little.
 
 Token counts and budgets are local estimates. They improve as finished runs report their real totals.
 
@@ -116,9 +130,17 @@ With **Save history** on, the Real time **History** view retains terminal reques
 
 Turn **Save history** off and click **Save changes** to exclude active and new requests from the archive. The router keeps the plan needed for active execution and scrubs excluded prompts, task results and event details when the request closes. Turning saving back on applies to new requests. **Delete saved history** removes every finished request and result, including those saved by older versions. Requests with work left are kept. T3 Code manages its own chat history.
 
+**Good result** and **Bad result** rate a request. The verdict counts for every model that worked on it, in Insights and for the AI picker. Work that a check rejected still counts as bad when a later fix made the request good. Click it again to take it back.
+
 **Edit, preview and run** can add, change or reorder tasks, change the request's policy, clear limits, and preview each task with **Dry run**.
 
 **Run** sends tasks to an idle thread of the project set in `bindings.local.json`. This uses account quota and can change that thread's model. If the result of a send is uncertain, the task stays in Review until you have checked the thread.
+
+## Insights
+
+Choose 7, 30 or 90 days or all saved runs, and one project or all. A run is one task on one account, so a task that moved to another account counts twice. **Good results** counts your own verdict first, then how the run ended. A change that a later check rejected counts as bad. A limit says nothing about the model and is counted apart. Tokens are those that a provider reported. Many runs report none.
+
+Insights needs **Save history**. It keeps the last 2,000 runs without prompts or replies. Point at a bar for its numbers.
 
 ## T3 chat
 
@@ -172,6 +194,16 @@ Change the defaults with `mode`:
 
 `RouterCli.exe mode --switch-at 20` sets the shared switch level. `--custom-switch-levels true --switch-level alias/primary=10` sets one limit. T3 names the limits, for example `primary` and `secondary` for ChatGPT or `five_hour` and `seven_day` for Claude.
 
+The newer switches are `--learn-from-results`, `--escalate-on-failure`, `--parallel-read-only`, `--ask-ai-when-unsure` and `--use-expiring-quota`, each with `true` or `false`.
+
+```powershell
+.\RouterCli.exe insights --days 30
+.\RouterCli.exe rate REQUEST_ID good
+.\RouterCli.exe export settings.json
+.\RouterCli.exe export scripts.json --scripts
+.\RouterCli.exe import settings.json
+```
+
 `RouterCli.exe doctor` checks the installation and says how to repair it.
 
 `connect-t3` and `disconnect-t3` add and remove the router in T3 Code's settings. The installer uses them. Close T3 Code first.
@@ -192,8 +224,11 @@ These settings change only the app, never routing. They apply at once and are ke
 | **Close to the tray** | The close button hides the window. **Quit** on this page or in the tray menu ends the app |
 | **Always on top** | Keeps the window above other windows |
 | **First page** | The page the app opens on |
+| **Notifications** | When a request needs you, when one finished, and when an account changes or its limit resets. Windows shows them while the app runs, also in the tray, but not while its window is in front |
+| **Export settings**, **Export scripts**, **Import** | Save every routing setting, or only your Mission scripts, to a file. Importing settings replaces yours after a backup in `settings-backups`. Importing scripts adds them. The files hold account names but no sign-ins |
+| **Look for updates** | Asks GitHub once a day for the newest version. The sidebar shows when there is one |
 
-**Reset app settings** brings back the usual look and window behavior. It leaves routing and **Start with Windows** alone.
+**Reset app settings** brings back the usual look, window behavior and notifications. It leaves routing and **Start with Windows** alone.
 
 ## Settings file
 
@@ -213,6 +248,8 @@ These settings change only the app, never routing. They apply at once and are ke
 | `FallbackAtOnePercent`, `SwitchAtPercent` | Whether to switch early, and the level, `1` to `99` |
 | `CustomSwitchLevels`, `SwitchLevels` in an account | **Custom per limit**, and the level of each limit by its T3 ID |
 | `RotationLoop`, `RotationCheckSeconds` | **Wait for a reset** and **Limit check interval** |
+| `LearnFromResults`, `EscalateOnFailure`, `ParallelReadOnly`, `AskAiWhenUnsure`, `UseExpiringQuota` | The switches of the same names, `true` or `false` |
+| `Projects` | The own settings of each project, by folder |
 | `ProjectId`, `Workspace` | The T3 project for live runs from the app and CLI |
 
 Settings from earlier versions are converted when the desktop app starts. Update all programs together, because older ones reject the new values.

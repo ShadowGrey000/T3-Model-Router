@@ -1,7 +1,7 @@
 use eframe::egui::{Context, ViewportCommand};
 use std::ptr::{null, null_mut};
 use crate::icon;
-use std::sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
+use std::sync::{Mutex, OnceLock, atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering}};
 use windows_sys::Win32::{
     Foundation::*,
     System::LibraryLoader::GetModuleHandleW,
@@ -11,6 +11,11 @@ static CTX: OnceLock<Context> = OnceLock::new();
 /// The title of the app window.
 pub const TITLE: &str = "T3 Model Router";
 const EVENT: u32 = WM_APP + 10;
+/// The hidden window that owns the tray icon, or 0 without one.
+static OWNER: AtomicIsize = AtomicIsize::new(0);
+/// The page to open for the notification on screen, and the page a click asked for.
+static TARGET: AtomicUsize = AtomicUsize::new(usize::MAX);
+static CLICKED: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// Plate and mark of the tray icon. The app sets them from its theme.
 static COLORS: Mutex<([u8; 3], [u8; 3])> = Mutex::new((icon::PLATE, icon::INK));
@@ -137,6 +142,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         if msg == EVENT {
             match l as u32 {
                 WM_LBUTTONUP => restore(),
+                NIN_BALLOONUSERCLICK => {
+                    CLICKED.store(TARGET.load(Ordering::Relaxed), Ordering::Relaxed);
+                    restore()
+                }
                 WM_RBUTTONUP => {
                     let menu = CreatePopupMenu();
                     AppendMenuW(menu, MF_STRING, 1, wide("Open T3 Model Router").as_ptr());
@@ -175,6 +184,47 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         DefWindowProcW(hwnd, msg, w, l)
     }
+}
+/// Show a Windows notification. A click on it opens the app on `page`. Nothing
+/// shows while the user already looks at the app. Returns whether Windows took it.
+pub fn notify(title: &str, text: &str, page: usize) -> bool {
+    let owner = OWNER.load(Ordering::Relaxed);
+    if owner == 0 || in_front() {
+        return false;
+    }
+    TARGET.store(page, Ordering::Relaxed);
+    let mut n = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: owner as HWND,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_USER | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    fill(&mut n.szInfoTitle, title);
+    fill(&mut n.szInfo, text);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &n) != 0 }
+}
+/// Copy text into a fixed field, cut at a whole character. The end stays zero.
+fn fill(field: &mut [u16], text: &str) {
+    let mut at = 0;
+    for c in text.chars() {
+        let end = at + c.len_utf16();
+        if end >= field.len() {
+            break;
+        }
+        c.encode_utf16(&mut field[at..end]);
+        at = end;
+    }
+}
+fn in_front() -> bool {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+    process == std::process::id()
+}
+/// The page that a clicked notification asked for.
+pub fn take_click() -> Option<usize> {
+    Some(CLICKED.swap(usize::MAX, Ordering::Relaxed)).filter(|page| *page != usize::MAX)
 }
 pub struct Tray(isize);
 impl Tray {
@@ -242,6 +292,7 @@ impl Tray {
             if Shell_NotifyIconW(NIM_ADD, &n) == 0 {
                 return;
             }
+            OWNER.store(hwnd as isize, Ordering::Relaxed);
             if tx.send(hwnd as isize).is_ok() {
                 let restart = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
                 let mut m = MSG::default();
@@ -254,6 +305,7 @@ impl Tray {
                     DispatchMessageW(&m);
                 }
             }
+            OWNER.store(0, Ordering::Relaxed);
             Shell_NotifyIconW(NIM_DELETE, &n);
         });
         rx.recv_timeout(std::time::Duration::from_secs(2))
@@ -275,4 +327,14 @@ impl Drop for Tray {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
     }
+}
+
+#[test]
+fn a_long_notification_is_cut_at_a_whole_character() {
+    let mut field = [0u16; 4];
+    fill(&mut field, "ab😀");
+    assert_eq!(field, [97, 98, 0, 0]);
+    fill(&mut field, "a😀b");
+    assert_eq!(String::from_utf16_lossy(&field[..3]), "a😀");
+    assert_eq!(field[3], 0);
 }

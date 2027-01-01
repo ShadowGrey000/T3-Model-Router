@@ -122,6 +122,13 @@ rust/src/
   bin/RouterMcp.rs     MCP server over standard input and output
   bin/RouterCli.rs     command line entry
   bin/Preview.rs       offline preview entry
+  desktop/accounts.rs, models.rs, mission.rs, usage.rs, history.rs   a page each
+  desktop/projects.rs  the Projects page
+  desktop/insights.rs  the Insights page and its charts
+  desktop/notify.rs    decides which changes become Windows notifications
+  desktop/files.rs     export and import with the file windows of Windows
+  desktop/dialogs.rs   questions above the pages
+  desktop/widgets.rs   controls the pages share
   desktop/map.rs       the process map on the General page
   desktop/now.rs       Real time dashboard and per-request UI state
   desktop/activity_sync.rs   background snapshot loading and T3 observation
@@ -135,12 +142,13 @@ rust/src/
   appearance.rs        the built-in themes and the theme T3 Code uses
   icon.rs              the app icon, drawn in code
   startup.rs           starting with Windows
-  tray.rs              tray icon, and one running app at a time
+  tray.rs              tray icon, notifications, and one running app at a time
   engine.rs            MCP operations as pure functions
   engine/
     assist.rs          prompt improvement options
     domain.rs          settings, tasks and validation
     planner.rs         modes, workflows and keyword rules
+    languages.rs       the keyword rules of other languages
     routing.rs         account ranking, targets, limits and dispatch
     preset.rs          model and effort presets
     ai.rs              choices offered to the chat's AI, and their validation
@@ -151,6 +159,11 @@ rust/src/
   live.rs              T3 CLI calls and live runs
   providers.rs         accounts, models and limits from T3
   availability.rs      which accounts are at their limit, and until when
+  forecast.rs          when a limit runs out at the current pace
+  outcomes.rs          how each run ended, for Insights and the AI picker
+  project_rules.rs     settings that one project keeps for itself
+  transfer.rs          export and import
+  updates.rs           asks GitHub for the newest release
   setup.rs             connects the router to T3 Code
   doctor.rs            checks the installation for the app and the CLI
   cli.rs               commands
@@ -190,7 +203,9 @@ All of these are in the router folder and are ignored by git, except `routes.jso
 | `mission.local.json`, `missions/chat-*.json` and other project plan files | Legacy plan inputs |
 | `missions/live.local.json`, `missions/requests.local.json`, `missions/history.local.json` and `missions/chat-*.submission` | Legacy activity, archives and submission inputs |
 | `availability.local.json` | Known limits and when they reset |
-| `app.local.json` | Theme, text size and window behavior of the desktop app |
+| `app.local.json` | Theme, text size, window behavior and notifications of the desktop app |
+| `outcomes.local.json` | How the last 2,000 runs ended: account, model, kind of task, project folder, reported tokens and your verdict. No prompts or replies |
+| `settings-backups/` | The settings before each import |
 
 Turning off history permanently excludes current and new requests from the archive and clears persisted dashboard search text. Excluded requests keep the plan needed for active execution. Terminal cleanup retires a scrubbed record and removes prompt text, task results, fallbacks and events. Re-enabling history applies to new requests. Deleting history removes router request and result archives and any eligible records awaiting an archive move. Live requests and submission journals have separate lifecycles. The dashboard reads older files for compatibility. T3 Code manages its own conversations.
 
@@ -198,4 +213,4 @@ Saves go to a temporary file that replaces the original, so a crash cannot leave
 
 ## Release
 
-`rust/build.ps1` runs the tests, builds the programs and calls `scripts/package.ps1`. That creates the ZIP, runs the programs from an extracted copy, and calls `scripts/test-install.ps1`, which installs, updates and removes the package inside a temporary Windows profile. GitHub Actions runs the same script on every push. For a `v*` tag it also publishes the release with the notes from `CHANGELOG.md`.
+`rust/build.ps1` runs the tests, builds the programs and calls `scripts/package.ps1`. That creates the ZIP, runs the programs from an extracted copy, and calls `scripts/test-install.ps1`, which installs, updates and removes the package inside a temporary Windows profile. `scripts/sign.ps1` signs the programs and scripts when `ROUTER_SIGN_THUMBPRINT` names a code signing certificate of this computer, and skips it otherwise. GitHub Actions runs the same script on every push. `nightly.yml` tries the extension on the newest T3 Code Nightly each day. For a `v*` tag it also publishes the release with the notes from `CHANGELOG.md`.

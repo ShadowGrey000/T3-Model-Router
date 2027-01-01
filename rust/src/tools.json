@@ -102,6 +102,26 @@
           "maximum": 3600,
           "description": "Seconds between checks of account limits."
         },
+        "learnFromResults": {
+          "type": "boolean",
+          "description": "True shows the routing AI how often each model did well at each kind of task for this user."
+        },
+        "escalateOnFailure": {
+          "type": "boolean",
+          "description": "True adds one fix in the strongest task class, and a repeat of the check, when a Verify step reports failed. ConfirmFirst asks the user before the fix."
+        },
+        "parallelReadOnly": {
+          "type": "boolean",
+          "description": "True lists the next read-only steps that may run at the same time as parallelSteps in router_next_dispatch."
+        },
+        "askAiWhenUnsure": {
+          "type": "boolean",
+          "description": "True lets the chat's AI plan a request that no local rule recognizes."
+        },
+        "useExpiringQuota": {
+          "type": "boolean",
+          "description": "True starts on an account whose weekly or monthly quota resets within a day mostly unused, between accounts of equal priority. Needs quotaRerouting."
+        },
         "keepHistory": {
           "type": "boolean",
           "description": "False stops saving past requests and results. The current request is kept until the next one."
@@ -491,7 +511,7 @@
   },
   {
     "name": "router_next_dispatch",
-    "description": "Returns action=wait_and_retry when every account is out of quota and the user keeps the rotation loop on. Wait retryAfterSeconds, then call again. Otherwise get the next Ready task's resolved delegateTarget (for T3 delegate_task), local token estimate, proactive budget note, fallback list, CLI commands, and prompt. In Prompt mode send it verbatim and accept ordinary text.",
+    "description": "Returns action=wait_and_retry when every account is out of quota and the user keeps the rotation loop on. Wait retryAfterSeconds, then call again. Otherwise get the next Ready task's resolved delegateTarget (for T3 delegate_task), local token estimate, proactive budget note, fallback list, CLI commands, and prompt. parallelSteps, when present, lists later read-only steps that can run now too. Fetch each one with step. In Prompt mode send it verbatim and accept ordinary text.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -523,10 +543,10 @@
         },
         "outcome": {
           "type": "string",
-          "description": "Result outcome.",
+          "description": "Result outcome. Use failed only for a Verify step that ran and found problems in earlier work.",
           "enum": [
             "done",
-            "blocked",
+            "blocked", "failed",
             "limit",
             "error"
           ]

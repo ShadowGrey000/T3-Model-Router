@@ -19,6 +19,7 @@ mod assist;
 pub use assist::{Favor, Style, enhance_instruction};
 mod domain;
 mod flow;
+mod languages;
 pub use flow::{AiParts, Flow, FlowRun, FlowTask, flow};
 mod planner;
 pub use planner::{StepPrompt, step_prompts};
@@ -29,6 +30,8 @@ pub(crate) use domain::model_id;
 mod routing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod newer_tests;
 mod thinking;
 
 use domain::{
@@ -37,6 +40,16 @@ use domain::{
 use planner::Planner;
 pub(crate) use routing::usage_limit;
 use routing::{dispatch, mission_view, options, remaining};
+
+/// On and off settings that router_mode reads and changes by name, with the key
+/// they are saved under and the value they have until the user decides.
+const SWITCHES: [(&str, &str, bool); 5] = [
+    ("learnFromResults", "LearnFromResults", true),
+    ("escalateOnFailure", "EscalateOnFailure", false),
+    ("parallelReadOnly", "ParallelReadOnly", false),
+    ("askAiWhenUnsure", "AskAiWhenUnsure", false),
+    ("useExpiringQuota", "UseExpiringQuota", false),
+];
 
 /// Whether saved settings hand part of the planning to the chat's AI.
 pub fn uses_ai(bindings: &Value) -> bool {
@@ -200,7 +213,11 @@ pub(crate) fn call_available(
                 AccountRouting::ALL.into_iter().find(|p| p.label() == name).context("Choose Off, Ai or Custom for accountRouting.")
             }).transpose()?;
             let class_order = args.get("classOrder");
-            if patch.changed() || account_routing.is_some() || class_order.is_some() || effort_preset.is_some() || priorities.is_some() || overrides.is_some() || mode.is_some() || ai.is_some() || preset.is_some()
+            let mut switches = Vec::new();
+            for (name, key, _) in SWITCHES {
+                switches.extend(args.boolean(name)?.map(|on| (key, on)));
+            }
+            if !switches.is_empty() || patch.changed() || account_routing.is_some() || class_order.is_some() || effort_preset.is_some() || priorities.is_some() || overrides.is_some() || mode.is_some() || ai.is_some() || preset.is_some()
                 || model_routing.is_some() || quota_rerouting.is_some() || improve.is_some() || auto_accept_enhanced.is_some()
                 || rotation_loop.is_some() || rotation_check_seconds.is_some() || excluded_accounts.is_some() || fallback_at_one_percent.is_some()
                 || switch_at.is_some() || custom_levels.is_some() || switch_levels.is_some() || history.is_some() {
@@ -280,6 +297,9 @@ pub(crate) fn call_available(
                         candidate[key] = json!(enabled);
                     }
                 }
+                for (key, on) in switches {
+                    candidate[key] = json!(on);
+                }
                 if let Some(mode) = mode {
                     candidate["RoutingMode"] = json!(mode);
                 }
@@ -322,11 +342,18 @@ pub(crate) fn call_available(
             .boolean("aiRouting")?
             .unwrap_or(settings.local.uses_ai());
         ensure!(
-            use_ai || args.get("aiDecision").is_none(),
+            use_ai || settings.local.ask_ai_when_unsure || args.get("aiDecision").is_none(),
             "AI routing is disabled. Request a fresh plan."
         );
         let script =
             mode == RoutingMode::Mission && crate::mission_profiles::steps(bindings).is_some();
+        // No local rule fits. The user lets the AI read such a prompt.
+        let use_ai = use_ai
+            || args.get("aiRouting").is_none()
+                && !script
+                && mode != RoutingMode::Prompt
+                && settings.local.ask_ai_when_unsure
+                && Planner::new(&settings)?.unsure(objective);
         let mut planned = if use_ai && !script {
             let mut plan = Mission::create(&settings, objective.into(), workspace.into())?;
             plan.routing_mode = mode;
@@ -397,6 +424,12 @@ pub(crate) fn call_available(
         {
             return Ok(request);
         }
+        // The AI chose its accounts already. Its plan keeps them.
+        if !use_ai && settings.local.use_expiring_quota
+            && let Some(expiring) = args.get("expiringQuota").filter(|list| !crate::store::rows(list).is_empty())
+        {
+            planned.extra.insert(domain::EXPIRING.into(), expiring.clone());
+        }
         return save_mission(&settings, &planned, mission, None);
     }
 
@@ -437,13 +470,13 @@ pub(crate) fn call_available(
                     if let Some(blocked) = blocked {
                         let old = (saved.limited.clone(), saved.quota_limited.clone());
                         saved.sync_quota(blocked);
-                        let result = dispatch(&settings, &saved, index)?;
+                        let result = next_dispatch(&settings, &saved, index)?;
                         if old != (saved.limited.clone(), saved.quota_limited.clone()) {
                             *mission = serde_json::to_value(&saved)?;
                         }
                         return Ok(result);
                     }
-                    dispatch(&settings, &saved, index)
+                    next_dispatch(&settings, &saved, index)
                 }
                 None => Ok(json!({
                     "finished": true,
@@ -460,6 +493,18 @@ pub(crate) fn call_available(
         }
         _ => unreachable!("tool name was checked"),
     }
+}
+
+fn next_dispatch(settings: &Settings, mission: &Mission, index: usize) -> Result<Value> {
+    let mut result = dispatch(settings, mission, index)?;
+    let steps = alongside(settings, mission, index);
+    if !steps.is_empty() && result["delegateTarget"].is_object() {
+        result["parallelSteps"] = json!(steps);
+    }
+    if escalation(settings, mission, index).is_some() {
+        result["canFail"] = json!(true);
+    }
+    Ok(result)
 }
 
 struct Args<'a>(&'a Value);
@@ -781,7 +826,7 @@ fn mode_view(settings: &Settings, bindings: &Value) -> Value {
         .iter()
         .map(|account| (&account.alias, account.soft_token_budget))
         .collect();
-    json!({
+    let mut view = json!({
         "routingMode": local.routing_mode,
         "aiRouting": local.uses_ai(),
         "accountRouting": local.account_routing,
@@ -816,7 +861,11 @@ fn mode_view(settings: &Settings, bindings: &Value) -> Value {
         "profileOverrides":local.accounts.iter().filter(|a|!a.profile_overrides.is_empty())
             .map(|a|(&a.alias,&a.profile_overrides)).collect::<BTreeMap<_,_>>(),
         "note": "SoftTokenBudget values are optional local heuristics (null = unlimited). Tiered routing checks cached T3 limits before planning and dispatch. Unknown quota is not exhaustion."
-    })
+    });
+    for (name, key, default) in SWITCHES {
+        view[name] = json!(bindings[key].as_bool().unwrap_or(default));
+    }
+    view
 }
 
 /// Set or, with null, drop the level of single limits: `{alias: {window: percent}}`.
@@ -1057,14 +1106,18 @@ fn record_result(args: &Args<'_>, settings: &Settings, mission: &mut Mission) ->
         "Record script steps in order."
     );
     let step = index + 1;
-    let outcome = args
+    let mut outcome = args
         .string("outcome")?
         .unwrap_or_default()
         .to_ascii_lowercase();
     ensure!(
-        matches!(outcome.as_str(), "done" | "blocked" | "limit" | "error"),
-        "Outcome must be 'done', 'blocked', 'limit', or 'error'."
+        matches!(outcome.as_str(), "done" | "blocked" | "failed" | "limit" | "error"),
+        "Outcome must be 'done', 'blocked', 'failed', 'limit', or 'error'."
     );
+    // Only a check can find problems in earlier work.
+    if outcome == "failed" && mission.tasks[index].kind != "Verify" {
+        outcome = "blocked".into();
+    }
     let alias = args.required("account")?;
     let account = settings.account(alias)?;
     let handoff = args.string("handoff")?.unwrap_or_default();
@@ -1123,9 +1176,16 @@ fn record_result(args: &Args<'_>, settings: &Settings, mission: &mut Mission) ->
     if outcome != "error" {
         mission.record_tokens(alias, tokens);
     }
+    if outcome == "failed"
+        && let Some(result) = escalate(settings, mission, index)?
+    {
+        return Ok(result);
+    }
     if outcome != "done" {
         let message = if outcome == "blocked" {
             format!("Step {step} reported blocked. Marked Review; ask the user before continuing.")
+        } else if outcome == "failed" {
+            format!("Step {step} found problems in the earlier work. Marked Review; ask the user before continuing.")
         } else {
             format!(
                 "Step {step} failed without a confirmed usage limit. Marked Review; do NOT auto-retry or switch accounts."
@@ -1156,6 +1216,84 @@ fn record_result(args: &Args<'_>, settings: &Settings, mission: &mut Mission) ->
         "remainingLocalBudget": remaining(account, mission),
         "message": message
     }))
+}
+
+/// The finished change that a failed check at `index` would send back, when the
+/// user lets the router retry it. Each request escalates once.
+fn escalation(settings: &Settings, mission: &Mission, index: usize) -> Option<usize> {
+    let open = settings.local.escalate_on_failure
+        && mission.routing_mode != RoutingMode::Prompt
+        && mission.tasks[index].kind == "Verify"
+        && mission.tasks.len() + 2 <= 18
+        && !mission.tasks.iter().any(|task| task.extra.contains_key(domain::ESCALATED));
+    open.then(|| mission.tasks[..index].iter().rposition(|task| task.kind == "Change" && task.state == "Done"))
+        .flatten()
+}
+
+/// Follow a failed check with a fix in the strongest class and a repeat of the
+/// check. Returns None when the router may not, or no account can run the fix.
+fn escalate(settings: &Settings, mission: &mut Mission, index: usize) -> Result<Option<Value>> {
+    let Some(changed) = escalation(settings, mission, index) else {
+        return Ok(None);
+    };
+    let step = index + 1;
+    let (fix, check) = (index + 1, index + 2);
+    let marked = || domain::Task { extra: serde_json::Map::from_iter([(domain::ESCALATED.into(), json!(true))]), ..Default::default() };
+    let before = mission.tasks[changed].extra.get("RanOn").cloned().unwrap_or_default();
+    mission.tasks.insert(fix, domain::Task {
+        goal: format!("Fix the problems that step {step} found in the earlier changes. Find the root cause before editing and change nothing else."),
+        kind: "Change".into(),
+        profile: "Critical".into(),
+        pin: mission.tasks[changed].pin.clone(),
+        reason: format!("Stronger retry after failed check {step}"),
+        ..marked()
+    });
+    let again = domain::Task {
+        goal: mission.tasks[index].goal.clone(),
+        kind: "Verify".into(),
+        profile: mission.tasks[index].profile.clone(),
+        pin: mission.tasks[index].pin.clone(),
+        reason: format!("Repeat of failed check {step}"),
+        ..marked()
+    };
+    mission.tasks.insert(check, again);
+    // The same model at the same effort would most likely fail again.
+    let deeper = options(settings, mission, fix)?.first().and_then(|first| {
+        let same = before["account"] == first.account.alias && before["model"] == first.model && before["effort"] == first.effort;
+        same.then(|| preset::deeper(first.account, first.model, first.effort)).flatten()
+    });
+    if let Some(effort) = deeper {
+        mission.tasks[fix].effort = effort;
+    }
+    if options(settings, mission, fix)?.is_empty() {
+        mission.tasks.drain(fix..=check);
+        return Ok(None);
+    }
+    mission.tasks[index].state = "Done".into();
+    mission.tasks[index].extra.insert("FoundProblems".into(), json!(true));
+    let ask = mission.policy.auto_execute == "ConfirmFirst";
+    let (action, message) = if ask {
+        ("ask_user", format!("Step {step} found problems. Ask the user before running step {} to fix them with a stronger model.", fix + 1))
+    } else {
+        ("continue", format!("Step {step} found problems. Call router_next_dispatch for step {}, which fixes them with a stronger model.", fix + 1))
+    };
+    Ok(Some(json!({
+        "action": action, "escalated": true, "step": step, "nextStep": fix + 1, "message": message
+    })))
+}
+
+/// Ready steps right after `index` that only read and do not build on its result.
+fn alongside(settings: &Settings, mission: &Mission, index: usize) -> Vec<usize> {
+    let reads = |task: &domain::Task| {
+        task.state == "Ready" && matches!(task.kind.as_str(), "Inspect" | "Explain" | "Review") && !task.reason.starts_with("Before changes")
+            && !task.reason.starts_with("Risk review")
+    };
+    let open = settings.local.parallel_read_only && !mission.scripted && mission.next() == Some(index) && reads(&mission.tasks[index]);
+    if !open {
+        return vec![];
+    }
+    let rest = mission.tasks.iter().enumerate().skip(index + 1);
+    rest.take_while(|(_, task)| reads(task)).map(|(i, _)| i + 1).collect()
 }
 
 fn limit_result(

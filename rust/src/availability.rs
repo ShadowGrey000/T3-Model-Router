@@ -1,5 +1,5 @@
 //! Shared, non-secret T3 quota observations. The caller holds the root lock.
-use crate::store::{atomic, read, rows, s};
+use crate::{forecast::{self, Reading}, store::{atomic, read, rows, s}};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +15,9 @@ struct Cache {
     /// The switch levels the last poll was judged by.
     #[serde(default)]
     levels: String,
+    /// Limits with a known length and reset, for forecasts.
+    #[serde(default)]
+    windows: BTreeMap<String, Vec<Reading>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -143,6 +146,7 @@ fn observe(
     {
         return;
     }
+    let mut readings = Vec::new();
     let mut positive = false;
     let mut lowest: Option<f64> = None;
     let mut exhausted = false;
@@ -163,6 +167,9 @@ fn observe(
         if let Some(n) = left {
             lowest = Some(lowest.map_or(n, |low| low.min(n)));
         }
+        if let (Some(left), Some(reset), Some(minutes)) = (left, until, forecast::minutes(window)) {
+            readings.push(Reading { left, reset, minutes });
+        }
         match left {
             Some(n) if n <= level(window_id(window)) => {
                 exhausted = true;
@@ -176,6 +183,7 @@ fn observe(
         Some(n) => cache.left.insert(id.clone(), n.clamp(0., 100.)),
         None => cache.left.remove(&id),
     };
+    cache.windows.insert(id.clone(), readings);
     if exhausted {
         let confirmed = cache.blocked.get(&id).is_some_and(|b| b.confirmed);
         cache.blocked.insert(
@@ -371,6 +379,23 @@ pub(crate) fn left(root: &Path, b: &Value) -> BTreeMap<String, f64> {
         .collect()
 }
 
+/// Accounts whose weekly or monthly quota resets within a day, mostly unused.
+pub(crate) fn expiring(root: &Path, b: &Value) -> Vec<String> {
+    if !rerouting(b) {
+        return vec![];
+    }
+    let cache: Cache = read(&root.join("availability.local.json"))
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let now = chrono::Utc::now().timestamp_millis();
+    rows(&b["Accounts"])
+        .iter()
+        .filter(|a| cache.windows.get(&key(a)).is_some_and(|list| list.iter().any(|window| window.expiring(now))))
+        .map(|a| s(&a["Alias"]).to_owned())
+        .collect()
+}
+
 /// Bring a saved request's automatic limits up to date. Accounts set aside by
 /// hand stay. Returns whether anything changed.
 pub(crate) fn sync(m: &mut Value, blocked: &[String]) -> bool {
@@ -488,6 +513,21 @@ mod tests {
         b["QuotaRerouting"] = json!(false);
         assert!(!rerouting(&b));
         assert_eq!(level(&b, &json!({}), "primary"), 0.);
+    }
+
+    #[test]
+    fn accounts_with_weekly_quota_about_to_reset_unused_are_named() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |hours: i64| (chrono::Utc::now() + chrono::TimeDelta::hours(hours)).to_rfc3339();
+        let mut b = json!({"QuotaRerouting":true,"Accounts":[
+            {"Alias":"a","Instance":"one","Driver":"codex"},{"Alias":"b","Instance":"two","Driver":"codex"}]});
+        let account = |id: &str, hours: i64| json!({"driver":"codex","id":id,"limits":{"checkedAt":at(0),
+            "windows":[{"id":"w","label":"Weekly","usedPercent":30,"resetsAt":at(hours)}]}});
+        let report = json!({"accounts":[account("one", 10), account("two", 100)]});
+        update(d.path(), &b, Some(&report), None, &[]).unwrap();
+        assert_eq!(expiring(d.path(), &b), ["a"]);
+        b["QuotaRerouting"] = json!(false);
+        assert!(expiring(d.path(), &b).is_empty());
     }
 
     #[test]

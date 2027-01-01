@@ -42,15 +42,18 @@ function patchPromptRail(frontend) {
   const jump = '.current?.scrollToIndex({index:«_e».rowIndex,animated:!window.matchMedia(`(prefers-reduced-motion: reduce)`).matches,viewOffset:24})}';
   const ownJump = 'function «jump»(«_leave»,«_list»){return «_e»=>{«_leave»(),«_list»' + jump;
   const separate = has(ownJump);
+  // Since Nightly 7098 the strip also knows the environment of its chat.
+  const own = has('ref:«_ref»,environmentId:«_env»,scrollNode:«_scroll»,');
   const regroup = has('stripMap:«_map»,onMarksRegroup:«_regroup»,onSelect:');
   const callback = separate ? '«jump»(«_leave»,«list»)'
     : has('onSelect:function(«_a»,«_b»){return «_e»=>{«_a»(),«_b»' + jump)
       ? 'function(«_a»,«_b»){return «_e»=>{«_a»(),«_b»' + jump + '}(«_leave»,«list»)'
       : '«_e»=>{«_leave»(),«list»' + jump;
-  const rail = find('«_c»[«#»]!==«list»||«_c»[«#»]!==«gutter»||«_c»[«#»]!==«_hit»||«_c»[«#»]!==«_items»||«_c»[«#»]!==«_map»||«_c»[«#»]!==«_leave»||' +
+  const rail = find((own ? '«_c»[«#»]!==«_env»||' : '') + '«_c»[«#»]!==«list»||«_c»[«#»]!==«gutter»||«_c»[«#»]!==«_hit»||«_c»[«#»]!==«_items»||«_c»[«#»]!==«_map»||«_c»[«#»]!==«_leave»||' +
     (regroup ? '«_c»[«#»]!==«_regroup»||' : '') + '«_c»[«#»]!==«_scroll»?' +
-    '(«_strip»=«_scroll»?(0,«jsx».jsx)(«rail»,{ref:«_ref»,scrollNode:«_scroll»,items:«_items»,hasPersistentGutter:«gutter»,hitStrip:«_hit»,stripMap:«_map»,' +
-    (regroup ? 'onMarksRegroup:«_regroup»,' : '') + 'onSelect:' + callback + '}):null,«_c»[«#»]=«list»,«_c»[«#»]=«gutter»,');
+    '(«_strip»=«_scroll»?(0,«jsx».jsx)(«rail»,{ref:«_ref»,' + (own ? 'environmentId:«_env»,' : '') +
+    'scrollNode:«_scroll»,items:«_items»,hasPersistentGutter:«gutter»,hitStrip:«_hit»,stripMap:«_map»,' +
+    (regroup ? 'onMarksRegroup:«_regroup»,' : '') + 'onSelect:' + callback + '}):null,' + (own ? '«_c»[«#»]=«_env»,' : '') + '«_c»[«#»]=«list»,«_c»[«#»]=«gutter»,');
   // T3 loads earlier turns while the chat scrolls up, and every row gets a new number. A jump
   // to a number then ends at another prompt. The list can follow the prompt's own key instead.
   const byKey = code => code.replace(/scrollToIndex\(\{index:([\w$]+)\.rowIndex,/, (_, item) => `scrollToKey({key:${item}.id,`);
@@ -59,8 +62,8 @@ function patchPromptRail(frontend) {
     .replace(`]!==${n.gutter}||`, () => `]!==${n.history}||`)
     .replace(`]=${n.gutter},`, () => `]=${n.history},`));
   if (separate) {
-    const own = find(ownJump);
-    replace(own, byKey(own));
+    const moved = find(ownJump);
+    replace(moved, byKey(moved));
   }
   timeline.append(`
 ${routerPromptLabel.toString()}

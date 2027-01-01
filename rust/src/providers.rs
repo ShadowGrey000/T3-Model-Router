@@ -357,8 +357,16 @@ pub struct Quota {
     pub window: String,
     pub percentage: String,
     pub reset: String,
+    /// How long the limit's window lasts, if known.
+    pub minutes: Option<i64>,
 }
 impl Quota {
+    /// Where this limit is heading at the speed it was used so far.
+    pub fn outlook(&self, now: chrono::DateTime<chrono::Utc>) -> Option<crate::forecast::Outlook> {
+        let reset = chrono::DateTime::parse_from_rfc3339(&self.reset).ok()?.timestamp_millis();
+        let left = f64::from(self.left()?);
+        crate::forecast::Reading { left, reset, minutes: self.minutes? }.outlook(now.timestamp_millis())
+    }
     pub fn left(&self) -> Option<f32> {
         self.percentage.trim_end_matches('%').parse().ok()
     }
@@ -473,6 +481,7 @@ fn antigravity(id: &str) -> Result<Usage> {
                     window: fields[1].to_owned(),
                     percentage: fields[2].to_owned(),
                     reset: fields.get(3).unwrap_or(&"").to_string(),
+                    minutes: None,
                 });
             }
         }
@@ -490,7 +499,7 @@ fn limits(account: &V) -> Vec<Quota> {
             "5h"
         } else { s(&w["label"]) };
         let name = if s(&w["id"]).starts_with("gemini-") && !label.starts_with("Gemini") {"Gemini"} else {""};
-        Some(Quota {id:crate::availability::window_id(w).into(),third_party:s(&w["id"]).starts_with("3p-"),name:name.into(),window:label.into(),percentage:format!("{}%",left.clamp(0.,100.)),reset:s(&w["resetsAt"]).into()})
+        Some(Quota {id:crate::availability::window_id(w).into(),third_party:s(&w["id"]).starts_with("3p-"),name:name.into(),window:label.into(),percentage:format!("{}%",left.clamp(0.,100.)),reset:s(&w["resetsAt"]).into(),minutes:crate::forecast::minutes(w)})
     }).collect()
 }
 #[test]

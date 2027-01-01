@@ -1233,6 +1233,18 @@ impl App {
         if choice(ui, "Who splits the prompt", effect, &mut ai, &options, !forced) {
             self.b["AiRouting"] = json!(ai);
         }
+        if !ai {
+            ui.separator();
+            let on = self.b["AskAiWhenUnsure"] == true;
+            let effect = if on {
+                "When the local rules recognize nothing in a prompt, your T3 chat model splits it."
+            } else {
+                "A prompt the local rules do not recognize runs as one task."
+            };
+            if switch(ui, "Ask AI when unsure", effect, on) {
+                self.b["AskAiWhenUnsure"] = json!(!on);
+            }
+        }
     }
 
     fn account_settings(&mut self, ui: &mut Ui, pickable: &[String]) {

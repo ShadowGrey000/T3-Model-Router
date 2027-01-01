@@ -2,9 +2,9 @@
 
 You need 64-bit Windows. Administrator access is not required.
 
-The extension needs Node.js and a **T3 Code Nightly** build that it fits. It is tested with [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). The installer checks other builds and says when one is untested. When T3 Code changed too much, it skips the extension and sets up the rest.
+The extension needs Node.js and a **T3 Code Nightly** build that it fits. It is tested with `0.1.19-nightly.20261231.7098`, [`0.1.18-nightly.20261223.6656`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261223.6656), [`0.1.18-nightly.20261222.6640`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6640), [`0.1.18-nightly.20261222.6627`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261222.6627) and [`0.1.18-nightly.20261221.6587`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18-nightly.20261221.6587). The installer checks other builds and says when one is untested. When T3 Code changed too much, it skips the extension and sets up the rest.
 
-Nightly 0.1.19-nightly.20261229.6992 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. AI planning and a routed message worked in a live chat. Other live chat behavior still needs verification.
+Nightly 0.1.19-nightly.20261231.7098 passed the checks of all 11 features with Router 1.17.0. Routing, plan approval, the stronger retry, rating and canceling worked in a real T3 Code window of this build, with a stand-in for Codex. Nightly 0.1.19-nightly.20261229.6992 passed the package and bridge checks with all 11 features, including standalone account usage tested separately. AI planning and a routed message worked there in a live chat with a real account.
 
 ## One command
 
@@ -50,7 +50,7 @@ Pass options to the `.cmd` file or to `install.ps1`.
 | `-SkipExtension` | Install without the extension |
 | `-Theme` | Same as `-Install router,theme` |
 | `-Directory "D:\Tools\Router"` | Install somewhere else |
-| `-Version v1.16.0` | Install a specific release |
+| `-Version v1.17.0` | Install a specific release |
 | `-Package .\T3-Model-Router-Windows-x64.zip` | Install from a downloaded ZIP |
 | `-Yes` | Answer yes to every question. Installs the router unless you use `-Install` or `-Theme`. Stops if T3 Code is open |
 | `-Remove` or `-Uninstall` | Remove the router and its T3 Code integration |
@@ -89,8 +89,8 @@ Removal clears the programs, router MCP entry, extension and shortcuts. Clean in
 | What to keep | What survives |
 | --- | --- |
 | `All` (Enter) | Routing data and history |
-| `Data` | Settings, account mappings, availability and routing rules |
-| `History` | Requests, plans, results and the activity folder, including its view preferences |
+| `Data` | Settings and their backups, account mappings, availability and routing rules |
+| `History` | Requests, plans, results, the data of Insights and the activity folder, including its view preferences |
 | `None` | Neither category |
 
 Setup asks for confirmation before deleting either category. Declining cancels the entire operation. For unattended use, `-Yes` keeps both unless you explicitly add a different `-Keep` value. For example, `-CleanInstall -Keep History -Yes` resets settings and imports accounts from T3 Code again.

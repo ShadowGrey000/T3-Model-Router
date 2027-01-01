@@ -8,6 +8,14 @@ use std::collections::BTreeMap;
 /// opt-in, and provider-specific levels have no place on this scale.
 pub(super) const LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
+/// The next deeper effort level the model offers.
+pub(super) fn deeper(account: &super::domain::Account, model: &str, effort: &str) -> Option<String> {
+    let rank = |level: &str| LEVELS.iter().position(|l| *l == level);
+    let now = rank(effort)?;
+    let levels = account.models.get(model)?;
+    levels.iter().filter(|level| rank(level).is_some_and(|n| n > now)).min_by_key(|level| rank(level)).cloned()
+}
+
 /// The settings that decide what a task runs on. A saved plan keeps its own copy,
 /// so later changes apply to new requests only.
 #[derive(Clone, Copy)]

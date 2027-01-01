@@ -180,6 +180,7 @@ fn run(
     ];
     let archive_path = [missions.join("activity/v2/history")];
     let legacy_mission = db.root.join("mission.local.json");
+    let mut watch = crate::notify::Watch::new(chrono::Utc::now());
     let mut live_stamp = FileStamps::new();
     let mut archive_stamp = FileStamps::new();
     let mut snapshot = DashboardSnapshot::default();
@@ -212,12 +213,14 @@ fn run(
                     snapshot.history = Arc::new(std::mem::take(&mut next.history));
                 }
                 snapshot.current = Arc::new(next);
+                watch.requests(&db, snapshot.current.live.iter().chain(snapshot.history.iter()));
                 if let Ok(mut output) = latest.lock() {
                     *output = Some(snapshot.clone());
                 }
                 ctx.request_repaint();
             }
         }
+        watch.limits(&db);
         if observe_at <= now {
             let project_ids = projects(&snapshot.current, &configured_project);
             let batch = live::observe_projects(&db, &project_ids, cursor);

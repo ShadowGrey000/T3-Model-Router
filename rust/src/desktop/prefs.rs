@@ -33,6 +33,11 @@ pub struct Prefs {
     pub close_to_tray: bool,
     on_top: bool,
     start_page: String,
+    /// Notifications: a request needs you, one finished, or accounts changed.
+    notify_waiting: bool,
+    notify_done: bool,
+    notify_accounts: bool,
+    pub check_updates: bool,
 }
 
 impl Default for Prefs {
@@ -47,6 +52,10 @@ impl Default for Prefs {
             close_to_tray: false,
             on_top: false,
             start_page: PAGES[GENERAL].title.into(),
+            notify_waiting: true,
+            notify_done: true,
+            notify_accounts: true,
+            check_updates: true,
         }
     }
 }
@@ -93,8 +102,23 @@ impl Prefs {
         PAGES.iter().position(|p| p.title == self.start_page).unwrap_or(GENERAL)
     }
 
+    /// Tell the monitor what the user wants to hear about.
+    fn share(&self) {
+        for (switch, on) in [
+            (&notify::WAITING, self.notify_waiting),
+            (&notify::DONE, self.notify_done),
+            (&notify::ACCOUNTS, self.notify_accounts),
+        ] {
+            switch.store(on, Ordering::Relaxed);
+        }
+    }
+
     /// Bring a new window in line with the settings.
     pub fn start(&self, ctx: &eg::Context) {
+        // Screenshots are not worth a notification.
+        if std::env::var_os("T3_ROUTER_CAPTURE_DIR").is_none() {
+            self.share();
+        }
         look::apply(ctx, self.theme(), true);
         ctx.set_zoom_factor(self.zoom);
         if self.on_top {
@@ -200,6 +224,7 @@ impl App {
         let saved = serde_json::to_value(&self.prefs)
             .map_err(Into::into)
             .and_then(|v| store::atomic(&file(&self.db.root), &v));
+        self.prefs.share();
         self.saved_prefs = self.prefs.clone();
         match saved {
             Ok(()) => self.info("App settings saved"),
@@ -211,6 +236,11 @@ impl App {
         let before = self.prefs.clone();
         framed(ui, "theme", |ui| self.theme_settings(ui));
         framed(ui, "window", |ui| self.window_settings(ui));
+        framed(ui, "notifications", |ui| self.notification_settings(ui));
+        framed(ui, "settings files", |ui| {
+            small(ui, "Move your settings to another computer, keep a copy, or share Mission scripts.");
+            self.transfer_buttons(ui);
+        });
         framed(ui, "about", |ui| self.about(ui));
         if self.prefs.theme() != before.theme() {
             look::apply(ui.ctx(), self.prefs.theme(), false);
@@ -340,6 +370,38 @@ impl App {
         });
     }
 
+    fn notification_settings(&mut self, ui: &mut Ui) {
+        if self.tray.is_none() {
+            small(ui, "Notifications need the tray icon, which Windows did not show.");
+            return;
+        }
+        small(ui, "Windows shows them while the app runs, also in the tray, but not while you look at it.");
+        let prefs = &mut self.prefs;
+        for (title, effect, on) in [
+            ("A request needs you", "A plan waits for approval, or a request failed or is blocked.", &mut prefs.notify_waiting),
+            ("A request finished", "All of its tasks are done.", &mut prefs.notify_done),
+            ("Accounts change", "A task moved to another account, or a limit reset.", &mut prefs.notify_accounts),
+        ] {
+            ui.separator();
+            if row(ui, title, effect, |ui| toggle(ui, *on, title)) {
+                *on = !*on;
+            }
+        }
+    }
+
+    /// Ask GitHub for a newer release, now or when a day has passed.
+    pub(super) fn look_for_update(&mut self, by_hand: bool) {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        if !by_hand && (!self.prefs.check_updates || self.capture.is_some() || self.asked.is_some_and(|at| at.elapsed() < DAY)) {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Newer(router::updates::newer(), by_hand));
+        });
+    }
+
     fn about(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             logo(ui, 40.);
@@ -350,11 +412,27 @@ impl App {
             });
         });
         ui.add_space(4.);
+        let on = self.prefs.check_updates;
+        if row(ui, "Look for updates", if on {
+            "Once a day, the app asks GitHub for the newest version. It sends nothing about you."
+        } else {
+            "The app does not contact GitHub by itself."
+        }, |ui| toggle(ui, on, "Look for updates")) {
+            self.prefs.check_updates = !on;
+        }
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Open folder").on_hover_text("The programs and your settings files.").clicked()
                 && let Err(e) = std::process::Command::new("explorer.exe").arg(&self.db.root).spawn()
             {
                 self.error(e);
+            }
+            if let Some(version) = &self.newer {
+                if ui.add(highlight(&format!("Get version {version}"))).on_hover_text("Open the release page on GitHub.").clicked() {
+                    ui.ctx().open_url(OpenUrl::new_tab(router::updates::PAGE));
+                }
+            } else if ui.button("Check for updates").clicked() {
+                self.look_for_update(true);
             }
             if ui.button("Check installation").clicked() {
                 self.check_health();
@@ -363,7 +441,7 @@ impl App {
             let changed = self.prefs != Prefs::default();
             if ui
                 .add_enabled(changed, Button::new("Reset app settings"))
-                .on_hover_text("Theme, text size, window behavior and first page. Routing and Start with Windows stay.")
+                .on_hover_text("Theme, text size, window behavior, notifications and first page. Routing and Start with Windows stay.")
                 .clicked()
             {
                 self.prefs = Prefs::default();

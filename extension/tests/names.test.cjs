@@ -7,12 +7,15 @@ const { features } = require('../patches/features.cjs');
 const everything = root => { for (const { run } of features) run(root); };
 const search = (code, run) => patched(root => run(openAsset(root, 'File')), { files: { File: [code] } });
 
-test('direct React calls, comma-separated caches and an inline regroup callback', () => {
+for (const environment of [false, true]) test(`direct React calls, comma-separated caches and an inline regroup callback${environment ? ', with the environment of the chat' : ''}`, () => {
   const files = Object.fromEntries(Object.entries(movedPlaces).map(([name, code]) => [name,
     code.map(place => place.replace(/\(0,(«\w+»\.\w+)\)\(/g, '$1(')
       .replace(';let «button»;', ',')
       .replace('let «strip»;', ',')
       .replace('t[478]!==', 't[4777]!==«regroup»||t[478]!==')
+      .replace('t[472]!==«list»', environment ? 't[4711]!==«environmentId»||t[472]!==«list»' : '$&')
+      .replace('{ref:«r4»,', environment ? '$&environmentId:«environmentId»,' : '$&')
+      .replace('null,t[472]=', environment ? 'null,t[4711]=«environmentId»,t[472]=' : '$&')
       .replace('onSelect:«jump»(«leave»,«list»)', 'onMarksRegroup:«regroup»,onSelect:function(e,t){return n=>{e(),t.current?.scrollToIndex({index:n.rowIndex,animated:!window.matchMedia(`(prefers-reduced-motion: reduce)`).matches,viewOffset:24})}}(«leave»,«list»)'))
       .filter(place => !place.startsWith('function «jump»')),
   ]));
@@ -21,6 +24,7 @@ test('direct React calls, comma-separated caches and an inline regroup callback'
   assert.match(result.ChatView, /route\.send\(sendIn,command\)/);
   assert.match(result.ProviderModelPicker, /icon=t\[36\];\s+const overallLimit/);
   assert.match(result.ReadOnlyThreadTimeline, /RouterPrompts,\{.*history:history,.*onMarksRegroup:regroup,.*scrollToKey\(\{key:n.id/);
+  assert.equal(result.ReadOnlyThreadTimeline.includes('environmentId:environmentId,scrollNode:'), environment);
 });
 
 test('direct and indirect calls count toward the same uniqueness check', () => {

@@ -78,6 +78,11 @@ pub(crate) fn handle(root: &Store, request: &V) -> Result<V> {
         }
         return Ok(public_status(&journal));
     }
+    if action == "rate" {
+        ensure!(journal["phase"] == "closed", "The request has not finished");
+        let rated = crate::outcomes::rate(&st, router_request.as_str(), None, request["good"].as_bool())?;
+        return Ok(json!({"rated":rated}));
+    }
     let legacy_scope = st.clone();
     let st = st.for_request(router_request.clone());
     if action == "start" {
@@ -265,6 +270,7 @@ pub(crate) fn handle(root: &Store, request: &V) -> Result<V> {
             let terminal = s(&request["status"]);
             let error = s(&request["error"]);
             let outcome = match terminal {
+                "completed" if request["failed"] == true => "failed",
                 "completed" if request["blocked"] == true => "blocked",
                 "completed" => "done",
                 "failed" if request["limit"] == true || engine::usage_limit(error) => "limit",
@@ -293,13 +299,16 @@ pub(crate) fn handle(root: &Store, request: &V) -> Result<V> {
             save_phase(&path, &mut journal, "recording")?;
             let result = st.locked("router_record_result", args, None)?;
             let phase = match s(&result["action"]) {
+                "ask_user" if result["escalated"] == true => "approval",
                 "continue" | "retry_with_fallback" | "wait_and_retry" => "ready",
                 "ask_user" if outcome == "limit" && result["nextAccount"].is_string() => "approval",
                 _ => "closed",
             };
             journal["run"] = json!(run);
             save_phase(&path, &mut journal, phase)?;
-            Ok(json!({"phase":phase,"result":result}))
+            let rateable = phase == "closed" && outcome != "limit" && terminal == "completed"
+                && st.config().is_ok_and(|(b, _)| store::keeps_history(&b));
+            Ok(json!({"phase":phase,"result":result,"rateable":rateable}))
         }
         "cancel" => {
             ensure!(
@@ -637,5 +646,83 @@ mod tests {
         call(&root, &mut request, "start").unwrap();
         assert!(call(&root, &mut request, "next").is_err());
         assert_eq!(store::read(&root.root.join("bindings.local.json")).unwrap(), before);
+    }
+
+    /// Send the next step and report how it ended, as the browser does.
+    fn turn(root: &Store, request: &mut V, n: usize, receipt: V) -> V {
+        request["message"] = json!(format!("msg-{n}"));
+        let dispatch = call(root, request, "next").unwrap();
+        call(root, request, "arm").unwrap();
+        request["run"] = json!(format!("run-{n}"));
+        request["target"] = dispatch["delegateTarget"].clone();
+        for (key, value) in receipt.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        call(root, request, "receipt").unwrap()
+    }
+
+    #[test]
+    fn a_failed_check_asks_before_the_retry_and_every_result_is_remembered() {
+        let (_directory, root, mut request) = fixture(true);
+        let (mut bindings, _) = root.config().unwrap();
+        bindings["RoutingMode"] = json!("Auto");
+        bindings["AutoExecute"] = json!("ConfirmFirst");
+        bindings["EscalateOnFailure"] = json!(true);
+        store::atomic(&root.root.join("bindings.local.json"), &bindings).unwrap();
+        request["prompt"] = json!("Fix the button, then test the form");
+        call(&root, &mut request, "start").unwrap();
+        call(&root, &mut request, "approve").unwrap();
+        turn(&root, &mut request, 1, json!({"status":"completed"}));
+        let failed = turn(&root, &mut request, 2, json!({"status":"completed","failed":true}));
+        assert_eq!((&failed["phase"], &failed["result"]["escalated"]), (&json!("approval"), &json!(true)));
+        let waiting = ActivityStore::new(&root.root).snapshot().live[0].status;
+        assert_eq!(waiting, crate::activity::ObservedStatus::WaitingForConfirmation);
+        call(&root, &mut request, "approve").unwrap();
+        request["failed"] = json!(false);
+        turn(&root, &mut request, 3, json!({"status":"completed"}));
+        request["good"] = json!(true);
+        assert!(call(&root, &mut request, "rate").is_err());
+        let done = turn(&root, &mut request, 4, json!({"status":"completed"}));
+        assert_eq!((&done["phase"], &done["rateable"]), (&json!("closed"), &json!(true)));
+
+        use crate::outcomes::{End, load};
+        let ends = |root: &Store| load(&root.root).unwrap().iter().map(|r| (r.step, r.kind.clone(), r.end, r.good)).collect::<Vec<_>>();
+        let change = "Change".to_owned();
+        assert_eq!(ends(&root)[0], (1, change.clone(), End::Failed, None));
+        assert_eq!(ends(&root)[2], (3, change, End::Done, None));
+        assert_eq!(call(&root, &mut request, "rate").unwrap()["rated"], 4);
+        // The rejected change stays bad. The fix made the request good.
+        assert_eq!(ends(&root).iter().map(|(.., good)| *good).collect::<Vec<_>>(), [None, Some(true), Some(true), Some(true)]);
+        root.clear_history().unwrap();
+        assert!(load(&root.root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn results_are_not_remembered_while_history_is_off() {
+        let (_directory, root, mut request) = fixture(true);
+        let (mut bindings, _) = root.config().unwrap();
+        bindings["KeepHistory"] = json!(false);
+        store::atomic(&root.root.join("bindings.local.json"), &bindings).unwrap();
+        call(&root, &mut request, "start").unwrap();
+        let done = turn(&root, &mut request, 1, json!({"status":"completed"}));
+        assert_eq!((&done["phase"], &done["rateable"]), (&json!("closed"), &json!(false)));
+        assert!(crate::outcomes::load(&root.root).unwrap().is_empty());
+        assert!(!root.root.join("outcomes.local.json").exists());
+    }
+
+    #[test]
+    fn a_project_is_planned_with_its_own_rules() {
+        let (_directory, root, mut request) = fixture(true);
+        let (mut bindings, _) = root.config().unwrap();
+        crate::project_rules::set(&mut bindings, "A project", "AccountOrder", json!(["backup_codex"]));
+        crate::project_rules::set(&mut bindings, "A project", "AutoExecute", json!("ConfirmFirst"));
+        store::atomic(&root.root.join("bindings.local.json"), &bindings).unwrap();
+        let plan = call(&root, &mut request, "start").unwrap();
+        assert_eq!((&plan["confirm"], &plan["plan"]["order"]), (&json!(true), &json!(["backup_codex"])));
+        assert_eq!(root.config().unwrap().0, bindings);
+        request["workspace"] = json!("Another project");
+        request["thread"] = json!("chat-2");
+        let plan = call(&root, &mut request, "start").unwrap();
+        assert_eq!((&plan["confirm"], &plan["plan"]["order"]), (&json!(false), &json!(["personal"])));
     }
 }

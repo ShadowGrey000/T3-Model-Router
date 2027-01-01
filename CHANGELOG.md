@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.17.0
+
+**New**
+
+- **Notifications.** Windows tells you when a plan waits for approval, a request finishes, fails or needs help, a task moves to another account, or a limit resets. They also appear while the app is in the tray. Each kind has a switch in App settings.
+- **Insights** is a new page. It shows runs, good results, limits reached and reported tokens by account, model, project and kind of task, over 7, 30 or 90 days or all saved runs.
+- **Rate a result** as good or bad in History, or with the thumbs beside the message box when a routed request ends. `RouterCli rate` does the same.
+- **Learn from results.** The AI that picks models sees how often each one did well at each kind of task. It is on by default and can be turned off in Models.
+- **Projects** is a new page. A project can keep its own accounts, mode, approval, switching and presets.
+- **Try again with a stronger model** in Mission. When a check finds problems, they are fixed once with a stronger model or more effort, then checked again. Off by default.
+- **Limit forecast.** Usage and Accounts say when a limit will run out at the current pace, or how much will stay unused.
+- **Use quota before it expires** prefers, between equal accounts, one whose weekly quota resets within a day mostly unused. Off by default.
+- **Ask AI when unsure.** When the local rules recognize nothing in a prompt, your chat's model can split it. Off by default.
+- The local rules understand Spanish, French, German, Portuguese, Italian and Arabic as well as English.
+- **Run read-only steps together.** With MCP tools, steps that only read can run side by side. Off by default. Steps in a T3 chat still run in order.
+- **Export and import** all settings, or only Mission scripts to share them. An import keeps a backup of the earlier settings.
+- **Update notice.** Once a day the app asks GitHub for the newest version and tells you when there is one. It can be turned off in App settings.
+
+**Changed**
+
+- The pages open with **Ctrl+1** to **Ctrl+9** in the order of the sidebar. App settings moved from Ctrl+7 to Ctrl+9.
+- The smallest window is 30 pixels taller, so that all pages fit in the sidebar.
+
+**Fixed**
+
+- Prompt navigation was left out on T3 Code Nightly `0.1.19-nightly.20261231.7098`.
+
 ## 1.16.0
 
 **New**

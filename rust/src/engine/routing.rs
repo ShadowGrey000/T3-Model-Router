@@ -1,4 +1,4 @@
-use super::domain::{Account, AccountRouting, Mission, ORIGINAL_PROMPT, RoutingMode, Settings, Task, utf16_len};
+use super::domain::{Account, AccountRouting, EXPIRING, Mission, ORIGINAL_PROMPT, RoutingMode, Settings, Task, utf16_len};
 use super::preset::Rules;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -160,7 +160,9 @@ pub(super) fn ranked<'a>(
         let driver = &mission.anchor(settings)?.driver;
         accounts.retain(|a| a.driver == *driver);
     }
-    accounts.sort_by_key(|account| account.priority);
+    // Quota that is about to reset unused goes first, but only between equals.
+    let expiring = mission.extra.get(EXPIRING).filter(|_| chosen.is_none() && !pinned).map(crate::store::rows).unwrap_or_default();
+    accounts.sort_by_key(|account| (account.priority, !expiring.iter().any(|alias| *alias == account.alias)));
     accounts.retain(|account| mission.host_accepts(account));
     Ok(accounts)
 }
@@ -560,7 +562,7 @@ pub(super) fn dispatch(settings: &Settings, mission: &Mission, index: usize) -> 
         "budgetNote": primary.budget_note,
         "delegateTarget": primary.target(),
         "fallbacks": fallback_views(&options),
-        "prompt": prompt(mission, index),
+        "prompt": prompt(mission, index, super::escalation(settings, mission, index).is_some()),
         "cliCommands": {
             "configure": format!("t3 thread configure {thread} --provider {} --model {}{} --json",
                 account.instance, primary.model, account.choice(primary.effort).map_or_else(String::new, |(id, value)| format!(" --option {id}={value}"))),
@@ -573,7 +575,10 @@ pub(super) fn dispatch(settings: &Settings, mission: &Mission, index: usize) -> 
     }))
 }
 
-fn prompt(mission: &Mission, index: usize) -> String {
+/// What a check may answer while the router can still send the work back.
+const CHECK_FAILED: &str = "- Use outcome \"failed\" instead when this check ran and found problems in the earlier changes. Do not fix them. Name each problem and its evidence in the handoff.\n";
+
+fn prompt(mission: &Mission, index: usize, can_fail: bool) -> String {
     if mission.routing_mode == RoutingMode::Prompt {
         return mission.objective.clone();
     }
@@ -650,8 +655,13 @@ fn prompt(mission: &Mission, index: usize) -> String {
     prompt.push_str(
         "\n## Required Structured Output\n\
          Return JSON matching schemas\\handoff.json with:\n\
-         - outcome: \"done\" if this step is complete, or \"blocked\" if user input, missing access, or an unresolved error prevents completion.\n\
-         - handoff: concise factual context (<= 1200 chars) for the next task covering key findings, files changed, checks run, and any remaining caveats.\n"
+         - outcome: \"done\" if this step is complete, or \"blocked\" if user input, missing access, or an unresolved error prevents completion.\n",
+    );
+    if can_fail {
+        prompt.push_str(CHECK_FAILED);
+    }
+    prompt.push_str(
+        "- handoff: concise factual context (<= 1200 chars) for the next task covering key findings, files changed, checks run, and any remaining caveats.\n"
     );
     prompt
 }

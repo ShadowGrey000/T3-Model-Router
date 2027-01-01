@@ -772,7 +772,8 @@ pub fn run(
 ) -> Result<V> {
     let pinned = st.pin_request()?;
     let st = &pinned;
-    let (mut b, r) = st.config()?;
+    let (shared, r) = st.config()?;
+    let mut b = crate::project_rules::apply(&shared, &st.key);
     let plan = action == "suggest-plan";
     let mut m = st.mission()?;
     engine::call(
@@ -897,7 +898,7 @@ pub fn run(
         } else {
             let h = &v["output"];
             ensure!(
-                matches!(s(&h["outcome"]), "done" | "blocked")
+                matches!(s(&h["outcome"]), "done" | "blocked" | "failed")
                     && (1..=1200).contains(&s(&h["handoff"]).trim().chars().count()),
                 "Invalid handoff. Review the thread."
             );

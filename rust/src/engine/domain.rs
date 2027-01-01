@@ -94,6 +94,18 @@ pub(super) struct Bindings {
     pub switch_at_percent: Option<i64>,
     #[serde(default)]
     pub custom_switch_levels: bool,
+    /// Retry the work once with the Critical class when a check finds problems.
+    #[serde(default)]
+    pub escalate_on_failure: bool,
+    /// Name read-only steps that an agent may run at the same time.
+    #[serde(default)]
+    pub parallel_read_only: bool,
+    /// Let the chat's AI plan a request that no local rule recognizes.
+    #[serde(default)]
+    pub ask_ai_when_unsure: bool,
+    /// Start on an account whose quota would otherwise reset unused.
+    #[serde(default)]
+    pub use_expiring_quota: bool,
     #[serde(flatten)]
     pub policy: Policy,
     pub accounts: Vec<Account>,
@@ -601,6 +613,10 @@ impl Settings {
 pub(super) const ORIGINAL_PROMPT: &str = "OriginalPrompt";
 /// Saved mission key listing the settings that were changed for its project only.
 pub(super) const OWN_POLICY: &str = "OwnPolicy";
+/// Saved mission key with the accounts whose quota was about to reset unused.
+pub(super) const EXPIRING: &str = "ExpiringQuota";
+/// Saved task key on the steps that a failed check added.
+pub(super) const ESCALATED: &str = "Escalated";
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]

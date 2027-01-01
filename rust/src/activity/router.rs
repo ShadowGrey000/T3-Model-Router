@@ -265,7 +265,7 @@ impl RequestRecord {
                     "mission_complete" => Completed,
                     "retry_with_fallback" => SwitchingAccounts,
                     "wait_and_retry" => Paused,
-                    "ask_user" if result["nextAccount"].is_string() => WaitingForConfirmation,
+                    "ask_user" if result["nextAccount"].is_string() || result["escalated"] == true => WaitingForConfirmation,
                     "ask_user" => WaitingForUserInput,
                     "continue" => {
                         if self

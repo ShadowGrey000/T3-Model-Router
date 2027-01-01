@@ -1,3 +1,4 @@
+use super::languages;
 use super::domain::{
     KINDS, Mission, RoutingMode, Rule, Settings, Task, truncate_utf16, utf16_len, valid_text,
 };
@@ -29,7 +30,10 @@ pub(super) struct Planner<'a> {
     settings: &'a Settings,
     classifications: RegexSet,
     high_risk: RegexSet,
+    /// The words of `high_risk` and `small_change`, in the order of their patterns.
+    risks: Vec<&'a str>,
     small_change: RegexSet,
+    small: Vec<&'a str>,
 }
 
 impl<'a> Planner<'a> {
@@ -39,19 +43,28 @@ impl<'a> Planner<'a> {
             let alternatives = rule
                 .triggers
                 .iter()
-                .map(|trigger| regex::escape(trigger))
+                .map(String::as_str)
+                .chain(languages::triggers(&rule.kind).iter().copied())
+                .map(regex::escape)
                 .collect::<Vec<_>>()
                 .join("|");
             format!(r"(?i)^(?:{alternatives})(?:$|[^\p{{L}}\d_])")
         }))?;
-        let high_risk = phrase_set(&routes.high_risk)?;
-        let small_change = phrase_set(&routes.small_change)?;
+        let known = |own: &'a [String], built_in: &[&'static str]| -> Vec<&'a str> {
+            own.iter().map(String::as_str).chain(built_in.iter().copied()).collect()
+        };
+        let risks = known(&routes.high_risk, languages::RISKS);
+        let small = known(&routes.small_change, languages::SMALL);
+        let high_risk = phrase_set(&risks)?;
+        let small_change = phrase_set(&small)?;
         Ok(Self {
             mode: RoutingMode::Mission,
             settings,
             classifications,
             high_risk,
+            risks,
             small_change,
+            small,
         })
     }
 
@@ -61,11 +74,15 @@ impl<'a> Planner<'a> {
         if pattern!(r"(?i)^rewrite\b.{0,220}\b(?:(?:in|into|using|to) (?:rust|go|python|typescript|javascript|c\+\+|c#)|(?:app|application|codebase|library|module|function|backend|frontend|software|server)\b)").is_match(goal){
             return self.settings.routes.rules_by_kind.iter().find(|r|r.kind=="Change");
         }
-        self.classifications
-            .matches(goal)
-            .into_iter()
-            .next()
-            .map(|index| &self.settings.routes.rules_by_kind[index])
+        if let Some(index) = self.classifications.matches(goal).into_iter().next() {
+            return Some(&self.settings.routes.rules_by_kind[index]);
+        }
+        static ENDS: std::sync::LazyLock<Vec<(&str, regex::Regex)>> = std::sync::LazyLock::new(|| {
+            let end = |verbs| regex::Regex::new(&format!(r"(?i)\s{verbs}\s*[.!?]*$")).expect("valid static routing pattern");
+            languages::GERMAN_ENDS.iter().map(|(kind, verbs)| (*kind, end(*verbs))).collect()
+        });
+        let (kind, _) = ENDS.iter().find(|(_, end)| end.is_match(goal))?;
+        self.settings.routes.rules_by_kind.iter().find(|rule| rule.kind == *kind)
     }
 
     fn risk(&self, goal: &str) -> Option<&str> {
@@ -73,7 +90,7 @@ impl<'a> Planner<'a> {
             .matches(goal)
             .into_iter()
             .next()
-            .map(|idx| self.settings.routes.high_risk[idx].as_str())
+            .map(|idx| self.risks[idx])
     }
 
     fn item(&self, goal: String, kind: &str, critical: bool, source: &str) -> Result<Task> {
@@ -101,7 +118,7 @@ impl<'a> Planner<'a> {
             .matches(&goal)
             .into_iter()
             .next()
-            .map(|idx| &self.settings.routes.small_change[idx]);
+            .map(|idx| self.small[idx]);
 
         // Prompt and Auto share model classes, independent of the selected workflow's mappings.
         let standard = match kind {
@@ -188,9 +205,7 @@ impl<'a> Planner<'a> {
                 let steps: Vec<ScriptStep> =
                     serde_json::from_value(script.clone()).context("Invalid mission script")?;
                 ensure!((1..=18).contains(&steps.len()), "Use 1–18 script steps.");
-                let text = prose(objective);
-                let read_only = pattern!(READ_ONLY).is_match(&text);
-                let no_tests = pattern!(NO_TESTS).is_match(&text);
+                let (read_only, no_tests) = restrictions(objective);
                 m.scripted = true;
                 for (i, step) in steps.into_iter().enumerate() {
                     ensure!(
@@ -236,23 +251,30 @@ impl<'a> Planner<'a> {
         Ok(mission)
     }
 
+    /// Whether no local rule recognizes any part of the request.
+    pub fn unsure(&self, objective: &str) -> bool {
+        let prose = prose(objective);
+        !sentences(&prose).into_iter().map(clean).any(|phrase| {
+            self.fragments(phrase).into_iter().any(|part| self.classify(clean(part)).is_some())
+        })
+    }
+
     pub fn split(&self, objective: String, workspace: String) -> Result<Mission> {
         let mut mission = Mission::create(self.settings, objective, workspace)?;
         let automatic = self.mode == RoutingMode::Auto;
         let prose = prose(&mission.objective);
-        let read_only = pattern!(READ_ONLY).is_match(&prose);
-        let no_tests = pattern!(NO_TESTS).is_match(&prose);
+        let (read_only, no_tests) = restrictions(&mission.objective);
         let mut seen = HashSet::new();
         let routes = &self.settings.routes;
 
         for sentence in sentences(&prose) {
             let phrase = clean(sentence);
-            if phrase.is_empty() || pattern!(GUARD).is_match(phrase) {
+            if phrase.is_empty() || guard(phrase) {
                 continue;
             }
             let opening = self.classify(phrase);
             let question =
-                opening.map_or_else(|| phrase.ends_with('?'), |rule| rule.kind == "Explain");
+                opening.map_or_else(|| phrase.ends_with(['?', '؟']), |rule| rule.kind == "Explain");
             let fragments = if question {
                 vec![phrase]
             } else {
@@ -263,11 +285,12 @@ impl<'a> Planner<'a> {
                 if utf16_len(goal) < 2 {
                     continue;
                 }
-                if pattern!(GUARD).is_match(goal) {
+                if guard(goal) {
                     break;
                 }
                 let guarded =
-                    pattern!(r"(?i)\b(?:don't|do not|never|without|avoid)\b").is_match(goal);
+                    pattern!(r"(?i)\b(?:don't|do not|never|without|avoid)\b").is_match(goal)
+                        || pattern!(languages::GUARDED).is_match(goal);
                 let kind = if question {
                     "Explain"
                 } else if let Some(rule) = self.classify(goal) {
@@ -280,7 +303,8 @@ impl<'a> Planner<'a> {
 
                 if kind == "Verify"
                     && no_tests
-                    && pattern!(r"(?i)^(?:run|test|benchmark|profile)\b").is_match(goal)
+                    && (pattern!(r"(?i)^(?:run|test|benchmark|profile)\b").is_match(goal)
+                        || pattern!(languages::RUNS).is_match(goal))
                 {
                     continue;
                 }
@@ -344,11 +368,13 @@ impl<'a> Planner<'a> {
     fn fragments<'b>(&self, phrase: &'b str) -> Vec<&'b str> {
         let mut result = Vec::new();
         let mut start = 0;
-        for separator in
-            pattern!(r"(?i),\s*|\s+(?:and\s+then|then|and|&|plus)\s+").find_iter(phrase)
-        {
+        static JOIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            let join = format!(r"(?i)[,،]\s*و?|\s+(?:and\s+then|then|and|&|plus|{})\s+|\s+و", languages::JOIN);
+            regex::Regex::new(&join).expect("valid static routing pattern")
+        });
+        for separator in JOIN.find_iter(phrase) {
             let right = &phrase[separator.end()..];
-            let right_prefix = pattern!(r"(?i)^(?:(?:and|then|finally|please|also)\s+)*")
+            let right_prefix = pattern!(r"(?i)^(?:(?:and|then|finally|please|also|y|et|und|e|luego|después|puis|ensuite|dann|danach|depois|poi|ثم)\s+)*")
                 .find(right)
                 .expect("prefix may be empty");
             if self.classify(&right[right_prefix.end()..]).is_some() {
@@ -389,7 +415,8 @@ impl<'a> Planner<'a> {
             })
         {
             let bug = pattern!(r"(?i)^(?:fix|repair|resolve|patch|correct)\b")
-                .is_match(&tasks[first_change].goal);
+                .is_match(&tasks[first_change].goal)
+                || pattern!(languages::FIX).is_match(&tasks[first_change].goal);
             let (slot, kind) = match workflow {
                 "Debugging" => ("Inspect", "Diagnose"),
                 "Design" => ("Inspect", "Design"),
@@ -539,19 +566,27 @@ fn clean(raw: &str) -> &str {
     let prefix = pattern!(
         r"(?i)^(?:(?:first|next|also|finally|then|after that|please|can you|could you|would you|i want you to|i need you to|i want to|i need to|i would like to|i'd like to|help me|let's)[,\s]+)+"
     );
-    let mut phrase = raw.trim();
-    for re in [list, join, prefix] {
+    let mut phrase = raw.trim().trim_start_matches(['¿', '¡']);
+    for re in [list, join, prefix, pattern!(languages::LEAD)] {
         if let Some(start) = re.find(phrase) {
             phrase = &phrase[start.end()..];
         }
     }
-    phrase.trim().trim_end_matches([',', ';']).trim()
+    phrase.trim().trim_end_matches([',', ';', '،', '؛']).trim()
 }
 
 // These guards only reject conflicting steps. They never assign an AI route.
 pub(super) fn restrictions(text: &str) -> (bool, bool) {
     let source = prose(text);
-    (pattern!(READ_ONLY).is_match(&source), pattern!(NO_TESTS).is_match(&source))
+    (
+        pattern!(READ_ONLY).is_match(&source) || pattern!(languages::READ_ONLY).is_match(&source),
+        pattern!(NO_TESTS).is_match(&source) || pattern!(languages::NO_TESTS).is_match(&source),
+    )
+}
+
+/// Whether a phrase limits the work instead of asking for some.
+fn guard(phrase: &str) -> bool {
+    pattern!(GUARD).is_match(phrase) || pattern!(languages::GUARD).is_match(phrase)
 }
 
 fn prose(text: &str) -> String {
@@ -574,9 +609,9 @@ fn prose(text: &str) -> String {
 fn sentences(prose: &str) -> Vec<&str> {
     let mut start = 0;
     let mut result = Vec::new();
-    for separator in pattern!(r"\n+|;\s*|[.!?]\s+").find_iter(prose) {
-        let first = prose.as_bytes()[separator.start()];
-        let end = separator.start() + usize::from(b".!?".contains(&first));
+    for separator in pattern!(r"\n+|[;؛]\s*|[.!?؟]\s+").find_iter(prose) {
+        let first = prose[separator.start()..].chars().next().filter(|c| ".!?؟".contains(*c));
+        let end = separator.start() + first.map_or(0, char::len_utf8);
         result.push(&prose[start..end]);
         start = separator.end();
     }
@@ -584,7 +619,7 @@ fn sentences(prose: &str) -> Vec<&str> {
     result
 }
 
-fn phrase_set(phrases: &[String]) -> Result<RegexSet> {
+fn phrase_set(phrases: &[&str]) -> Result<RegexSet> {
     Ok(RegexSet::new(phrases.iter().map(|phrase| {
         format!(
             r"(?i)(?:^|[^\p{{L}}\d_]){}(?:$|[^\p{{L}}\d_])",

@@ -482,6 +482,7 @@ impl Store {
             "Settings changed elsewhere. Reload before editing."
         );
         engine::validate(b, r)?;
+        crate::project_rules::validate(b, r)?;
         // Validate edited script assignments before saving. Switching to an existing
         // script must remain possible so stale account assignments can be repaired.
         let name = crate::mission_profiles::Kind::Mission.active(b);
@@ -622,7 +623,11 @@ impl Store {
         } else {
             None
         };
-        if matches!(name, "router_mode" | "router_accounts" | "router_thinking") {
+        if name == "router_thinking" {
+            let mut own = crate::project_rules::apply(&b, &self.key);
+            return engine::call_available(name, &a, &mut own, &routes, &mut V::Null, project, blocked.as_deref());
+        }
+        if matches!(name, "router_mode" | "router_accounts") {
             let result = engine::call_available(name, &a, &mut b, &routes, &mut V::Null, project, blocked.as_deref())?;
             if b != original {
                 engine::validate(&b, &routes)?;
@@ -728,13 +733,29 @@ impl Store {
         }
 
         let mut mission = before.clone();
-        let mut result = engine::call_available(name, &a, &mut b, &routes, &mut mission, project, blocked.as_deref());
+        let mut result = if name == "router_plan" {
+            a["expiringQuota"] = json!(crate::availability::expiring(&self.root, &b));
+            // A project's own rules shape its plan. The saved settings stay as they are.
+            let mut own = crate::project_rules::apply(&b, &self.key);
+            engine::call_available(name, &a, &mut own, &routes, &mut mission, project, blocked.as_deref())
+        } else {
+            engine::call_available(name, &a, &mut b, &routes, &mut mission, project, blocked.as_deref())
+        };
         if let Ok(value) = &mut result {
             if value["action"] == "choose_routes" {
                 let left = crate::availability::left(&self.root, &b);
                 for account in value["accounts"].as_array_mut().into_iter().flatten() {
                     if let Some(n) = left.get(s(&account["account"])) {
                         account["quotaLeftPercent"] = json!(n.round() as i64);
+                    }
+                }
+                if b["LearnFromResults"] != false {
+                    let runs = crate::outcomes::load(&self.root).unwrap_or_default();
+                    let models: Vec<&str> = rows(&value["accounts"]).iter()
+                        .filter_map(|account| account["models"].as_object()).flat_map(|models| models.keys().map(String::as_str)).collect();
+                    let record = crate::outcomes::track_record(&runs, &models, chrono::Utc::now());
+                    if !record.is_empty() {
+                        value["trackRecord"] = json!(record);
                     }
                 }
             }
@@ -810,6 +831,12 @@ impl Store {
         if !record.history_eligible || !keeps_history(&b) {
             record.restrict();
         }
+        if name == "router_record_result" && result.is_ok() && keeps_history(&b)
+            && let Err(error) = crate::outcomes::record(&self.root, &record)
+        {
+            // The run itself is saved. Only its place in the statistics is lost.
+            eprintln!("Result statistics not updated: {error:#}");
+        }
         if let Err(error) = activity.finish(&mut record, keeps_history(&b)) {
             if b != original {
                 atomic(&bp, &original)?;
@@ -862,6 +889,7 @@ impl Store {
         ).filter(|r| r.history_eligible && r.mission.is_object()).map(|r| {
             let mut entry = summary(&r.mission);
             entry["status"] = json!(r.status);
+            entry["id"] = json!(r.request_id);
             entry
         }));
         let time = |v: &V| chrono::DateTime::parse_from_rfc3339(s(&v["at"])).ok();
@@ -917,6 +945,7 @@ impl Store {
     pub fn clear_history(&self) -> Result<()> {
         let _l = self.global_lock()?;
         self.activity().clear_archive()?;
+        crate::outcomes::clear(&self.root)?;
         for name in [REQUESTS, "history.local.json"] {
             let path = self.root.join("missions").join(name);
             plain(&path)?;
@@ -1034,5 +1063,24 @@ mod tests {
         st.save(&json!({"v":1})).unwrap();
         st.save(&json!({"v":2})).unwrap();
         assert_eq!(st.mission().unwrap()["v"], 2);
+    }
+
+    #[test]
+    fn the_routing_ai_sees_how_models_did_unless_the_user_turned_it_off() {
+        let d = tempfile::tempdir().unwrap();
+        let mut b: V = serde_json::from_str(include_str!("../../bindings.example.json")).unwrap();
+        b["AiRouting"] = json!(true);
+        let save = |b: &V| atomic(&d.path().join("bindings.local.json"), b).unwrap();
+        save(&b);
+        fs::write(d.path().join("routes.json"), include_str!("../../routes.json")).unwrap();
+        let run = |n: usize| json!({"id":n.to_string(),"request":"r","step":1,"at":chrono::Utc::now(),"kind":"Change",
+            "class":"Build","account":"personal","model":"gpt-6.2-sol","end":"Done"});
+        atomic(&d.path().join("outcomes.local.json"), &json!({"version":1,"runs":[run(1),run(2),run(3)]})).unwrap();
+        let st = Store::new(d.path(), "P").unwrap();
+        let ask = || st.call("router_plan", json!({"mission":"Fix the button"})).unwrap();
+        assert_eq!(ask()["trackRecord"], json!([{"kind":"Change","model":"gpt-6.2-sol","runs":3,"successPercent":100}]));
+        b["LearnFromResults"] = json!(false);
+        save(&b);
+        assert!(ask()["trackRecord"].is_null());
     }
 }

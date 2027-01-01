@@ -127,7 +127,7 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
     const key = JSON.stringify([environment, thread]);
     if (active.has(key)) throw Error('This chat already has a routed request in progress.');
     const invoke = (action, fields) => request({ action, workspace, environment, thread, id, ...fields });
-    const scoped = (text, cancel) => report({ key, thread, environment, path: input.path, text, cancel });
+    const scoped = (text, cancel, rate) => report({ key, thread, environment, path: input.path, text, cancel, rate });
     const controller = new AbortController();
     active.set(key, controller);
     // The message of the routed turn that T3 is running now.
@@ -197,6 +197,8 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
 
     async function monitor(first, command, nativeSend, plan) {
       let turn = first;
+      // The first of the two steps that a failed check added to the approved plan.
+      let added = Infinity;
       try {
         while (true) {
           const { projection, run } = await waitFor(input.native, thread, turn.message, { onRun: async run => {
@@ -215,18 +217,24 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
           if (result.phase === 'closed') {
             closed = true;
             scoped(controller.signal.aborted ? 'Router canceled' : run.status === 'completed' && result.result.action === 'mission_complete'
-              ? 'Router completed' : 'Router stopped · see the T3 conversation');
+              ? 'Router completed' : 'Router stopped · see the T3 conversation', undefined,
+              result.rateable ? good => invoke('rate', { good }) : undefined);
             return;
           }
           if (controller.signal.aborted) throw canceled();
           const waitLoop = result.result.action === 'wait_and_retry';
-          const retry = waitLoop || ['retry_with_fallback', 'ask_user'].includes(result.result.action);
+          const escalated = result.result.escalated === true;
+          const retry = waitLoop || (!escalated && ['retry_with_fallback', 'ask_user'].includes(result.result.action));
+          if (escalated) added = result.result.nextStep;
           if (waitLoop) {
             await waitForReset(result.result);
           }
           if (result.phase === 'approval') {
             scoped('Waiting for confirmation');
-            if (!await promptUser('Switch accounts?', result.result.message, 'Switch account')) {
+            if (!await (escalated
+              ? promptUser('Fix with a stronger model?', `Step ${result.result.step} found problems in the earlier changes. ` +
+                'The router can fix them with a stronger model or more effort, then check again.', 'Fix and check again')
+              : promptUser('Switch accounts?', result.result.message, 'Switch account'))) {
               scoped('Router canceled');
               return;
             }
@@ -243,11 +251,14 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
             return latest;
           };
           const latest = await unchanged();
-          scoped(retry ? 'Switching accounts' : 'Starting the next step', stop);
+          scoped(retry ? 'Switching accounts' : escalated ? 'Fixing the problems found' : 'Starting the next step', stop);
           turn = await reserve(uuid(), latest);
           // Reserving can wait for an account, so look at the conversation again.
           await unchanged();
-          const approved = plan.plan.tasks?.[turn.dispatch.step - 1]?.primary?.delegateTarget;
+          const { step } = turn.dispatch;
+          const planned = step < added ? step : step - 2;
+          const approved = step >= added && planned < added ? undefined
+            : plan.plan.tasks?.[planned - 1]?.primary?.delegateTarget;
           const changed = !retry && plan.confirm && approved && !matches(turn.selection, approved);
           if (changed) {
             scoped('Waiting for confirmation');
@@ -288,6 +299,7 @@ export function makeSubmissionRouter({ request, promptUser, report, uuid, delay,
         error: failure?.message, limit: failure?.class === 'usage_limit',
         handoff: reply?.slice(-1000),
         blocked: /(?:^|\n)Router step status: blocked\s*$/i.test(reply ?? ''),
+        failed: /(?:^|\n)Router step status: failed\s*$/i.test(reply ?? ''),
       };
     }
 
@@ -450,7 +462,9 @@ function nativeTask(dispatch) {
   const task = dispatch.routingMode === 'Prompt' ? 'Continue the original request in this conversation.'
     : `Step ${dispatch.step} of ${dispatch.totalSteps}\nKind: ${dispatch.kind}\nGoal: ${dispatch.goal}`;
   return 'T3 Model Router selected this target before submission. Follow the user’s instructions in the conversation. Work directly on this step.\n\n' +
-    task + '\n\nReply normally. If the task is blocked, add a final line: Router step status: blocked';
+    task + '\n\nReply normally. If the task is blocked, add a final line: Router step status: blocked' +
+    (dispatch.canFail ? '\nIf this check finds problems in the earlier changes, do not fix them. Name each problem and its evidence, ' +
+      'then add a final line: Router step status: failed' : '');
 }
 
 function firstTask(input, dispatch, plan) {

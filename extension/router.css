@@ -165,7 +165,7 @@
   color: var(--router-accent);
 }
 .t3-router-badge[hidden] { display: none; }
-.t3-router-switch:hover, .t3-router-launch:hover, .t3-router-profile:hover, .t3-router-cancel:hover, .t3-router-enhance:hover { background: var(--router-hover); }
+.t3-router-switch:hover, .t3-router-launch:hover, .t3-router-profile:hover, .t3-router-cancel:hover, .t3-router-rate:hover, .t3-router-enhance:hover { background: var(--router-hover); }
 .t3-router-switch:disabled { opacity: .55; cursor: wait; }
 .t3-router-track { position: relative; width: 20px; height: 12px; border-radius: 6px; background: color-mix(in srgb, currentColor 32%, transparent); transition: background .15s; }
 .t3-router-track::after { content: ""; position: absolute; top: 1.5px; left: 1.5px; width: 9px; height: 9px; border-radius: 50%; background: white; transition: transform .15s; }
@@ -187,7 +187,7 @@
 .t3-router-profile:disabled { opacity: .55; }
 .t3-router-profile[hidden] { display: none; }
 .t3-router-preset { display: inline-flex; align-items: center; gap: 2px; padding-inline-start: 5px; white-space: nowrap; }
-.t3-router-launch, .t3-router-cancel, .t3-router-enhance {
+.t3-router-launch, .t3-router-cancel, .t3-router-rate, .t3-router-enhance {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -201,7 +201,7 @@
 .t3-router-launch { border-radius: 0 7px 7px 0; }
 .t3-router-launch:disabled { opacity: .45; }
 .t3-router-launch[data-error="true"] { color: #ef6666; }
-.t3-router-cancel[hidden] { display: none; }
+.t3-router-cancel[hidden], .t3-router-rate[hidden] { display: none; }
 .t3-router-enhance[hidden] { display: none; }
 .t3-router-enhance:disabled { opacity: .5; cursor: wait; }
 .t3-router-enhance-dialog {

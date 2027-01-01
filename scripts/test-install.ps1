@@ -113,6 +113,7 @@ try {
     New-Item -ItemType Directory -Path "$app\missions\activity\v2\history" -Force | Out-Null
     Set-Content "$app\missions\activity\v2\history\sample.txt" 'saved'
     Set-Content "$app\mission.local.json" '{}'
+    Set-Content "$app\outcomes.local.json" '{"version":1,"runs":[]}'
     Set-Content "$app\unrelated.local.json" '{}'
     Test-ExpressionSetup
     Invoke-Setup '' "3`n4`nn`n"
@@ -134,7 +135,7 @@ try {
     & "$app\RouterCli.exe" --root $app mode --auto-route true --json | Out-Null
     Invoke-Installed ($options + '-CleanInstall', '-Keep', 'Data')
     Assert ((Read-Json "$app\bindings.local.json").AutoRoute) 'clean install keeps data'
-    Assert (!(Test-Path "$app\missions\activity\v2\history\sample.txt") -and !(Test-Path "$app\mission.local.json")) 'history reset'
+    Assert (!(Test-Path "$app\missions\activity\v2\history\sample.txt") -and !(Test-Path "$app\mission.local.json") -and !(Test-Path "$app\outcomes.local.json")) 'history reset'
     Invoke-Setup '-Remove -Keep None -Yes'
     Assert (!(Test-Path "$app\bindings.local.json") -and !(Test-Path "$app\routes.json") -and !(Test-Path "$app\missions")) 'remove both'
     Assert (Test-Path "$app\unrelated.local.json") 'unrelated files remain'

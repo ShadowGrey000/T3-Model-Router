@@ -13,6 +13,7 @@ $zip = Join-Path $work $file
 $installers = "$PSScriptRoot\install.ps1", "$PSScriptRoot\Install-T3-Model-Router.cmd"
 New-Item -ItemType Directory -Path "$stage\schemas", "$stage\docs", "$stage\extension" -Force | Out-Null
 try {
+    & "$PSScriptRoot\sign.ps1" -File ($Names | ForEach-Object { "$Bin\$_" })
     foreach ($name in $Names) { Copy-Item -LiteralPath "$Bin\$name" -Destination $stage }
     Copy-Item -LiteralPath $installers -Destination $stage
     Copy-Item -LiteralPath "$root\LICENSE" -Destination $stage
@@ -21,6 +22,7 @@ try {
     Copy-Item -Path "$root\schemas\*.json" -Destination "$stage\schemas"
     Copy-Item -Path "$root\docs\*.md" -Destination "$stage\docs"
     Copy-Item -Path "$root\extension\*" -Destination "$stage\extension" -Exclude 'tests' -Recurse
+    & "$PSScriptRoot\sign.ps1" -File "$stage\install.ps1", "$stage\extension\install.ps1"
     Compress-Archive -Path "$stage\*" -DestinationPath $zip
 
     # Every file survives the round trip, and the programs work from the extracted folder.
@@ -46,7 +48,7 @@ try {
 
     $out = Join-Path $root 'release'
     New-Item -ItemType Directory -Path $out -Force | Out-Null
-    Copy-Item -LiteralPath (@($zip, "$zip.sha256") + $installers) -Destination $out -Force
+    Copy-Item -LiteralPath (@($zip, "$zip.sha256") + ($installers | ForEach-Object { Join-Path $stage (Split-Path $_ -Leaf) })) -Destination $out -Force
     Write-Host "Verified release files in $out"
 } finally {
     if ((Resolve-Path -LiteralPath $work).Path -eq $work -and (Split-Path $work -Parent) -eq "$root\rust\target") {

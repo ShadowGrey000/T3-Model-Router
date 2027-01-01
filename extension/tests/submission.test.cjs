@@ -108,7 +108,7 @@ async function fixture(t) {
     });
     proj.thread.modelSelection = input.modelSelection;
     if (result.failure) proj.turnItems.push({ type: 'error', runId: id, failure: result.failure });
-    else proj.messages.push({ role: 'assistant', runId: id, text: 'Mock T3 reply' });
+    else proj.messages.push({ role: 'assistant', runId: id, text: result.text ?? 'Mock T3 reply' });
     return { _tag: 'Success' };
   };
   const native = {
@@ -356,6 +356,47 @@ test('ordered Mission emits two distinct commands in the same conversation', { s
   assert.match(f.messages[0].input.message.text, /Goal: Inspect the parser/);
   assert.match(f.messages[1].input.message.text, /Goal: Verify parser behavior/);
   assert.equal(f.messages[1].input.threadId, i.thread);
+});
+
+test('a failed check is fixed by a stronger model after approval, and the result can be rated', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  await f.save({ RoutingMode: 'Auto', AutoExecute: 'ConfirmFirst', EscalateOnFailure: true });
+  f.setAnswer((_, index) => ({ status: 'completed', text: index === 2 ? 'The form loses its data.\n\nRouter step status: failed' : 'Done' }));
+  const i = f.input({ prompt: 'Fix the button, then test the form, then fix the header' });
+  await f.finish(i, await f.prepare(i));
+  const texts = f.messages.map(c => c.input.message.text);
+  assert.equal(texts.length, 5);
+  assert.match(texts[1], /Router step status: failed$/);
+  assert.doesNotMatch(texts[0] + texts[2], /status: failed/);
+  assert.match(texts[2], /Kind: Change\nGoal: Fix the problems that step 2 found/);
+  assert.doesNotMatch(texts[2], /usage limit/);
+  assert.match(texts[3], /Kind: Verify/);
+  // The later step keeps the target the user approved, so nothing else is asked.
+  assert.match(texts[4], /header/);
+  assert.deepEqual(f.prompts.map(p => p[0]), ['Approve router plan?', 'Fix with a stronger model?']);
+
+  const { rate } = f.reports.at(-1);
+  await rate(false);
+  const { runs } = JSON.parse(await fs.readFile(path.join(f.root, 'outcomes.local.json'), 'utf8'));
+  assert.deepEqual(runs.map(run => run.good), [false, false, false, false, false]);
+  assert.equal(runs[0].end, 'Failed');
+});
+
+test('declining the stronger model ends the request', { skip: !cli }, async t => {
+  const f = await fixture(t);
+  await f.save({ RoutingMode: 'Auto', AutoExecute: 'ConfirmFirst', EscalateOnFailure: true });
+  f.setAnswer((_, index) => {
+    if (index === 2) f.setConfirm(false);
+    return { status: 'completed', text: index === 2 ? 'Router step status: failed' : 'Done' };
+  });
+  const i = f.input({ prompt: 'Fix the button, then test the form' });
+  const route = await f.prepare(i);
+  await route.send(f.send, f.command(i, route));
+  await f.until(() => f.calls.some(call => call.action === 'cancel'));
+  // The router answers one call at a time for each project.
+  await f.until(async () => (await f.status(i).catch(() => ({}))).phase === 'closed');
+  assert.equal(f.messages.length, 2);
+  assert.equal(f.reports.at(-1).text, 'Router canceled');
 });
 
 test('incompatible attachments leave the native draft untouched', { skip: !cli }, async t => {

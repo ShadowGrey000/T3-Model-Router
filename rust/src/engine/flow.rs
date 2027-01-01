@@ -48,7 +48,8 @@ pub fn flow(bindings: &Value, routes: &Value, prompt: &str, limited: &[String]) 
     let mut plan = Planner::new(&settings)?.plan(mode, bindings, prompt, "")?;
     plan.sync_quota(limited);
     let rules = Rules::from(&settings.local);
-    let uses_ai = settings.local.uses_ai();
+    let uses_ai = settings.local.uses_ai()
+        || settings.local.ask_ai_when_unsure && mode != RoutingMode::Prompt && Planner::new(&settings)?.unsure(prompt);
     let mut tasks = Vec::new();
     for (i, task) in plan.tasks.iter().enumerate() {
         tasks.push(FlowTask {

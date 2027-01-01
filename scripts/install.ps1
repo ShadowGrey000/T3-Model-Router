@@ -401,8 +401,8 @@ param(
 
     $installed = Test-Path -LiteralPath (Join-Path $Directory 'RouterCli.exe') -PathType Leaf
     $usageOnly = !$installed -and (Get-Extension) -eq 'usage'
-    $personal = 'bindings.local.json', 'routes.json', 'availability.local.json', 'app.local.json'
-    $history = 'missions', 'mission.local.json'
+    $personal = 'bindings.local.json', 'routes.json', 'availability.local.json', 'app.local.json', 'settings-backups'
+    $history = 'missions', 'mission.local.json', 'outcomes.local.json'
     $saved = @($personal + $history | Where-Object { Test-Path -LiteralPath (Join-Path $Directory $_) })
     # A custom folder may have unrelated files with names like routes.json.
     $receipt = Join-Path $Directory '.t3-router-data'

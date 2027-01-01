@@ -9,6 +9,8 @@ const ICONS = {
   model: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
   effort: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
   settings: '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M10 2h4l.7 2.6 1.8 1 2.6-.7 2 3.5-1.9 1.9v3.4l1.9 1.9-2 3.5-2.6-.7-1.8 1L14 22h-4l-.7-2.6-1.8-1-2.6.7-2-3.5 1.9-1.9v-3.4L2.9 8.4l2-3.5 2.6.7 1.8-1Z"/><circle cx="12" cy="12" r="3.5"/></svg>',
+  good: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H3V10zM7 10l4-8a3 3 0 0 1 3 3v4h5.5a2 2 0 0 1 2 2.3l-1.4 8a2 2 0 0 1-2 1.7H7"/></svg>',
+  bad: '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h4v11zM17 14l-4 8a3 3 0 0 1-3-3v-4H4.5a2 2 0 0 1-2-2.3l1.4-8a2 2 0 0 1 2-1.7H17"/></svg>',
   cancel: '<svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
 };
 
@@ -196,6 +198,20 @@ function makeToolbar() {
   cancelBtn.innerHTML = ICONS.cancel;
   cancelBtn.hidden = true;
   cancelBtn.addEventListener('click', () => cancelCurrent?.());
+
+  // A finished request can be rated. Routing and Insights learn from it.
+  let rateCurrent;
+  const rateButtons = [[true, ICONS.good, 'Good result'], [false, ICONS.bad, 'Bad result']].map(([good, icon, title]) => {
+    const button = node('button', '', root);
+    button.type = 'button';
+    button.className = 't3-router-rate';
+    button.title = title;
+    button.setAttribute('aria-label', `${title} of this routed request`);
+    button.innerHTML = icon;
+    button.hidden = true;
+    button.addEventListener('click', () => rateCurrent?.(good));
+    return button;
+  });
 
   // Account selector (AI / Custom / specific account)
   const accountWrap = node('label', '', root);
@@ -425,6 +441,8 @@ function makeToolbar() {
       }
       cancelCurrent = current?.detail.cancel;
       cancelBtn.hidden = !cancelCurrent;
+      rateCurrent = current?.rate;
+      for (const button of rateButtons) button.hidden = !rateCurrent;
     },
   };
 
@@ -444,13 +462,25 @@ function renderAll() {
 }
 
 window.addEventListener('t3-router-submission', ({ detail }) => {
-  const entry = { detail, expires: detail.cancel ? Infinity : Date.now() + 12000 };
+  // There is time to read a result before rating it.
+  const shown = detail.rate ? 180000 : 12000;
+  const entry = { detail, expires: detail.cancel ? Infinity : Date.now() + shown };
+  if (detail.rate) entry.rate = async good => {
+    entry.rate = undefined;
+    const say = text => window.dispatchEvent(new CustomEvent('t3-router-submission', { detail: { ...detail, rate: undefined, text } }));
+    renderAll();
+    try { await detail.rate(good); } catch (error) {
+      if (submissions.get(detail.key) === entry) say(error.message || 'The rating was not saved');
+      return;
+    }
+    if (submissions.get(detail.key) === entry) say(good ? 'Rated as good' : 'Rated as bad');
+  };
   submissions.set(detail.key, entry);
   if (!detail.cancel) {
     setTimeout(() => {
       if (submissions.get(detail.key) === entry) submissions.delete(detail.key);
       renderAll();
-    }, 12000);
+    }, shown);
   }
   renderAll();
 });
