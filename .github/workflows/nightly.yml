@@ -41,7 +41,7 @@ jobs:
       - name: Run a routed chat on a simulated T3 Code
         run: |
           rustup default stable-x86_64-pc-windows-msvc
-          cargo build --locked --manifest-path rust/Cargo.toml --bin RouterCli
+          cargo build --locked --manifest-path rust/Cargo.toml --bin RouterCli --bin RouterMcp
           if ($LASTEXITCODE) { throw 'Build failed' }
           $env:T3_ROUTER_TEST_CLI = (Resolve-Path rust/target/debug/RouterCli.exe).Path
           node --test "extension/tests/*.test.cjs"
